@@ -1,7 +1,7 @@
 [project]
 name = "ai_api_unified_http"
 
-version = "1.20.0" # keep in sync with src/ai_api_unified_http/__version__.py and the README.md title
+version = "1.21.0" # keep in sync with src/ai_api_unified_http/__version__.py and the README.md title
 description = "HTTP service exposing ai-api-unified to non-Python apps"
 authors = [{ name = "Dave Thomas", email = "davidcthomas@gmail.com" }]
 license = "MIT"
@@ -26,6 +26,11 @@ dependencies = [
     # Run grants live in Redis (run_grants.py). Only a deployment that sets
     # HTTP_REDIS_URL opens a connection; the rest never touch it.
     "redis (>=5.0,<9.0)",
+    # The Secret Manager backend for model profiles (secret_store.py) reads a
+    # secret over REST with the service's own Google account. Both arrive with
+    # the library's google-gemini extra; a direct import belongs here too.
+    "google-auth (>=2.0,<3.0)",
+    "requests (>=2.31,<3.0)",
 ]
 
 [project.optional-dependencies]

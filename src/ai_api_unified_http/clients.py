@@ -20,8 +20,10 @@ every cold start behind one Gemini network call, and a duplicate build is
 harmless because clients carry no state worth preserving.
 """
 
+import os
 import threading
-from typing import Any, Final
+from collections import OrderedDict
+from typing import TYPE_CHECKING, Any, Final
 
 from ai_api_unified import (
     AIBaseCompletions,
@@ -31,12 +33,16 @@ from ai_api_unified import (
     AiProviderConfigurationValueError,
     AIVoiceFactory,
 )
+from ai_api_unified.ai_provider_exceptions import AiProviderConfigurationError
 from ai_api_unified.completions.ai_fallback_completions import (
     parse_fallback_candidates,
 )
 
 from .errors import ProviderNotConfiguredError, missing_variable_from
 from .fallback import configured_fallbacks
+
+if TYPE_CHECKING:
+    from .profiles import ProfileScope
 
 # Key is (engine, model); model is None when the caller accepts the engine
 # default, which is a distinct pool entry from any named model.
@@ -54,15 +60,42 @@ _embeddings_pool: Final[dict[PoolKey, AIBaseEmbeddings]] = {}
 _media_pool: Final[dict[PoolKey, Any]] = {}
 _pool_lock: Final[threading.Lock] = threading.Lock()
 
+# Clients built for a model profile (profiles.py), each holding one caller's
+# provider keys. Kept apart from the pools above, which are never evicted:
+# this one grows with the number of callers, so it is bounded, and the least
+# recently used client is dropped when it is full. The key holds the
+# profile's content hash and the non-secret credential id, never a key.
+ProfilePoolKey = tuple[str, str, str, str, str | None, bool]
+PROFILE_POOL_MAX_ENV: Final[str] = "HTTP_PROFILE_POOL_MAX"
+DEFAULT_PROFILE_POOL_MAX: Final[int] = 256
+_profile_pool: Final[OrderedDict[ProfilePoolKey, AIBaseCompletions]] = OrderedDict()
+
+
+def profile_pool_max() -> int:
+    """How many profile clients are kept; at least one."""
+    raw: str = os.environ.get(PROFILE_POOL_MAX_ENV, "").strip()
+    try:
+        return max(1, int(raw)) if raw else DEFAULT_PROFILE_POOL_MAX
+    except ValueError:
+        return DEFAULT_PROFILE_POOL_MAX
+
 
 def get_completions_client(
-    engine: str, model: str | None = None, *, fallback: bool = False
+    engine: str,
+    model: str | None = None,
+    *,
+    fallback: bool = False,
+    scope: "ProfileScope | None" = None,
 ) -> AIBaseCompletions:
     """Return the pooled completions client for this engine and model.
 
     Args:
         engine: Completions engine token, e.g. "openai", "claude", "google-gemini".
         model: Model name, or None to accept the engine's configured default.
+        scope: The model profile the call runs under, or None for the
+            service's own keys and configuration. With a scope the client is
+            built with that profile's keys and chain, and never with a key
+            from the environment.
         fallback: Whether the client should retry a failed request on the
             configured chain (`completions.fallbacks` in models.json). False
             returns the plain engine, which is what batches, token counts,
@@ -81,6 +114,9 @@ def get_completions_client(
             provider once to confirm the model is reachable (`model_check`
             in models.json), memoized for the life of the process.
     """
+    if scope is not None:
+        return _get_profile_completions_client(scope, engine, model, fallback)
+
     key: CompletionsPoolKey = (engine, model, fallback)
     cached: AIBaseCompletions | None = _completions_pool.get(key)
     if cached is not None:
@@ -98,6 +134,64 @@ def get_completions_client(
     with _pool_lock:
         # setdefault keeps whichever client won the race; both are equivalent.
         client: AIBaseCompletions = _completions_pool.setdefault(key, built)
+    return client
+
+
+def _get_profile_completions_client(
+    scope: "ProfileScope", engine: str, model: str | None, fallback: bool
+) -> AIBaseCompletions:
+    """Return the client that serves one profile's calls on an engine and model.
+
+    Raises:
+        ProfileCredentialError: The profile names no key for the engine's
+            provider, or the client could not be built with the key it names
+            (the provider rejected it, or does not serve the model to it).
+    """
+    # Imported here: profiles imports the run grant store, which this module's
+    # importers load first.
+    from .profiles import ProfileCredentialError
+
+    scope.require_engine(engine)
+    key: ProfilePoolKey = (
+        scope.issuer,
+        scope.content_hash,
+        scope.credential_id,
+        engine,
+        model,
+        fallback,
+    )
+    with _pool_lock:
+        cached: AIBaseCompletions | None = _profile_pool.get(key)
+        if cached is not None:
+            _profile_pool.move_to_end(key)
+            return cached
+
+    try:
+        built: AIBaseCompletions = AIFactory.get_ai_completions_client(
+            model_name=scope.model_for(engine, model),
+            completions_engine=engine,
+            # Always explicit, as for the service's own clients.
+            fallbacks=scope.fallback_chain(engine, model) if fallback else [],
+            config=scope.factory_config,
+            api_keys=scope.api_keys,
+            credential_id=scope.credential_id,
+        )
+    except (AiProviderConfigurationError, ValueError) as error:
+        # A retired or denied model, or a model the key cannot reach. The
+        # library's message names the model and the reason and holds no key.
+        raise ProfileCredentialError(
+            "profile_client_unavailable",
+            f"A client for {engine}:{model or '<default>'} could not be built "
+            f"under model profile {scope.profile_id!r}: {error}",
+            profile_id=scope.profile_id,
+            credential_ref=scope.credential_ref_for(engine),
+            engine=engine,
+        ) from error
+    with _pool_lock:
+        client: AIBaseCompletions = _profile_pool.setdefault(key, built)
+        _profile_pool.move_to_end(key)
+        while len(_profile_pool) > profile_pool_max():
+            _profile_pool.popitem(last=False)
     return client
 
 
@@ -283,6 +377,11 @@ def pool_sizes() -> dict[str, int]:
     }
 
 
+def profile_pool_size() -> int:
+    """How many model-profile clients are held, for tests and operational checks."""
+    return len(_profile_pool)
+
+
 def reset_pools() -> None:
     """Drop every pooled client.
 
@@ -293,3 +392,4 @@ def reset_pools() -> None:
         _completions_pool.clear()
         _embeddings_pool.clear()
         _media_pool.clear()
+        _profile_pool.clear()

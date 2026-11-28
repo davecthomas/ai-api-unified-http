@@ -29,6 +29,7 @@ looked up in the run-grant store, and it opens only
 import hmac
 import logging
 import os
+import re
 from typing import Final
 
 from fastapi import Request
@@ -37,6 +38,7 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 from starlette.responses import Response
 
 from .paths import PUBLIC_PATHS
+from .profiles import PROFILE_HEADER, PROFILE_ID_PATTERN, PROFILE_PATHS
 from .rate_limit import (
     count_unauthenticated,
     rate_limit,
@@ -208,7 +210,7 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
             return await _dispatch_grant_key(request, call_next, presented)
 
         if auth_disabled():
-            return await call_next(request)
+            return _read_profile_header(request) or await call_next(request)
 
         if not presented:
             return _refuse(request, "Missing bearer token.")
@@ -236,7 +238,9 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
         # Downstream handlers and logs identify the caller by label; the key
         # itself is never stored on the request or written anywhere.
         request.state.api_key_label = label
-        return await call_next(request)
+        # Read only once the key is known to be good, so a caller with no key
+        # learns nothing from it.
+        return _read_profile_header(request) or await call_next(request)
 
 
 async def _dispatch_grant_key(
@@ -270,9 +274,61 @@ async def _dispatch_grant_key(
             request.url.path,
         )
         return _forbidden(f"A grant key opens only POST {GRANT_KEY_PATH}.")
+    if request.headers.get(PROFILE_HEADER) is not None:
+        # A sandbox holds the grant key. Which profile a run is served under
+        # is the issuer's decision, recorded in the grant, and never the
+        # sandbox's.
+        logger.warning(
+            "refused %s on a grant key for run %s", PROFILE_HEADER, grant.run_id
+        )
+        return _forbidden(
+            f"{PROFILE_HEADER} cannot be sent with a grant key; the grant "
+            "names the run's profile."
+        )
     request.state.api_key_label = grant.issuer
     request.state.run_grant = grant
     return await call_next(request)
+
+
+_PROFILE_ID: Final[re.Pattern[str]] = re.compile(PROFILE_ID_PATTERN)
+
+
+def _read_profile_header(request: Request) -> JSONResponse | None:
+    """Record the model profile an API key's request names, or refuse it.
+
+    `X-Model-Profile` asks for a call to be served with one profile's keys.
+    It is honored only on the endpoints that can do that. Anywhere else the
+    call would run on the service's own keys while the caller believes
+    otherwise, so the header is refused there rather than ignored.
+
+    Returns:
+        JSONResponse | None: A 400 for a malformed id or an endpoint that
+            cannot serve a profile; None when there is no header or it is
+            usable, in which case `request.state.model_profile_id` holds it.
+    """
+    profile_id: str | None = request.headers.get(PROFILE_HEADER)
+    if profile_id is None:
+        return None
+    profile_id = profile_id.strip()
+    if not _PROFILE_ID.match(profile_id):
+        body = ErrorResponse(
+            error="invalid_model_profile",
+            detail=f"{PROFILE_HEADER} is not a valid profile id.",
+        )
+        return JSONResponse(status_code=400, content=body.model_dump())
+    if request.url.path not in PROFILE_PATHS:
+        body = ErrorResponse(
+            error="model_profile_not_supported",
+            detail=(
+                f"{PROFILE_HEADER} is not supported on {request.url.path}: the "
+                "call would run on the service's own provider keys. It is "
+                f"honored on {', '.join(sorted(PROFILE_PATHS))}."
+            ),
+            profile_id=profile_id,
+        )
+        return JSONResponse(status_code=400, content=body.model_dump())
+    request.state.model_profile_id = profile_id
+    return None
 
 
 def _refuse(request: Request, detail: str) -> JSONResponse:
