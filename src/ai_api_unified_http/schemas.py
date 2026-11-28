@@ -361,6 +361,8 @@ class ToolCall(BaseModel):
 
 
 RUN_ID_PATTERN: Final[str] = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+# Kept equal to profiles.PROFILE_ID_PATTERN; a test compares them.
+PROFILE_ID_PATTERN: Final[str] = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
 USD_AMOUNT_PATTERN: Final[str] = r"^[0-9]{1,6}(\.[0-9]{1,12})?$"
 TAG_NAME_PATTERN: Final[str] = r"^[a-z][a-z0-9_]{0,31}$"
 MAX_GRANT_TAGS: Final[int] = 16
@@ -421,6 +423,16 @@ class RunGrantRequest(BaseModel):
         max_length=MAX_GRANT_TAGS,
         description="Extra tags on the run's cost events, emitted as tag_<name>.",
     )
+    profile_id: str | None = Field(
+        default=None,
+        pattern=PROFILE_ID_PATTERN,
+        description=(
+            "A model profile registered with PUT /v1/model-profiles/{profile_id}. "
+            "Every turn of the run is then served with that profile's provider "
+            "keys and fallback chain, in the version current when the grant is "
+            "issued. Omit to run on the service's own keys."
+        ),
+    )
 
     @field_validator("tags")
     @classmethod
@@ -451,6 +463,54 @@ class RunGrantResponse(BaseModel):
     spend_limit_usd: str
     spent_usd: str
     expires_at: str = Field(description="ISO 8601, UTC.")
+    profile_id: str | None = Field(
+        default=None, description="The model profile the run is served under, if any."
+    )
+    profile_hash: str | None = Field(
+        default=None,
+        description=(
+            "The content hash of the profile version the grant was issued with. "
+            "A profile edited later does not change this run."
+        ),
+    )
+
+
+class ModelProfileResponse(BaseModel):
+    """A registered model profile."""
+
+    profile_id: str
+    content_hash: str = Field(
+        description=(
+            "SHA-256 of the stored document. Registering the same document "
+            "again returns the same hash and changes nothing."
+        )
+    )
+    created: bool = Field(
+        default=False, description="True when this call created the profile."
+    )
+    changed: bool = Field(
+        default=False,
+        description="True when this call stored a document that differs from the last.",
+    )
+    updated_at: str = Field(description="ISO 8601, UTC, of the last change.")
+    credential_refs: dict[str, str] = Field(
+        default_factory=dict,
+        description=(
+            "Provider to the credential_ref the profile names for it. "
+            "References only; the service never returns a key."
+        ),
+    )
+    document: dict[str, Any] | None = Field(
+        default=None,
+        description="The stored document. Present on GET; omitted on PUT.",
+    )
+
+
+class ModelProfileDeleteResponse(BaseModel):
+    profile_id: str
+    deleted: bool = Field(
+        description="True when a profile was removed, false when there was none."
+    )
 
 
 class RunGrantRevokeResponse(BaseModel):
@@ -1015,6 +1075,17 @@ class ErrorResponse(BaseModel):
         default=None,
         description="HTTP status reported by the provider, when one was reported.",
     )
+    profile_id: str | None = Field(
+        default=None,
+        description="The model profile the failed call ran under, when it ran under one.",
+    )
+    credential_ref: str | None = Field(
+        default=None,
+        description=(
+            "On a failure of a profile's own provider key (missing, unreadable, "
+            "rejected, or out of quota), the reference that names it. Never the key."
+        ),
+    )
     fallback_reason: str | None = Field(
         default=None,
         description=(
@@ -1035,6 +1106,19 @@ class ErrorResponse(BaseModel):
             "Null when there is no reason."
         ),
     )
+
+    def model_dump(self, **kwargs: Any) -> dict[str, Any]:
+        """Dump the body, leaving out the profile fields when they are unset.
+
+        They were added after callers began comparing this body's keys, so a
+        failure of a call that named no profile keeps the body it always had.
+        Every error response is built from this method's result.
+        """
+        body: dict[str, Any] = super().model_dump(**kwargs)
+        for name in ("profile_id", "credential_ref"):
+            if body.get(name) is None:
+                body.pop(name, None)
+        return body
 
 
 class CacheOperationStats(BaseModel):

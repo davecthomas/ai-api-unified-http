@@ -348,6 +348,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/model-profiles/{profile_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A model profile and its document */
+        get: operations["get_model_profile_v1_model_profiles__profile_id__get"];
+        /**
+         * Register or replace a model profile
+         * @description Validate the document, check every key it names can be read, and store it.
+         *
+         *     Idempotent: the same document again returns the same hash and changes
+         *     nothing, so a caller can send its copy before every use. A document that
+         *     names a `credential_ref` the secret store cannot read is refused here,
+         *     with 424, rather than failing later in the middle of a run.
+         */
+        put: operations["put_model_profile_v1_model_profiles__profile_id__put"];
+        post?: never;
+        /**
+         * Delete a model profile
+         * @description Remove the profile. Deleting one that is gone answers 200 with deleted false.
+         *
+         *     Run grants already issued with it keep working until they expire or are
+         *     revoked: they hold the version they were issued with. Revoke a run's
+         *     grant to stop the run.
+         */
+        delete: operations["delete_model_profile_v1_model_profiles__profile_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/models": {
         parameters: {
             query?: never;
@@ -466,6 +500,8 @@ export interface paths {
          * @description Generate output validated against a caller-supplied JSON schema.
          *
          *     Args:
+         *         http_request: The incoming request, read for the model profile the
+         *             call runs under, if it names one.
          *         request: Engine selection, prompt or messages, and the response schema.
          *
          *     Returns:
@@ -1211,6 +1247,11 @@ export interface components {
              */
             account_wide?: boolean | null;
             /**
+             * Credential Ref
+             * @description On a failure of a profile's own provider key (missing, unreadable, rejected, or out of quota), the reference that names it. Never the key.
+             */
+            credential_ref?: string | null;
+            /**
              * Detail
              * @description Human-readable cause.
              */
@@ -1250,6 +1291,11 @@ export interface components {
              * @description On a tool_result block, the ids of the tool calls whose results fired. Drop or redact those results and send the turn again; unchanged, it blocks again.
              */
             guardrail_tool_call_ids?: string[];
+            /**
+             * Profile Id
+             * @description The model profile the failed call ran under, when it ran under one.
+             */
+            profile_id?: string | null;
             /**
              * Provider Status
              * @description HTTP status reported by the provider, when one was reported.
@@ -1402,6 +1448,60 @@ export interface components {
             /** Unit */
             unit: string;
         };
+        /** ModelProfileDeleteResponse */
+        ModelProfileDeleteResponse: {
+            /**
+             * Deleted
+             * @description True when a profile was removed, false when there was none.
+             */
+            deleted: boolean;
+            /** Profile Id */
+            profile_id: string;
+        };
+        /**
+         * ModelProfileResponse
+         * @description A registered model profile.
+         */
+        ModelProfileResponse: {
+            /**
+             * Changed
+             * @description True when this call stored a document that differs from the last.
+             * @default false
+             */
+            changed: boolean;
+            /**
+             * Content Hash
+             * @description SHA-256 of the stored document. Registering the same document again returns the same hash and changes nothing.
+             */
+            content_hash: string;
+            /**
+             * Created
+             * @description True when this call created the profile.
+             * @default false
+             */
+            created: boolean;
+            /**
+             * Credential Refs
+             * @description Provider to the credential_ref the profile names for it. References only; the service never returns a key.
+             */
+            credential_refs?: {
+                [key: string]: string;
+            };
+            /**
+             * Document
+             * @description The stored document. Present on GET; omitted on PUT.
+             */
+            document?: {
+                [key: string]: unknown;
+            } | null;
+            /** Profile Id */
+            profile_id: string;
+            /**
+             * Updated At
+             * @description ISO 8601, UTC, of the last change.
+             */
+            updated_at: string;
+        };
         /**
          * ModelsResponse
          * @description Model catalog for one engine.
@@ -1475,6 +1575,11 @@ export interface components {
              */
             model?: string | null;
             /**
+             * Profile Id
+             * @description A model profile registered with PUT /v1/model-profiles/{profile_id}. Every turn of the run is then served with that profile's provider keys and fallback chain, in the version current when the grant is issued. Omit to run on the service's own keys.
+             */
+            profile_id?: string | null;
+            /**
              * Run Id
              * @description The run this grant is for, chosen by the caller. Asking again for a live run_id with the same terms returns a new key for the same grant.
              */
@@ -1533,6 +1638,16 @@ export interface components {
             grant_key?: string | null;
             /** Model */
             model: string;
+            /**
+             * Profile Hash
+             * @description The content hash of the profile version the grant was issued with. A profile edited later does not change this run.
+             */
+            profile_hash?: string | null;
+            /**
+             * Profile Id
+             * @description The model profile the run is served under, if any.
+             */
+            profile_id?: string | null;
             /** Run Id */
             run_id: string;
             /** Spend Limit Usd */
@@ -2664,6 +2779,240 @@ export interface operations {
             };
         };
     };
+    get_model_profile_v1_model_profiles__profile_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profile_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelProfileResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Failed Dependency */
+            424: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    put_model_profile_v1_model_profiles__profile_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profile_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelProfileResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Failed Dependency */
+            424: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    delete_model_profile_v1_model_profiles__profile_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profile_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelProfileDeleteResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Failed Dependency */
+            424: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     models_v1_models_get: {
         parameters: {
             query: {
@@ -2789,6 +3138,15 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            /** @description Failed Dependency */
+            424: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Service Unavailable */
             503: {
                 headers: {
@@ -2865,6 +3223,15 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            /** @description Failed Dependency */
+            424: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Service Unavailable */
             503: {
                 headers: {
@@ -2939,6 +3306,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Failed Dependency */
+            424: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Service Unavailable */

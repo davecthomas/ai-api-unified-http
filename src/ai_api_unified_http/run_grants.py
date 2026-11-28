@@ -110,14 +110,31 @@ class RunGrant:
     session_id: str | None = None
     workflow_id: str | None = None
     tags: dict[str, str] = field(default_factory=dict)
+    # The model profile the run's turns are served under (profiles.py), and
+    # the version of it this grant was issued with. None for a run on the
+    # service's own keys.
+    profile_id: str | None = None
+    profile_hash: str | None = None
 
     def same_terms(self, other: "RunGrant") -> bool:
-        """Whether a second request for this run asks for what the grant already allows."""
-        return (self.issuer, self.engine, self.model, self.spend_limit_usd) == (
+        """Whether a second request for this run asks for what the grant already allows.
+
+        The profile is a term; its version is not. A second request for a
+        live run gets a key to the grant as issued, so a profile edited since
+        does not change the run.
+        """
+        return (
+            self.issuer,
+            self.engine,
+            self.model,
+            self.spend_limit_usd,
+            self.profile_id,
+        ) == (
             other.issuer,
             other.engine,
             other.model,
             other.spend_limit_usd,
+            other.profile_id,
         )
 
     def expired(self, now: float | None = None) -> bool:
@@ -132,6 +149,11 @@ class RunGrant:
     def to_json(self) -> str:
         record: dict[str, Any] = asdict(self)
         record["spend_limit_usd"] = str(self.spend_limit_usd)
+        # Left out when unset, so a grant without a profile is stored exactly
+        # as it was before profiles existed.
+        for name in ("profile_id", "profile_hash"):
+            if record[name] is None:
+                del record[name]
         return json.dumps(record, separators=(",", ":"))
 
     @classmethod
@@ -197,6 +219,16 @@ class RunGrantStore:
     def __init__(self, redis: Redis, prefix: str = DEFAULT_REDIS_PREFIX) -> None:
         self._redis: Redis = redis
         self._prefix: str = prefix
+
+    @property
+    def redis(self) -> Redis:
+        """The connection, shared with the profile store."""
+        return self._redis
+
+    @property
+    def prefix(self) -> str:
+        """The key prefix, shared with the profile store."""
+        return self._prefix
 
     def _grant(self, run_id: str) -> str:
         return f"{self._prefix}grant:{run_id}"

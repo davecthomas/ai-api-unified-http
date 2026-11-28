@@ -16,6 +16,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from .caller_context import sanitize_identifier
 from .clients import get_completions_client
+from .profiles import ProfileScope, resolve_profile
 from .run_grants import (
     RunGrant,
     RunGrantStore,
@@ -42,6 +43,7 @@ _RESPONSES: Final[dict[int | str, dict[str, Any]]] = {
     401: {"model": ErrorResponse},
     404: {"model": ErrorResponse},
     409: {"model": ErrorResponse},
+    424: {"model": ErrorResponse},
     503: {"model": ErrorResponse},
 }
 
@@ -63,14 +65,24 @@ def _issuer(request: Request) -> str:
     return getattr(request.state, "api_key_label", None) or _NO_AUTH_ISSUER
 
 
-def _pinned_model(engine: str, model: str | None) -> str:
+def _pinned_model(
+    engine: str, model: str | None, scope: ProfileScope | None = None
+) -> str:
     """The model the grant pins, refusing one the service cannot price.
 
     The model is resolved now, so the grant names it even when the request
     left it to the engine's default. A model with no token rates would make
     every turn's cost unknown, and the spend limit could never be reached.
+
+    Under a model profile the client is built with the profile's key, so a
+    profile with no key for the engine's provider, or a key the provider
+    rejects, is refused here and not in the middle of the run.
     """
-    client: Any = get_completions_client(engine, model)
+    client: Any = (
+        get_completions_client(engine, model)
+        if scope is None
+        else get_completions_client(engine, model, scope=scope)
+    )
     resolved: str | None = client.model_name
     pricing: Any = getattr(getattr(client, "capabilities", None), "pricing", None)
     if resolved is None or pricing is None or pricing.token_rates is None:
@@ -96,6 +108,8 @@ async def _response(
         spend_limit_usd=str(grant.spend_limit_usd),
         spent_usd=picodollars_to_usd(await store.spent_picodollars(grant.run_id)),
         expires_at=grant.expires_at_iso(),
+        profile_id=grant.profile_id,
+        profile_hash=grant.profile_hash,
     )
 
 
@@ -111,17 +125,26 @@ async def issue_run_grant(request: Request, body: RunGrantRequest) -> RunGrantRe
         cleaned: str | None = sanitize_identifier(value)
         if cleaned is not None:
             tags[name] = cleaned
+    # With a profile, its current version and its keys are read now: the grant
+    # records that version, and a key that cannot be read fails the issue.
+    scope: ProfileScope | None = (
+        await resolve_profile(request.app, _issuer(request), body.profile_id)
+        if body.profile_id is not None
+        else None
+    )
     requested = RunGrant(
         run_id=body.run_id,
         issuer=_issuer(request),
         engine=body.engine,
-        model=_pinned_model(body.engine, body.model),
+        model=_pinned_model(body.engine, body.model, scope),
         spend_limit_usd=limit,
         expires_at=grant_ttl_end(body.ttl_seconds),
         caller_id=sanitize_identifier(body.caller_id),
         session_id=sanitize_identifier(body.session_id),
         workflow_id=sanitize_identifier(body.workflow_id),
         tags=tags,
+        profile_id=scope.profile_id if scope is not None else None,
+        profile_hash=scope.content_hash if scope is not None else None,
     )
     grant, grant_key, created = await store.issue(requested)
     return await _response(store, grant, grant_key, created)

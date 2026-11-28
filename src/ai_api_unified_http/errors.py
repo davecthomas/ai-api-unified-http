@@ -41,12 +41,25 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import Response
 
+from .profiles import (
+    InvalidProfileError,
+    ProfileCredentialError,
+    ProfileNotFoundError,
+    ProfileScope,
+    ProfileVersionGoneError,
+)
 from .run_grants import (
     RunGrantConflictError,
     RunGrantSpendLimitError,
     RunGrantStoreUnavailableError,
 )
 from .schemas import ErrorResponse
+from .secret_store import (
+    CredentialUnavailableError,
+    InvalidCredentialRefError,
+    SecretStoreNotConfiguredError,
+    SecretStoreUnavailableError,
+)
 
 logger: Final[logging.Logger] = logging.getLogger(__name__)
 
@@ -164,6 +177,8 @@ def _error_response(
     guardrail_direction: str | None = None,
     guardrail_source: str | None = None,
     guardrail_tool_call_ids: list[str] | None = None,
+    profile_id: str | None = None,
+    credential_ref: str | None = None,
 ) -> JSONResponse:
     """Build the uniform error body shared by every failure path."""
     body = ErrorResponse(
@@ -171,6 +186,8 @@ def _error_response(
         detail=detail,
         engine=engine,
         provider_status=provider_status,
+        profile_id=profile_id,
+        credential_ref=credential_ref,
         fallback_reason=fallback_reason,
         account_wide=account_wide,
         guardrail_check=guardrail_check,
@@ -233,6 +250,164 @@ async def handle_guardrail_blocked(request: Request, exc: Exception) -> JSONResp
     )
 
 
+# Reasons that say the provider refused the key itself, or the account behind
+# it. Under a model profile that key is the caller's own.
+_CREDENTIAL_REASONS: Final[dict[AiFallbackReason, str]] = {
+    AiFallbackReason.AUTH_REJECTED: "credential_rejected",
+    AiFallbackReason.QUOTA_EXHAUSTED: "credential_quota_exhausted",
+}
+_FAILED_DEPENDENCY: Final[int] = 424
+
+
+def _profile_credential_failure(
+    request: Request, exc: AiProviderRequestError
+) -> JSONResponse | None:
+    """Answer a provider's refusal of a profile's own key with 424.
+
+    With the service's own keys, a provider that rejects the key or reports
+    an exhausted account is the deployment's problem and answers 502. Under a
+    model profile the key is the caller's, so the same failure is theirs to
+    fix, and the response names the `credential_ref`. The detail is written
+    here and never taken from the provider's message, which can quote part
+    of a key.
+
+    Returns:
+        JSONResponse | None: The 424, or None when the call ran on the
+            service's own keys or failed for another reason.
+    """
+    scope: ProfileScope | None = getattr(request.state, "profile_scope", None)
+    if scope is None:
+        return None
+    reason: AiFallbackReason | None = exc.fallback_reason
+    error_code: str | None = _CREDENTIAL_REASONS.get(reason) if reason else None
+    if error_code is None and exc.status_code in _PROVIDER_AUTH_STATUSES:
+        error_code = "credential_rejected"
+    if error_code is None:
+        return None
+    credential_ref: str | None = scope.credential_ref_for(exc.provider_engine)
+    what: str = (
+        "is out of quota or credit"
+        if error_code == "credential_quota_exhausted"
+        else "was rejected by the provider"
+    )
+    logger.warning(
+        "profile credential failure: profile=%s credential_ref=%s engine=%s "
+        "provider_status=%s -> %s",
+        scope.profile_id,
+        credential_ref,
+        exc.provider_engine,
+        exc.status_code,
+        error_code,
+    )
+    return _error_response(
+        status_code=_FAILED_DEPENDENCY,
+        error_code=error_code,
+        detail=(
+            f"The provider key named by credential_ref {credential_ref!r} in "
+            f"model profile {scope.profile_id!r} {what}."
+        ),
+        engine=exc.provider_engine,
+        provider_status=exc.status_code,
+        fallback_reason=reason.value if reason else None,
+        account_wide=exc.account_wide if reason else None,
+        profile_id=scope.profile_id,
+        credential_ref=credential_ref,
+    )
+
+
+async def handle_profile_credential_error(
+    request: Request, exc: Exception
+) -> JSONResponse:
+    """Map a profile's unusable key or engine onto 424."""
+    assert isinstance(exc, ProfileCredentialError)
+    logger.warning(
+        "profile %s cannot serve a call: %s (credential_ref=%s engine=%s)",
+        exc.profile_id,
+        exc.code,
+        exc.credential_ref,
+        exc.engine,
+    )
+    return _error_response(
+        status_code=_FAILED_DEPENDENCY,
+        error_code=exc.code,
+        detail=str(exc),
+        engine=exc.engine,
+        provider_status=exc.provider_status,
+        profile_id=exc.profile_id,
+        credential_ref=exc.credential_ref,
+    )
+
+
+async def handle_credential_unavailable(
+    request: Request, exc: Exception
+) -> JSONResponse:
+    """Map a key the secret store does not hold, or will not release, onto 424.
+
+    The call fails. The service's own key is never used in its place.
+    """
+    assert isinstance(exc, CredentialUnavailableError)
+    scope_profile: str | None = getattr(request.state, "model_profile_id", None)
+    logger.warning(
+        "credential unavailable: credential_ref=%s reason=%s",
+        exc.credential_ref,
+        exc.reason,
+    )
+    return _error_response(
+        status_code=_FAILED_DEPENDENCY,
+        error_code="credential_unavailable",
+        detail=str(exc),
+        profile_id=scope_profile,
+        credential_ref=exc.credential_ref,
+    )
+
+
+async def handle_profile_not_found(request: Request, exc: Exception) -> JSONResponse:
+    """Map an unknown profile onto 404."""
+    assert isinstance(exc, ProfileNotFoundError)
+    return _error_response(
+        status_code=404,
+        error_code="model_profile_not_found",
+        detail=str(exc),
+        profile_id=exc.profile_id,
+    )
+
+
+async def handle_profile_version_gone(request: Request, exc: Exception) -> JSONResponse:
+    """Map a grant whose profile version is no longer stored onto 409."""
+    assert isinstance(exc, ProfileVersionGoneError)
+    return _error_response(
+        status_code=409,
+        error_code="model_profile_unavailable",
+        detail=str(exc),
+        profile_id=exc.profile_id,
+    )
+
+
+async def handle_invalid_profile(request: Request, exc: Exception) -> JSONResponse:
+    """Map a document or reference the service will not accept onto 400."""
+    return _error_response(
+        status_code=400, error_code="invalid_model_profile", detail=str(exc)
+    )
+
+
+async def handle_secret_store_not_configured(
+    request: Request, exc: Exception
+) -> JSONResponse:
+    """Map a deployment with no secret backend onto 503."""
+    return _error_response(
+        status_code=503, error_code="secret_store_not_configured", detail=str(exc)
+    )
+
+
+async def handle_secret_store_unavailable(
+    request: Request, exc: Exception
+) -> JSONResponse:
+    """Map an unreachable secret backend onto 503. The backend logged the cause."""
+    return _error_response(
+        status_code=503, error_code="secret_store_unavailable", detail=str(exc)
+    )
+
+
 async def handle_provider_request_error(
     request: Request, exc: Exception
 ) -> JSONResponse:
@@ -247,6 +422,9 @@ async def handle_provider_request_error(
         JSONResponse: The classified error body.
     """
     assert isinstance(exc, AiProviderRequestError)
+    credential_failure: JSONResponse | None = _profile_credential_failure(request, exc)
+    if credential_failure is not None:
+        return credential_failure
     status_code, error_code = _status_for_request_error(exc)
     reason = exc.fallback_reason
     logger.warning(
@@ -416,6 +594,14 @@ EXCEPTION_HANDLERS: Final[list[tuple[type[Exception], object]]] = [
     (RunGrantSpendLimitError, handle_run_grant_spend_limit),
     (RunGrantConflictError, handle_run_grant_conflict),
     (RunGrantStoreUnavailableError, handle_run_grant_store_unavailable),
+    (ProfileCredentialError, handle_profile_credential_error),
+    (CredentialUnavailableError, handle_credential_unavailable),
+    (ProfileNotFoundError, handle_profile_not_found),
+    (ProfileVersionGoneError, handle_profile_version_gone),
+    (InvalidProfileError, handle_invalid_profile),
+    (InvalidCredentialRefError, handle_invalid_profile),
+    (SecretStoreNotConfiguredError, handle_secret_store_not_configured),
+    (SecretStoreUnavailableError, handle_secret_store_unavailable),
     (ProviderNotConfiguredError, handle_provider_not_configured),
     (AiGuardrailBlockedError, handle_guardrail_blocked),
     (AiProviderRequestError, handle_provider_request_error),

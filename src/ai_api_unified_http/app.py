@@ -32,6 +32,7 @@ from .logging_setup import configure_logging
 from .rate_limit import RateLimitMiddleware, rate_limit, window_seconds
 from .request_limits import RequestSizeLimitMiddleware, max_request_bytes
 from .routes_admin import router as admin_router
+from .routes_profiles import router as profiles_router
 from .routes_run_grants import router as run_grants_router
 from .routes_v1 import router as v1_router
 from .run_grants import (
@@ -41,6 +42,7 @@ from .run_grants import (
     run_grant_store,
 )
 from .schemas import HealthResponse
+from .secret_store import SECRET_BACKEND_ENV, secret_resolver
 
 API_VERSION: str = "v1"
 
@@ -132,6 +134,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 "answer 503 until it is",
                 error,
             )
+
+    # Model profiles read each caller's provider keys from a secret backend.
+    # A backend that is named but incompletely configured stops the service
+    # here: started anyway, it would refuse every profile call at request
+    # time. With none named, profiles that name a key cannot be used and
+    # nothing else changes.
+    if secret_resolver(app) is None:
+        logging.getLogger(__name__).info(
+            "model profile keys: off (set %s to enable)", SECRET_BACKEND_ENV
+        )
+    else:
+        logging.getLogger(__name__).info(
+            "model profile keys: on, read from the %s secret backend",
+            os.environ.get(SECRET_BACKEND_ENV, "").strip().lower(),
+        )
     yield
 
 
@@ -178,6 +195,7 @@ def create_app() -> FastAPI:
     )
     app.include_router(v1_router)
     app.include_router(run_grants_router)
+    app.include_router(profiles_router)
     app.include_router(admin_router)
 
     def _health() -> HealthResponse:

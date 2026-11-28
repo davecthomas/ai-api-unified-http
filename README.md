@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.20.0
+# ai-api-unified-http 1.21.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -216,6 +216,145 @@ More rules:
   do not share the issuer's.
 - **The model must have token pricing**, or the spend could not be counted,
   and the grant request answers 400.
+
+### Model profiles: a caller's own provider keys
+
+By default the service calls every provider with its own keys, from its
+environment. An application whose users each bring their own provider keys
+registers a **model profile** per user. A call made under a profile is served
+with that user's keys and no other.
+
+This is off until you configure it. With `HTTP_SECRET_BACKEND` unset and no
+profile named, every call runs as it always has, on the service's keys.
+
+A profile is a models document in the library's `models.json` format. It names
+each provider key by a `credential_ref` and never holds a key:
+
+```json
+{
+  "providers": {
+    "anthropic": {"credential_ref": "user-42-anthropic"},
+    "openai": {"credential_ref": "user-42-openai"}
+  },
+  "completions": {"fallbacks": ["claude:claude-haiku-5-5", "openai:gpt-6-luna"]},
+  "deny": ["claude:claude-opus-*"]
+}
+```
+
+A user has at most one key per provider: `openai`, `anthropic`, `google`,
+`openai_compatible`.
+
+```bash
+# Register it. Idempotent: the same document again changes nothing and returns
+# the same content_hash, so an issuer can send its copy before every use.
+curl -X PUT http://localhost:8080/v1/model-profiles/user-42 \
+  -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
+  -d @profile.json
+
+# A run served with that user's keys.
+curl -X POST http://localhost:8080/v1/run-grants \
+  -H "Authorization: Bearer $KEY" -H 'content-type: application/json' \
+  -d '{"run_id": "run-42", "engine": "claude", "model": "claude-sonnet-5-5",
+       "spend_limit_usd": "0.50", "profile_id": "user-42"}'
+
+# One call of the application's own, served with that user's keys.
+curl -X POST http://localhost:8080/v1/structured \
+  -H "Authorization: Bearer $KEY" -H "X-Model-Profile: user-42" \
+  -H 'content-type: application/json' -d @request.json
+```
+
+**What a profile decides.** Its keys, its fallback chain
+(`completions.fallbacks`), its `allow` and `deny` lists and its thinking
+level. The service's own chain is not applied to a profile's call. A fallback
+on a provider the profile names no `credential_ref` for is dropped.
+
+**What it does not decide.** The engine and model of a call are the request's,
+or the run grant's pin. A profile's `router` section is stored and not
+applied: a call under a profile runs on the model it names. `providers.*`
+settings other than `credential_ref`, `completions.retry_policy` and
+`middleware` stay the service's own.
+
+**Naming a profile.**
+
+- A run grant: `profile_id` on `POST /v1/run-grants`. The grant records the
+  profile and the `content_hash` of its version at issue (`profile_hash`), and
+  every turn of the run uses that version. A profile replaced or deleted
+  later does not change a live run; revoke the grant to stop one. Asking again
+  for a live `run_id` with another `profile_id`, or with none, answers 409.
+  The grant is refused at issue when the profile names no key for the pinned
+  engine's provider, or when that key cannot reach the pinned model.
+- A call with an API key: the `X-Model-Profile: <profile_id>` header on
+  `POST /v1/completions`, `/v1/structured` and `/v1/conversations/turn`. The
+  profile's current version is used. On any other endpoint the header answers
+  400 `model_profile_not_supported`, since the call would run on the
+  service's own keys.
+- Never the agent. A grant key that sends `X-Model-Profile` answers 403, and
+  no request body names a profile or a key.
+
+An API key sees and uses only the profiles registered under its own label.
+The label is therefore what separates one application's profiles and secrets
+from another's: give every key in `HTTP_API_KEYS` its own label. Keys with no
+label share the label `unnamed`, and so share profiles.
+Profiles live in Redis with the run grants, so they need `HTTP_REDIS_URL`.
+
+**Where the keys are.** `HTTP_SECRET_BACKEND` names the store:
+
+| Backend | Settings | The key for `(label, credential_ref)` is |
+|---|---|---|
+| `gcp` | `HTTP_SECRET_GCP_PROJECT` (required), `HTTP_SECRET_PREFIX` (default `aiapi-`) | the latest version of Secret Manager secret `<prefix><label>--<credential_ref>` |
+| `file` | `HTTP_SECRET_DIR` (required) | the content of the file `<dir>/<label>/<credential_ref>` |
+
+`<label>` is the label of the API key that registered the profile, so one
+application can never name another's secret. A `credential_ref` is letters,
+digits, `.`, `_` and `-`, starts and ends with a letter or digit, and holds no
+`--`. With `gcp`, the label and the reference may not contain `.`, which
+Secret Manager ids do not allow.
+
+For `gcp` the service authenticates with Application Default Credentials: the
+service account of the VM or of the Cloud Run service. That account needs
+`roles/secretmanager.secretAccessor` on the secrets (grant it per secret, or
+on the project with an IAM condition on the `<prefix><label>--` name prefix).
+A Compute Engine VM also needs the `cloud-platform` access scope.
+
+```bash
+printf '%s' "$USER_ANTHROPIC_KEY" | gcloud secrets create \
+  aiapi-muxxy--user-42-anthropic --project "$PROJECT" --data-file=-
+```
+
+A key is kept in the service's memory for `HTTP_SECRET_CACHE_SECONDS` (default
+300; 0 reads the store every time), so a rotated key is picked up within that
+time. Registering a profile always reads the store. `HTTP_PROFILE_POOL_MAX`
+(default 256) bounds how many profile clients a worker keeps.
+
+A key is never written to a profile, a log line, an error, a cache key or
+Redis. Only the secret store and this process's memory hold it.
+
+**When a key fails.** The call fails. The service's own key is never used in
+its place. These answer with `profile_id` and, where one key is at fault,
+`credential_ref` in the error body:
+
+| Status | `error` | Meaning |
+|---|---|---|
+| 424 | `credential_unavailable` | The secret is missing, empty, disabled, or the service's account may not read it |
+| 424 | `credential_rejected` | The provider refused the key (its 401 or 403) |
+| 424 | `credential_quota_exhausted` | The key's account is out of quota or credit |
+| 424 | `profile_missing_credential` | The profile names no `credential_ref` for the engine's provider |
+| 424 | `profile_engine_unsupported` | The engine does not take a per-caller key (the Bedrock engines) |
+| 424 | `profile_client_unavailable` | No client could be built with the key: the model is denied, retired, or the key cannot reach it |
+| 404 | `model_profile_not_found` | No such profile under this API key |
+| 409 | `model_profile_unavailable` | The version a grant was issued with is no longer stored; issue a new grant |
+| 400 | `invalid_model_profile` | The document or a `credential_ref` is not valid |
+| 503 | `secret_store_not_configured`, `secret_store_unavailable` | No backend is set, or it could not be reached |
+
+A provider rate limit on the user's key stays 429 `provider_rate_limited`.
+A streamed completion reports a failure in its terminal `error` event, as
+without a profile.
+
+**Cost.** Every cost event of a profile's call carries `tag_profile_id` and
+`tag_credential_ref` (the reference of the key the requested engine used), so
+spend can be reported per user and per key. The model check, the cooldowns
+and the response cache are kept per user's keys: one user's rate limit,
+rejected key or cached answer never affects another.
 
 ### Cost attribution per end user
 
@@ -547,6 +686,9 @@ standard runners on public repositories.
 | POST | `/v1/run-grants` | Issue a run grant and its grant key |
 | GET | `/v1/run-grants/{run_id}` | A run grant and its spend |
 | DELETE | `/v1/run-grants/{run_id}` | Revoke a run grant and all its keys |
+| PUT | `/v1/model-profiles/{profile_id}` | Register or replace a model profile |
+| GET | `/v1/model-profiles/{profile_id}` | A model profile and its document |
+| DELETE | `/v1/model-profiles/{profile_id}` | Delete a model profile |
 | POST | `/v1/embeddings` | Embedding vectors |
 | POST | `/v1/tokens/count` | Provider-side token count |
 | GET | `/v1/models?engine=` | Model catalog: lifecycle and pricing |

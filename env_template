@@ -56,6 +56,31 @@ LOG_LEVEL=INFO
 # HTTP_REDIS_URL=redis://localhost:6379/0
 # HTTP_REDIS_PREFIX=ai-api-unified-http:
 
+# --- Model profiles: a caller's own provider keys (optional) -----------------
+# A model profile (PUT /v1/model-profiles/{id}) names each provider key by a
+# credential_ref, and the service reads the key from the backend set here.
+# Unset, no profile that names a key can be registered or used, and every
+# call runs on the provider keys above, as it always has. Profiles are stored
+# in Redis, so they also need HTTP_REDIS_URL.
+#
+# gcp: the latest version of Secret Manager secret
+#   <HTTP_SECRET_PREFIX><api key label>--<credential_ref>
+# read with the service's own account, which needs
+# roles/secretmanager.secretAccessor (and, on a VM, the cloud-platform scope).
+# HTTP_SECRET_BACKEND=gcp
+# HTTP_SECRET_GCP_PROJECT=my-project
+# HTTP_SECRET_PREFIX=aiapi-
+#
+# file: the file <HTTP_SECRET_DIR>/<api key label>/<credential_ref>, for
+# development and tests.
+# HTTP_SECRET_BACKEND=file
+# HTTP_SECRET_DIR=/path/to/secrets
+#
+# Seconds a read key stays in memory (0 reads the backend every time), and how
+# many profile clients each worker keeps.
+# HTTP_SECRET_CACHE_SECONDS=300
+# HTTP_PROFILE_POOL_MAX=256
+
 # --- Cost-event capture (required; the service refuses to start without it) ---
 # Every provider call emits a cost event, and every request emits one more
 # that totals its calls. The service attaches a handler to the library's cost

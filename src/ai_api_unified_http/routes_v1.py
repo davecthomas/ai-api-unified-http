@@ -34,6 +34,7 @@ from ai_api_unified import (
     SupportedDataType,
     get_model_info,
 )
+from ai_api_unified.middleware.observability_runtime import push_observability_tags
 from ai_api_unified.pricing import DICT_MODEL_INFO
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -68,6 +69,7 @@ from .conversation_token import (
 from .delivery import artifact_response, not_found
 from .fallback import ServedRoute, served_route_of_report, served_route_of_result
 from .jobs import run_video_job
+from .profiles import ProfileScope, issuer_of, resolve_profile
 from .run_grants import (
     RunGrant,
     RunGrantSpendLimitError,
@@ -457,16 +459,70 @@ def _provider_options(
     return options or None
 
 
-def _pricing_client(client: Any, route: ServedRoute) -> Any:
+def _pricing_client(
+    client: Any, route: ServedRoute, scope: ProfileScope | None = None
+) -> Any:
     """Return the client whose rates price a call served on `route`.
 
     A fallback client reports the primary's capabilities, pricing included,
     so a call a fallback served must be priced at a plain client for that
     fallback. The primary's own calls keep the client they were made on.
+    Under a model profile the plain client is the profile's too: nothing a
+    profile's call touches is built with the service's own key.
     """
     if not route.served_by_fallback:
         return client
+    if scope is not None:
+        return get_completions_client(route.engine, route.model, scope=scope)
     return get_completions_client(route.engine, route.model)
+
+
+def _client_for(
+    scope: ProfileScope | None, engine: str, model: str | None, fallback: bool
+) -> Any:
+    """The completions client for a call, under its model profile when it has one."""
+    if scope is None:
+        return get_completions_client(engine, model, fallback=fallback)
+    return get_completions_client(engine, model, fallback=fallback, scope=scope)
+
+
+async def _profile_scope(http_request: Request, engine: str) -> ProfileScope | None:
+    """Resolve the model profile a call runs under, if it names one.
+
+    A run grant names its profile and the version it was issued with. An API
+    key's request names one with `X-Model-Profile`, which the authenticator
+    has already checked and put on the request. With neither, the call runs
+    on the service's own keys, as it always has.
+
+    The profile's id and the reference of the key the call's engine uses are
+    added to the cost events of everything the call does. The reference
+    names where the key is kept; it is never the key.
+    """
+    grant: RunGrant | None = getattr(http_request.state, "run_grant", None)
+    scope: ProfileScope | None = None
+    if grant is not None:
+        if grant.profile_id is not None:
+            http_request.state.model_profile_id = grant.profile_id
+            scope = await resolve_profile(
+                http_request.app, grant.issuer, grant.profile_id, grant.profile_hash
+            )
+    else:
+        profile_id: str | None = getattr(http_request.state, "model_profile_id", None)
+        if profile_id is not None:
+            scope = await resolve_profile(
+                http_request.app, issuer_of(http_request), profile_id
+            )
+    if scope is None:
+        return None
+    http_request.state.profile_scope = scope
+    tags: dict[str, str] = {"profile_id": scope.profile_id}
+    credential_ref: str | None = scope.credential_ref_for(engine)
+    if credential_ref is not None:
+        tags["credential_ref"] = credential_ref
+    # Not reset: the request runs in its own task, whose context ends with
+    # it, and a streamed response is still being produced after this returns.
+    push_observability_tags(tags)
+    return scope
 
 
 def _tools(tools: list[Any] | None) -> list[AITool] | None:
@@ -762,9 +818,8 @@ async def completions(
         CompletionResponse | StreamingResponse: The completion text, or an SSE
             stream when `stream` is true.
     """
-    client = get_completions_client(
-        request.engine, request.model, fallback=request.fallback
-    )
+    scope: ProfileScope | None = await _profile_scope(http_request, request.engine)
+    client = _client_for(scope, request.engine, request.model, request.fallback)
 
     # Both call paths take the same parameters object, so attachments work on
     # a stream exactly as they do on a buffered call.
@@ -811,7 +866,7 @@ async def completions(
         served_by_fallback=route.served_by_fallback,
         **{
             "usage": _usage(result.usage),
-            "usd_cost": _usd_cost(_pricing_client(client, route), result.usage),
+            "usd_cost": _usd_cost(_pricing_client(client, route, scope), result.usage),
             **_cache_fields(result),
             **_guardrail_fields(result),
         },
@@ -828,10 +883,14 @@ async def completions(
     },
     summary="Schema-validated structured output",
 )
-async def structured(request: StructuredRequest) -> StructuredResponse:
+async def structured(
+    http_request: Request, request: StructuredRequest
+) -> StructuredResponse:
     """Generate output validated against a caller-supplied JSON schema.
 
     Args:
+        http_request: The incoming request, read for the model profile the
+            call runs under, if it names one.
         request: Engine selection, prompt or messages, and the response schema.
 
     Returns:
@@ -844,9 +903,8 @@ async def structured(request: StructuredRequest) -> StructuredResponse:
             detail="Provide either prompt or messages.",
         )
 
-    client = get_completions_client(
-        request.engine, request.model, fallback=request.fallback
-    )
+    scope: ProfileScope | None = await _profile_scope(http_request, request.engine)
+    client = _client_for(scope, request.engine, request.model, request.fallback)
     result = await client.asend_structured_output(
         request.prompt,
         response_schema=request.response_schema,
@@ -865,7 +923,7 @@ async def structured(request: StructuredRequest) -> StructuredResponse:
         finish_reason=result.finish_reason.value,
         **{
             "usage": _usage(result.usage),
-            "usd_cost": _usd_cost(_pricing_client(client, route), result.usage),
+            "usd_cost": _usd_cost(_pricing_client(client, route, scope), result.usage),
             **_cache_fields(result),
             **_guardrail_fields(result),
         },
@@ -932,7 +990,8 @@ async def conversation_turn(
                 grant.run_id, picodollars_to_usd(spent), str(grant.spend_limit_usd)
             )
 
-    client = get_completions_client(engine, model, fallback=request.fallback)
+    scope: ProfileScope | None = await _profile_scope(http_request, engine)
+    client = _client_for(scope, engine, model, request.fallback)
     # Neutral tool results take the shape of the engine that serves the turn.
     messages = shape_tool_results(client, messages)
     try:
@@ -956,7 +1015,7 @@ async def conversation_turn(
         raise HTTPException(status_code=400, detail=str(error)) from error
     route: ServedRoute = served_route_of_result(client, engine, model, turn)
     cost_fields: dict[str, Any] = {
-        "usd_cost": _usd_cost(_pricing_client(client, route), turn.usage),
+        "usd_cost": _usd_cost(_pricing_client(client, route, scope), turn.usage),
         **_cache_fields(turn),
     }
     run_spend: RunGrantSpend | None = None
