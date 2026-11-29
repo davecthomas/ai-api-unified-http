@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.21.0
+# ai-api-unified-http 1.22.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -460,7 +460,12 @@ every field.
 
 - **`prompt_injection`** asks the deployment's classifier whether the text
   tries to override, ignore, or extract the instructions, unless a provider
-  backend below is configured for it. Input only, as shipped.
+  backend below is configured for it. Input only, as shipped. The classifier
+  is `classifier` in `config/models.json`; from library 3.33.0 it can be
+  TypeSafe's Jev (`"engine": "jev"`), which reads `TYPESAFE_API_KEY` from the
+  service environment like the other provider keys. `make gcp-deploy` does not
+  mount that key, so a Cloud Run deploy using Jev adds it to the Makefile's
+  `SECRET_KEYS` and `--set-secrets`.
 - **`harmful_content`** uses OpenAI's Moderation endpoint (free) when
   `OPENAI_API_KEY` is set, else the next configured backend below, else the
   classifier.

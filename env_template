@@ -100,6 +100,12 @@ GOOGLE_GEMINI_API_KEY=
 # LiteLLM, a hosted vendor's compatible endpoint). Its URL and the rest of
 # its settings are providers.openai_compatible in config/models.json.
 # OPENAI_COMPATIBLE_API_KEY=
+# Key for TypeSafe's Jev classifier (classification engine "jev", library
+# 3.33.0): the classifier the guardrails use when config/models.json sets
+# classifier.engine to "jev". It is read from the environment like the keys
+# above. `make gcp-deploy` does not mount it; add it to SECRET_KEYS and
+# --set-secrets in the Makefile for a Cloud Run deploy that uses Jev.
+# TYPESAFE_API_KEY=
 
 # --- Guardrail moderation backends (optional; guardrails ship disabled) ---
 # Read only when the guardrails entry in config/models.json is enabled. With
