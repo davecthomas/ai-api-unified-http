@@ -2,14 +2,14 @@
 
 [[package]]
 name = "ai-api-unified"
-version = "3.32.0"
+version = "3.33.0"
 description = "Unified access layer for AI completions (LLM), embedding (semantic), image, video, and voice services"
 optional = false
 python-versions = "<3.14,>=3.11"
 groups = ["main"]
 files = [
-    {file = "ai_api_unified-3.32.0-py3-none-any.whl", hash = "sha256:e28575bcfa253155a37f712b628e58da30502a97e3380be3787258d89ba93ce3"},
-    {file = "ai_api_unified-3.32.0.tar.gz", hash = "sha256:3c6ad9be5cacfef798ef8117c1ccda8b0274e3111c8db4f547fe2ebf8997bf31"},
+    {file = "ai_api_unified-3.33.0-py3-none-any.whl", hash = "sha256:1d16afec11bf01b07234a21cf9c98e5302d2358f6e0282a0eca37e3ce4000d89"},
+    {file = "ai_api_unified-3.33.0.tar.gz", hash = "sha256:a988286602bb7dfdcfd195111cd8a4d4cd9b6a840d9cd0374ac6f129911b62fe"},
 ]
 
 [package.dependencies]
@@ -39,6 +39,7 @@ middleware-pii-redaction-large = ["presidio-analyzer (>=2.2.35)", "presidio-anon
 middleware-pii-redaction-small = ["presidio-analyzer (>=2.2.35)", "presidio-anonymizer (>=2.2.35)", "spacy (>=3.4.4,!=3.7.0,<4.0.0)", "usaddress (>=0.5.16,<0.6.0)"]
 openai = ["openai (>=2.0.0,<3.0.0)"]
 similarity-score = ["numpy (==2.2.6)"]
+typesafe = ["httpx (>=0.27.0,<1.0.0)"]
 video-frames = ["Pillow (>=11.0.0,<12.0.0)", "imageio (>=2.37.0,<3.0.0)", "imageio-ffmpeg (>=0.6.0,<1.0.0)"]
 voice = ["audioop-lts (>=0.2.0) ; python_version >= \"3.13\"", "pydub (>=0.25.1,<0.26.0)"]
 voyage = ["voyageai (>=0.3.2,<1.0.0)"]
@@ -3569,4 +3570,4 @@ dev = ["black", "fakeredis", "httpx", "pytest", "ruff"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<3.14"
-content-hash = "4e2d41b0deb00aa8a19ef060caad37dc26380787f42419303f53be0d78a5b0e4"
+content-hash = "436f464ee4dacaf58461bb52c8262b2d597b425832e2d18f6450d4b24edb10db"
