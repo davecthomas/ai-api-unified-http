@@ -93,6 +93,9 @@ Voice output shipped in 1.8.0. The earlier note read:
 - Streaming and PII redaction are mutually exclusive: the library raises when
   both are enabled. A deployment that turns redaction on loses streaming, and
   callers needing redaction use the buffered endpoint.
-- Bedrock engines have no async support and no per-call timeout.
+- boto3 has no async client. The library runs each buffered Bedrock call on a
+  worker thread, so a Bedrock call occupies a thread until it returns.
+- Bedrock engines cannot run under a model profile: they authenticate with
+  AWS credentials, not a per-caller API key.
 - Each active SSE stream occupies one threadpool thread until the library
   gains async streaming; concurrency ceiling = threadpool size x workers.

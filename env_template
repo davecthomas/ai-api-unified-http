@@ -106,6 +106,16 @@ GOOGLE_GEMINI_API_KEY=
 # above. `make gcp-deploy` does not mount it; add it to SECRET_KEYS and
 # --set-secrets in the Makefile for a Cloud Run deploy that uses Jev.
 # TYPESAFE_API_KEY=
+# The Bedrock engines ("bedrock", "nova", "titan", ...) use the AWS credential
+# chain: the keys below, AWS_PROFILE, or a role. AWS_REGION defaults to
+# us-east-1. AWS_MAX_ATTEMPTS=1 stops boto3's own retries, which otherwise
+# repeat a call that passed request_timeout_seconds. `make gcp-deploy` sets
+# none of these.
+# AWS_ACCESS_KEY_ID=
+# AWS_SECRET_ACCESS_KEY=
+# AWS_SESSION_TOKEN=
+# AWS_REGION=us-east-1
+# AWS_MAX_ATTEMPTS=1
 
 # --- Guardrail moderation backends (optional; guardrails ship disabled) ---
 # Read only when the guardrails entry in config/models.json is enabled. With

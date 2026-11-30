@@ -163,6 +163,13 @@ RETRY_POLICY_DESCRIPTION: Final[str] = (
     "Omit it for the deployment's completions.retry_policy."
 )
 
+REQUEST_TIMEOUT_DESCRIPTION: Final[str] = (
+    "Timeout for each provider attempt, in seconds. Must be above 0. Retries "
+    "and fallbacks each get their own, so the whole request can take longer. "
+    "On the Bedrock engines it is the read timeout of the AWS connection. "
+    "Omit it for the provider SDK's own timeout."
+)
+
 ThinkingLevel = Literal["off", "minimal", "low", "medium", "high", "max"]
 
 THINKING_DESCRIPTION: Final[str] = (
@@ -198,7 +205,9 @@ class CompletionRequest(EngineSelection):
     )
     system_prompt: str | None = Field(default=None, max_length=MAX_SYSTEM_PROMPT_CHARS)
     max_response_tokens: int | None = None
-    request_timeout_seconds: float | None = None
+    request_timeout_seconds: float | None = Field(
+        default=None, gt=0, description=REQUEST_TIMEOUT_DESCRIPTION
+    )
     prompt_cache: PromptCache | None = Field(
         default=None, description=PROMPT_CACHE_DESCRIPTION
     )
@@ -223,7 +232,9 @@ class StructuredRequest(EngineSelection):
         description="JSON schema the completion must validate against."
     )
     max_response_tokens: int | None = None
-    request_timeout_seconds: float | None = None
+    request_timeout_seconds: float | None = Field(
+        default=None, gt=0, description=REQUEST_TIMEOUT_DESCRIPTION
+    )
     prompt_cache: PromptCache | None = Field(
         default=None, description=PROMPT_CACHE_DESCRIPTION
     )
@@ -618,7 +629,9 @@ class ConversationTurnRequest(EngineSelection):
         ),
     )
     max_response_tokens: int | None = None
-    request_timeout_seconds: float | None = None
+    request_timeout_seconds: float | None = Field(
+        default=None, gt=0, description=REQUEST_TIMEOUT_DESCRIPTION
+    )
     prompt_cache: PromptCache | None = Field(
         default=None, description=PROMPT_CACHE_DESCRIPTION
     )

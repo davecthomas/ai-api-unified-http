@@ -998,7 +998,10 @@ export interface components {
             prompt: string;
             /** @description Ask the provider to cache the system prompt and tool definitions for reuse. Engines without a cache control ignore it. */
             prompt_cache?: components["schemas"]["PromptCache"] | null;
-            /** Request Timeout Seconds */
+            /**
+             * Request Timeout Seconds
+             * @description Timeout for each provider attempt, in seconds. Must be above 0. Retries and fallbacks each get their own, so the whole request can take longer. On the Bedrock engines it is the read timeout of the AWS connection. Omit it for the provider SDK's own timeout.
+             */
             request_timeout_seconds?: number | null;
             /**
              * Stream
@@ -1098,7 +1101,10 @@ export interface components {
             model?: string | null;
             /** @description Ask the provider to cache the system prompt and tool definitions for reuse. Engines without a cache control ignore it. */
             prompt_cache?: components["schemas"]["PromptCache"] | null;
-            /** Request Timeout Seconds */
+            /**
+             * Request Timeout Seconds
+             * @description Timeout for each provider attempt, in seconds. Must be above 0. Retries and fallbacks each get their own, so the whole request can take longer. On the Bedrock engines it is the read timeout of the AWS connection. Omit it for the provider SDK's own timeout.
+             */
             request_timeout_seconds?: number | null;
             /**
              * Retry Policy
@@ -1774,7 +1780,10 @@ export interface components {
             prompt?: string | null;
             /** @description Ask the provider to cache the system prompt and tool definitions for reuse. Engines without a cache control ignore it. */
             prompt_cache?: components["schemas"]["PromptCache"] | null;
-            /** Request Timeout Seconds */
+            /**
+             * Request Timeout Seconds
+             * @description Timeout for each provider attempt, in seconds. Must be above 0. Retries and fallbacks each get their own, so the whole request can take longer. On the Bedrock engines it is the read timeout of the AWS connection. Omit it for the provider SDK's own timeout.
+             */
             request_timeout_seconds?: number | null;
             /**
              * Response Schema

@@ -629,16 +629,15 @@ def _registry_entry(model: str) -> Any | None:
 async def _embed_batch(
     client: Any, inputs: list[str], input_type: str | None = None
 ) -> list[dict[str, Any]]:
-    """Embed a batch, falling back to the sync call when async is unsupported.
+    """Embed a batch with the library's async call.
 
     The batch call is used rather than one call per input: N single calls would
     multiply provider round trips and cost events for one request.
 
-    Not every engine implements the async surface — Gemini's embedding models
-    raise `AiProviderCapabilityUnsupportedError` for it, and Bedrock has no
-    async at all. The sync call still works, so it runs in the threadpool
-    rather than blocking the event loop, which is the same treatment
-    `count_tokens` gets.
+    From library 3.34.0 every embeddings engine has the async call. An engine
+    without a native async client runs its sync call on a worker thread, so
+    the event loop is never blocked. A capability error is a real refusal and
+    reaches the caller; it is not retried.
 
     Args:
         client: Pooled embeddings client.
@@ -649,15 +648,7 @@ async def _embed_batch(
     Returns:
         list[dict[str, Any]]: One provider result per input.
     """
-    try:
-        return await client.agenerate_embeddings_batch(inputs, input_type=input_type)
-    except AiProviderCapabilityUnsupportedError:
-        logger.info(
-            "engine has no async embeddings; using the sync call in the threadpool"
-        )
-        return await run_in_threadpool(
-            partial(client.generate_embeddings_batch, inputs, input_type=input_type)
-        )
+    return await client.agenerate_embeddings_batch(inputs, input_type=input_type)
 
 
 # Keys providers use for the vector in an embeddings result.
