@@ -282,36 +282,6 @@ class TestEmbeddingsInputType:
             client.post("/v1/embeddings", json={"engine": "voyage", "inputs": ["a"]})
         fake.agenerate_embeddings_batch.assert_awaited_once_with(["a"], input_type=None)
 
-    def test_it_survives_the_sync_fallback(self, client: TestClient) -> None:
-        # Gemini has no async embeddings, so the sync path runs in a
-        # threadpool. The keyword has to survive that hop too.
-        from ai_api_unified.ai_provider_exceptions import (
-            AiProviderCapabilityUnsupportedError,
-        )
-
-        fake = MagicMock()
-        fake.agenerate_embeddings_batch = AsyncMock(
-            side_effect=AiProviderCapabilityUnsupportedError("no async")
-        )
-        fake.generate_embeddings_batch = MagicMock(
-            return_value=[{"embedding": [0.3, 0.4]}]
-        )
-        with patch(
-            "ai_api_unified_http.routes_v1.get_embeddings_client", return_value=fake
-        ):
-            response = client.post(
-                "/v1/embeddings",
-                json={
-                    "engine": "google-gemini",
-                    "inputs": ["a"],
-                    "input_type": "document",
-                },
-            )
-        assert response.status_code == 200
-        fake.generate_embeddings_batch.assert_called_once_with(
-            ["a"], input_type="document"
-        )
-
 
 class TestCacheWritePricing:
     """Writing to a cache costs more than ordinary input, not less.

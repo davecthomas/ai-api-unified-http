@@ -85,38 +85,13 @@ class TestEmbeddings:
         assert response.status_code == 200
         assert response.json()["vectors"][0]["embedding"] == [1.0, 2.0]
 
-    def test_falls_back_to_the_sync_call_when_async_is_unsupported(
+    def test_a_capability_error_surfaces_without_a_second_call(
         self, client: TestClient
     ) -> None:
-        # Gemini's embedding models raise for the async surface and Bedrock has
-        # no async at all, so the sync call runs in the threadpool instead of
-        # the request failing.
+        # From library 3.34.0 every engine has async embeddings, so a
+        # capability error is a refusal and must not be retried as a sync call.
         fake = MagicMock()
         fake.agenerate_embeddings_batch = AsyncMock(
-            side_effect=AiProviderCapabilityUnsupportedError("no async embeddings")
-        )
-        fake.generate_embeddings_batch = MagicMock(
-            return_value=[{"embedding": [9.0, 8.0]}]
-        )
-        with patch(
-            "ai_api_unified_http.routes_v1.get_embeddings_client", return_value=fake
-        ):
-            response = client.post(
-                "/v1/embeddings", json={"engine": "google-gemini", "inputs": ["a"]}
-            )
-
-        assert response.status_code == 200
-        assert response.json()["vectors"][0]["embedding"] == [9.0, 8.0]
-        fake.generate_embeddings_batch.assert_called_once_with(["a"], input_type=None)
-
-    def test_other_capability_errors_still_surface(self, client: TestClient) -> None:
-        # The fallback covers "no async", not every capability failure: a sync
-        # call that also fails must reach the caller rather than being hidden.
-        fake = MagicMock()
-        fake.agenerate_embeddings_batch = AsyncMock(
-            side_effect=AiProviderCapabilityUnsupportedError("no async")
-        )
-        fake.generate_embeddings_batch = MagicMock(
             side_effect=AiProviderCapabilityUnsupportedError("model cannot embed")
         )
         with patch(
@@ -126,6 +101,7 @@ class TestEmbeddings:
                 "/v1/embeddings", json={"engine": "google-gemini", "inputs": ["a"]}
             )
         assert response.status_code == 400
+        fake.generate_embeddings_batch.assert_not_called()
 
     def test_an_unrecognized_result_shape_fails_loudly(
         self, client: TestClient

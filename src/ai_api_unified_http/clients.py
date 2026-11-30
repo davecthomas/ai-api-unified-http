@@ -33,7 +33,11 @@ from ai_api_unified import (
     AiProviderConfigurationValueError,
     AIVoiceFactory,
 )
-from ai_api_unified.ai_provider_exceptions import AiProviderConfigurationError
+from ai_api_unified.ai_provider_exceptions import (
+    AiProviderConfigurationError,
+    AiProviderError,
+    AiProviderRequestError,
+)
 from ai_api_unified.completions.ai_fallback_completions import (
     parse_fallback_candidates,
 )
@@ -176,9 +180,16 @@ def _get_profile_completions_client(
             api_keys=scope.api_keys,
             credential_id=scope.credential_id,
         )
-    except (AiProviderConfigurationError, ValueError) as error:
+    except (RuntimeError, ValueError) as error:
         # A retired or denied model, or a model the key cannot reach. The
         # library's message names the model and the reason and holds no key.
+        # Any other RuntimeError keeps its own handling.
+        if (
+            isinstance(error, RuntimeError)
+            and not isinstance(error, (AiProviderConfigurationError, ValueError))
+            and not _is_model_not_found(error)
+        ):
+            raise
         raise ProfileCredentialError(
             "profile_client_unavailable",
             f"A client for {engine}:{model or '<default>'} could not be built "
@@ -345,6 +356,8 @@ def _build(factory: Any, engine: str, **kwargs: Any) -> Any:
     Raises:
         ProviderNotConfiguredError: When the environment lacks a credential
             the provider requires.
+        AiProviderRequestError: When the provider answered 404 for the model
+            while the client was built.
     """
     try:
         return factory(**kwargs)
@@ -362,6 +375,28 @@ def _build(factory: Any, engine: str, **kwargs: Any) -> Any:
         raise ProviderNotConfiguredError(
             str(error), engine=engine, missing_variable=missing_variable_from(error)
         ) from error
+    except RuntimeError as error:
+        if not _is_model_not_found(error):
+            raise
+        raise AiProviderRequestError(
+            str(error), status_code=404, provider_engine=engine
+        ) from error
+
+
+def _is_model_not_found(error: RuntimeError) -> bool:
+    """Whether a client failed to build because the provider 404ed its model.
+
+    The Gemini engine looks its model up while it is built and raises a bare
+    `RuntimeError` from the SDK's error when the lookup fails. The model check
+    normally refuses a missing model first, but not when it is off or could
+    not get an answer. Until library 3.34.0 the engine looked up a known model
+    in place of an unlisted one, so a caller's typo never failed here. The
+    library's own errors are already classified and are left alone.
+    """
+    return (
+        not isinstance(error, AiProviderError)
+        and getattr(error.__cause__, "code", None) == 404
+    )
 
 
 def pool_sizes() -> dict[str, int]:

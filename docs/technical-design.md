@@ -270,6 +270,26 @@ The library's own defaults move to `gemini-3.8-flash`. 3.30.0 adds the
 classify-only router, which the service does not use. The service code is
 unchanged.
 
+**Library 3.34.0.** One pin step, service 1.23.0. Three changes reach the
+service:
+
+- Bedrock completions gain the async calls and `request_timeout_seconds`.
+  Every buffered generation route awaits an async call, so before 3.34.0 none
+  of them could use Bedrock. The service now installs the library's
+  `bedrock` extra. The library raises a bare `ValueError` for a Bedrock
+  timeout that is not above 0, which would be a 500, so the request models
+  require `request_timeout_seconds` above 0 and answer 422 on every engine.
+- Every embeddings engine gains the async calls. `/v1/embeddings` no longer
+  retries a capability error as a sync call on the threadpool.
+- The Gemini engine sends a model its catalog does not list as given, where
+  it used to substitute `gemini-3.8-flash`. The shipped model check still
+  refuses a name Gemini does not serve with a 503. With the check off or
+  without an answer, the engine's own lookup gets the 404 while the client
+  is built and raises a bare `RuntimeError`, which would be a 500.
+  `clients.py` turns that 404 into a 400 `provider_rejected_request`, or a
+  424 `profile_client_unavailable` under a model profile. A run grant still
+  refuses a model with no token rates.
+
 **Why the service needed 2.32.1.** On 2.32.0 a turn that failed over from
 Claude to OpenAI broke the next turn. The OpenAI engine saved a text-only
 turn as `{"role": "assistant", "content": "...", "annotations": []}`. The

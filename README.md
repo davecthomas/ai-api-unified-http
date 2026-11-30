@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.22.0
+# ai-api-unified-http 1.23.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -861,7 +861,26 @@ SDKs retry a timeout twice before the chain sees it. `retry_policy` is
 accepted on `/v1/structured` and `/v1/conversations/turn`. The library offers
 no per-call setting for a plain text prompt, so for `/v1/completions` set
 `completions.retry_policy` to `none` on the deployment. A timeout that reaches
-the caller is a 504 `provider_timeout`.
+the caller is a 504 `provider_timeout`. `request_timeout_seconds` must be above
+0; from 1.23.0 any other value is a 422. Streaming requests don't accept it.
+
+**Bedrock.** From 1.23.0 the Bedrock engines work on the buffered routes and
+in a fallback chain, for example `"bedrock:amazon.nova-lite-v1:0"`. They use
+the AWS credential chain and `AWS_REGION` (`us-east-1` by default);
+[`env_template`](env_template) lists the variables, and `make gcp-deploy` sets
+none of them. On Bedrock, `request_timeout_seconds` is the connection's read
+timeout. `retry_policy` does not control boto3's own retries: set
+`AWS_MAX_ATTEMPTS=1` to turn them off. A Bedrock engine cannot run under a
+model profile.
+
+**Gemini model names.** From 1.23.0 a `google-gemini` model the library does
+not list is sent to Gemini as given. Before, `gemini-3.8-flash` answered in
+its place. If Gemini does not serve the name, the shipped model check
+(`model_check.mode` `prune`) refuses it with a 503 `provider_not_configured`,
+as it did before. With the check off, or when it could not get an answer, the
+response is a 400 `provider_rejected_request`. Under a model profile either
+case is a 424 `profile_client_unavailable`. An unlisted model has no price, so
+`usd_cost` is null and a run grant refuses it.
 
 `/v1/completions` (buffered and streamed), `/v1/structured`, and
 `/v1/conversations/turn` take part. Responses name the model that actually
