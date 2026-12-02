@@ -128,7 +128,10 @@ _ERROR_TYPES: Final[dict[int, str]] = {
 }
 
 logger: Final[logging.Logger] = logging.getLogger(__name__)
-router: APIRouter = APIRouter(prefix=PREFIX, include_in_schema=False)
+# Listed in /openapi.json under their own tag, so the routes and their
+# request shapes are discoverable. OpenAI's SDKs remain their clients: the
+# response bodies are OpenAI's and are not modeled here.
+router: APIRouter = APIRouter(prefix=PREFIX, tags=["openai-compatible"])
 
 
 class OpenAIRequestError(Exception):
@@ -722,7 +725,7 @@ def _is_live_stream(
     )
 
 
-@router.post("/chat/completions")
+@router.post("/chat/completions", summary="OpenAI chat completions")
 async def chat_completions(
     http_request: Request, request: ChatCompletionRequest
 ) -> Any:
@@ -1066,7 +1069,7 @@ def _embedding_value(vector: list[float], encoding_format: str) -> list[float] |
     return base64.b64encode(struct.pack(f"<{len(vector)}f", *vector)).decode("ascii")
 
 
-@router.post("/embeddings")
+@router.post("/embeddings", summary="OpenAI embeddings")
 async def embeddings(http_request: Request, request: EmbeddingsCompatRequest) -> Any:
     """OpenAI embeddings over the library's batch embeddings call."""
     engine, model = parse_model(request.model, "embeddings")
@@ -1145,7 +1148,7 @@ def _configured_ids() -> list[str]:
     return ids
 
 
-@router.get("/models")
+@router.get("/models", summary="OpenAI model list")
 async def list_models() -> JSONResponse:
     """The deployment's configured models, then every completions and
     embeddings engine as a bare id for its default model."""

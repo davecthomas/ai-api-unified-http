@@ -461,3 +461,75 @@ class TestMoney:
 
     def test_a_fraction_of_a_picodollar_rounds_up(self) -> None:
         assert usd_to_picodollars(Decimal("0.0000000000001")) == 1
+
+
+CHAT: str = "/openai/v1/chat/completions"
+CHAT_BODY: dict[str, Any] = {"messages": [{"role": "user", "content": "hi"}]}
+
+
+class TestOpenAICompatibleGrantKey:
+    """A grant key on the OpenAI-compatible chat route, as a harness sends it."""
+
+    def test_no_model_runs_the_granted_model_and_records_spend(
+        self, app: FastAPI, issuer: TestClient, pooled: MagicMock
+    ) -> None:
+        grant_key: str = _grant(issuer)["grant_key"]
+        response = _client(app, grant_key).post(CHAT, json=CHAT_BODY)
+        assert response.status_code == 200, response.text
+        assert pooled.call_args.args[:2] == ("claude", "claude-haiku-4-5")
+        # Not routed, even though the body named no model: the grant pins it.
+        assert response.json()["model"] == "claude:claude-haiku-4-5"
+        spent = issuer.get(f"{GRANTS}/run-task-a:run_harness").json()
+        assert spent["spent_usd"] == "0.004"
+
+    def test_the_granted_model_by_name_is_accepted(
+        self, app: FastAPI, issuer: TestClient, pooled: MagicMock
+    ) -> None:
+        grant_key: str = _grant(issuer)["grant_key"]
+        response = _client(app, grant_key).post(
+            CHAT, json={**CHAT_BODY, "model": "claude:claude-haiku-4-5"}
+        )
+        assert response.status_code == 200, response.text
+
+    @pytest.mark.parametrize("model", ["openai:gpt-4o", "auto", "claude"])
+    def test_any_other_model_is_refused(
+        self, app: FastAPI, issuer: TestClient, pooled: MagicMock, model: str
+    ) -> None:
+        grant_key: str = _grant(issuer)["grant_key"]
+        response = _client(app, grant_key).post(
+            CHAT, json={**CHAT_BODY, "model": model}
+        )
+        assert response.status_code == 400
+        assert response.json()["error"]["param"] == "model"
+        assert pooled.call_count == 0
+
+    def test_the_spend_limit_stops_the_run_in_openai_shape(
+        self, app: FastAPI, issuer: TestClient, pooled: MagicMock
+    ) -> None:
+        grant_key: str = _grant(issuer, spend_limit_usd="0.004")["grant_key"]
+        sandbox = _client(app, grant_key)
+        assert sandbox.post(CHAT, json=CHAT_BODY).status_code == 200
+        refused = sandbox.post(CHAT, json=CHAT_BODY)
+        assert refused.status_code == 402
+        assert refused.json()["error"]["type"] == "insufficient_quota"
+        assert pooled.call_count == 1
+
+    def test_a_grant_key_cannot_reach_compatible_embeddings(
+        self, app: FastAPI, issuer: TestClient, pooled: MagicMock
+    ) -> None:
+        grant_key: str = _grant(issuer)["grant_key"]
+        response = _client(app, grant_key).post(
+            "/openai/v1/embeddings", json={"model": "openai", "input": "x"}
+        )
+        assert response.status_code == 403
+
+    def test_the_grant_attributes_the_cost_not_the_user_field(
+        self, app: FastAPI, issuer: TestClient, pooled: MagicMock, seen: dict
+    ) -> None:
+        grant_key: str = _grant(issuer, caller_id="team-7")["grant_key"]
+        _client(app, grant_key).post(
+            CHAT,
+            json={**CHAT_BODY, "user": "forged"},
+            headers={"X-Caller-Id": "forged"},
+        )
+        assert seen["caller_id"] == "runs:team-7"

@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.29.0
+# ai-api-unified-http 1.30.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -873,8 +873,9 @@ client.chat.completions.create(
   `float` or `base64`. Token arrays and `dimensions` are a 400; the engine's
   configured dimensions apply.
 
-These routes are not in `/openapi.json` or the TypeScript client; OpenAI's
-SDKs are their clients.
+These routes are listed in `/openapi.json` under the `openai-compatible` tag,
+with their request shapes. Their responses are OpenAI's and are not modeled
+there, so OpenAI's SDKs remain their clients.
 
 ### What a call cost
 

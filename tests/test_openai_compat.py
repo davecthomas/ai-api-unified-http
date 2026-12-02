@@ -307,3 +307,14 @@ class TestEmbeddingsAndModels:
     def test_models_list(self, sdk: openai.OpenAI) -> None:
         ids = [model.id for model in sdk.models.list()]
         assert "claude" in ids and "openai" in ids
+
+
+def test_the_routes_are_listed_in_the_openapi_document() -> None:
+    # A caller reading /openapi.json should find the compatible surface and
+    # its request shape without reading the README.
+    spec = TestClient(create_app()).get("/openapi.json").json()
+    chat = spec["paths"]["/openai/v1/chat/completions"]["post"]
+    assert chat["tags"] == ["openai-compatible"]
+    assert "requestBody" in chat
+    assert "/openai/v1/embeddings" in spec["paths"]
+    assert "/openai/v1/models" in spec["paths"]
