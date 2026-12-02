@@ -8,22 +8,21 @@ but not how much any one call costs. A prompt is billed by the token, so a
 single oversized body can cost more than the whole rest of the window, and the
 limiter reports the caller as well inside their budget while it happens.
 
-The check reads `Content-Length` and refuses before the body is read, so an
-oversized request costs the service nothing beyond the headers. A request that
-arrives chunked carries no declared length and passes this guard; the
-per-field bounds in `schemas.py` still apply to it once parsed, and hosts that
-terminate TLS in front of the service generally impose their own ceiling as
-well. Cloud Run's is 32 MiB.
+A request that declares `Content-Length` is refused before its body is read,
+so an oversized one costs the service nothing beyond the headers. A request
+sent chunked declares no length, so its body is read up to the limit before
+the route sees it, and refused the moment it passes the limit. Every route
+reads the whole body to parse it anyway, so holding it first costs no more
+memory than the route would use.
 """
 
 import logging
 import os
 from typing import Final
 
-from fastapi import Request
 from fastapi.responses import JSONResponse
-from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
-from starlette.responses import Response
+from starlette.datastructures import Headers
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .schemas import ErrorResponse
 
@@ -58,49 +57,94 @@ def max_request_bytes() -> int:
     return max(value, 0)
 
 
-class RequestSizeLimitMiddleware(BaseHTTPMiddleware):
-    """Refuse a request whose declared body exceeds the configured ceiling."""
+class RequestSizeLimitMiddleware:
+    """Refuse a request whose body exceeds the configured ceiling.
 
-    async def dispatch(
-        self, request: Request, call_next: RequestResponseEndpoint
-    ) -> Response:
-        """Check the declared length, then pass the request along."""
+    Plain ASGI rather than `BaseHTTPMiddleware`, because counting a chunked
+    body means wrapping the `receive` channel the route reads from.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app: ASGIApp = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Check the declared or counted length, then pass the request along."""
         limit: int = max_request_bytes()
-        if limit == 0 or request.method not in _METHODS_WITH_BODIES:
-            return await call_next(request)
+        if (
+            scope["type"] != "http"
+            or limit == 0
+            or scope["method"] not in _METHODS_WITH_BODIES
+        ):
+            await self.app(scope, receive, send)
+            return
 
-        raw: str | None = request.headers.get("content-length")
-        if raw is None:
-            return await call_next(request)
+        raw: str | None = Headers(scope=scope).get("content-length")
+        if raw is not None:
+            try:
+                declared: int = int(raw)
+            except ValueError:
+                await _refused(
+                    400,
+                    "invalid_request",
+                    f"Content-Length {raw!r} is not an integer.",
+                )(scope, receive, send)
+                return
+            if declared > limit:
+                await _too_large(scope, declared, limit)(scope, receive, send)
+                return
+            await self.app(scope, receive, send)
+            return
 
-        try:
-            declared: int = int(raw)
-        except ValueError:
-            return _refused(
-                400,
-                "invalid_request",
-                f"Content-Length {raw!r} is not an integer.",
-            )
+        # No declared length: read the body before the route does, stopping
+        # as soon as it passes the limit.
+        messages: list[Message] = []
+        received: int = 0
+        while True:
+            message: Message = await receive()
+            messages.append(message)
+            if message["type"] != "http.request":
+                break
+            received += len(message.get("body", b""))
+            if received > limit:
+                await _too_large(scope, received, limit, bool_counted=True)(
+                    scope, receive, send
+                )
+                return
+            if not message.get("more_body", False):
+                break
 
-        if declared > limit:
-            logger.warning(
-                "refused %s %s: body of %s bytes is over the %s byte limit",
-                request.method,
-                request.url.path,
-                declared,
-                limit,
-            )
-            return _refused(
-                413,
-                "request_too_large",
-                (
-                    f"Request body is {declared} bytes, over the limit of "
-                    f"{limit}. Split the work across calls, or raise "
-                    f"{MAX_REQUEST_BYTES_ENV} on the deployment."
-                ),
-            )
+        async def replay() -> Message:
+            """Hand the held messages to the route, then the live channel."""
+            if messages:
+                return messages.pop(0)
+            # A streaming response listens here for the client disconnecting.
+            return await receive()
 
-        return await call_next(request)
+        await self.app(scope, replay, send)
+
+
+def _too_large(
+    scope: Scope, size: int, limit: int, bool_counted: bool = False
+) -> JSONResponse:
+    """Log and build the 413 for a body over the limit."""
+    logger.warning(
+        "refused %s %s: body of %s%s bytes is over the %s byte limit",
+        scope["method"],
+        scope["path"],
+        "at least " if bool_counted else "",
+        size,
+        limit,
+    )
+    described: str = f"at least {size}" if bool_counted else str(size)
+    return _refused(
+        413,
+        "request_too_large",
+        (
+            f"Request body is {described} bytes, over the limit of "
+            f"{limit}. Split the work across calls, or raise "
+            f"{MAX_REQUEST_BYTES_ENV} on the deployment."
+        ),
+    )
 
 
 def _refused(status_code: int, error: str, detail: str) -> JSONResponse:
