@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.36.0
+# ai-api-unified-http 1.36.1
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -1572,4 +1572,12 @@ deployment. Its README covers running it.
 
 What this repo owes it is the CORS origin. `http://localhost:3000` is admitted
 by default, which is where that console serves; deployments set
-`HTTP_CORS_ORIGINS` to their real origins.
+`HTTP_CORS_ORIGINS` to their real origins. Never set it to `*`: any site's
+page could then call the service with a token it holds.
+
+From an admitted origin, a page may send any request header, so the
+service's own headers and OpenAI's JavaScript SDK (with a
+[user token](#user-tokens-one-user-from-a-browser)) work from a browser. A
+page can read `X-AI-Cost-USD`, `X-RateLimit-Limit`, `X-RateLimit-Remaining`,
+and `Retry-After` on its responses. Cookies are never sent: authentication is
+the bearer header alone.
