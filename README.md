@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.34.0
+# ai-api-unified-http 1.35.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -907,7 +907,9 @@ client.chat.completions.create(
   as provider options.
 - **Refused fields.** `n` above 1, `logprobs`, `top_logprobs`, `logit_bias`,
   `audio`, `modalities`, `prediction`, and `parallel_tool_calls: false` are a
-  400 naming the field. `tool_choice: "required"` works with exactly one tool.
+  400 naming the field. `tool_choice: "required"` with one tool forces that
+  tool. With several, it requires one of them on library 3.43.0 and later
+  (`AI_TOOL_CHOICE_ANY`); on an earlier library it is a 400.
 - **Images and files.** A user message may carry `image_url` parts and `file`
   parts with `file_data`, as data URLs (`data:<mime>;base64,...`). They are
   sent on the library's prompt call, which takes them on every engine and can

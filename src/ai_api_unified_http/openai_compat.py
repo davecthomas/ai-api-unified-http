@@ -32,6 +32,7 @@ import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any, Final, Literal
 
+import ai_api_unified
 from ai_api_unified import (
     AICompletionsPromptParamsBase,
     AIRequestCostReport,
@@ -666,10 +667,15 @@ def translate_tool_choice(
     if tool_choice == "required":
         if tools is not None and len(tools) == 1:
             return tools[0].name, tools
+        # Library 3.43.0 requires one of several tools without naming which.
+        # Read at call time, so the route widens when the library does.
+        any_tool: str | None = getattr(ai_api_unified, "AI_TOOL_CHOICE_ANY", None)
+        if tools and any_tool is not None:
+            return any_tool, tools
         raise OpenAIRequestError(
             400,
-            "tool_choice 'required' is supported with exactly one tool; name "
-            "the function to force instead.",
+            "tool_choice 'required' is supported with exactly one tool on this "
+            "deployment; name the function to force instead.",
             param="tool_choice",
             code="unsupported_parameter",
         )
