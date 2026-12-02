@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.30.0
+# ai-api-unified-http 1.31.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -414,7 +414,55 @@ log lines and cost records. Send an opaque, stable id; an email address or a
 name would end up in the cost sink.
 
 A grant key's run takes all of these from its grant, never from headers: put
-`team` and `project` in the grant's `tags`.
+`team` and `project` in the grant's `tags`. A user token takes the caller from
+the token (see below).
+
+### User tokens: one user, from a browser
+
+An API key cannot go to a browser: it opens every endpoint on the
+application's budget, and `X-Caller-Id` is whatever the browser sends. Instead,
+the application's backend mints a short-lived token for a user it has signed
+in, and the browser calls the service with that token:
+
+```bash
+curl -X POST "$BASE/v1/user-tokens" -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"user_id": "user-42", "capabilities": ["completions"],
+       "models": ["claude", "auto"], "ttl_seconds": 900}'
+# {"token": "ut_...", "expires_at": "...", ...}
+```
+
+The service enforces what the token says, whatever the browser sends:
+
+- **The user.** Every call is attributed to `<key label>:<user_id>`.
+  `X-Caller-Id`, OpenAI's `user` field, and the `X-Team-Id` and `X-Project-Id`
+  headers are ignored. Images, video, and speech it produces are stored under
+  the user, so another user of the same application cannot fetch them.
+- **The capabilities.** `completions` opens completions, structured output,
+  conversation turns, token counts, and OpenAI-compatible chat; `embeddings`
+  both embeddings routes; `images`, `videos`, and `speech` their routes and the
+  artifacts they produce. Anything else, minting tokens and run grants
+  included, answers 403. `GET /openai/v1/models` is always open.
+- **The models.** `models` lists `<engine>` for any of an engine's models,
+  `<engine>:<model>` for one, and `auto` for
+  [difficulty routing](#difficulty-routing). A completions or embeddings call
+  outside the list answers 403. A request that leaves `model` out needs the
+  bare engine. Omit `models` to allow any.
+- **The profile.** `profile_id` names one of the key's model profiles, which
+  the token's calls run under. `X-Model-Profile` with a token answers 403.
+- **The lifetime.** 15 minutes by default, at most an hour.
+- **The rate limit.** Each user counts on their own, so one browser cannot
+  spend the application's whole budget.
+
+Tokens are signed with `HTTP_USER_TOKEN_SECRETS` (HMAC-SHA256) and stored
+nowhere. The first key signs and every listed key verifies, so a key is rotated
+by putting the new one first and removing the old one an hour later. Removing
+the issuing API key from `HTTP_API_KEYS` ends its tokens too.
+
+`POST /v1/user-tokens/revoke` with `{"user_id": ...}` refuses every token the
+key minted for that user up to now. It needs `HTTP_REDIS_URL`. With Redis set,
+every token request checks it, and a Redis that cannot be reached answers 503
+rather than accept a token that may be revoked.
 
 ### Cost rollups
 

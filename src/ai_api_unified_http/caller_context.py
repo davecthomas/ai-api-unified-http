@@ -18,7 +18,8 @@ Two properties are worth being precise about.
 verify that `X-Caller-Id: user-42` really is user 42; the calling application
 asserts it. That is sound for splitting a bill between a trusted caller's own
 users, and useless as an access control. Authorization remains the API key's
-job.
+job. A request made with a user token (user_tokens.py) is attributed to the
+token's user instead, which the issuing application vouched for.
 
 **The value reaches logs and cost records.** It is therefore length-bounded and
 stripped of control characters, so a caller cannot forge log lines or smuggle a
@@ -137,6 +138,13 @@ class CallerContextMiddleware(BaseHTTPMiddleware):
             workflow_id = grant.workflow_id
             tags.update(grant.tags)
             tags["run_id"] = grant.run_id
+        elif getattr(request.state, "user_token", None) is not None:
+            # A user token's holder is a browser: the user is the one the
+            # issuing application vouched for, and the team and project
+            # headers, which cost rollups group by, are not the browser's to
+            # set. The session and workflow headers stay, since they only
+            # split the user's own spend.
+            caller_id = request.state.user_token.user_id
         else:
             for tag, header in (
                 ("team", TEAM_ID_HEADER),

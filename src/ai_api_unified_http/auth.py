@@ -24,6 +24,10 @@ not open.
 A grant key (`rg_...`, see run_grants.py) is the third kind of bearer. It is
 looked up in the run-grant store, and it opens only
 `POST /v1/conversations/turn`; anything else answers 403.
+
+A user token (`ut_...`, see user_tokens.py) is the fourth. It is verified by
+its signature, acts for one end user of the API key that minted it, and opens
+only the endpoints of its capabilities.
 """
 
 import hmac
@@ -55,6 +59,14 @@ from .run_grants import (
     run_grant_store,
 )
 from .schemas import ErrorResponse
+from .user_tokens import (
+    InvalidUserTokenError,
+    UserToken,
+    UserTokensNotConfiguredError,
+    check_not_revoked,
+    looks_like_user_token,
+)
+from .user_tokens import verify as verify_user_token
 
 # Comma-separated keys. Each entry is either "key" or "label:key"; the label is
 # for log attribution and never authenticates anything on its own.
@@ -209,6 +221,10 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
         # spend limit, which apply whether or not API keys are required.
         if looks_like_grant_key(presented):
             return await _dispatch_grant_key(request, call_next, presented)
+        # Also before the opt-out: the token's user, models, and capabilities
+        # bind whoever holds it.
+        if looks_like_user_token(presented):
+            return await _dispatch_user_token(request, call_next, presented)
 
         if auth_disabled():
             return _read_profile_header(request) or await call_next(request)
@@ -296,6 +312,59 @@ async def _dispatch_grant_key(
         )
     request.state.api_key_label = grant.issuer
     request.state.run_grant = grant
+    return await call_next(request)
+
+
+async def _dispatch_user_token(
+    request: Request, call_next: RequestResponseEndpoint, presented: str
+) -> Response:
+    """Authenticate a user token and attach what it grants to the request.
+
+    The issuing key's label stands in for the API key label, so the token's
+    spend counts against the application. The user it names is the caller,
+    which the caller context and the rate limiter read from
+    `request.state.user_token`.
+    """
+    try:
+        token: UserToken = verify_user_token(presented)
+    except (InvalidUserTokenError, UserTokensNotConfiguredError) as error:
+        logger.warning("rejected user token on %s: %s", request.url.path, error)
+        return await _refuse(request, str(error))
+    if not auth_disabled() and token.issuer not in set(load_api_keys().values()):
+        # The application's key was removed, which ends its users' tokens too.
+        logger.warning(
+            "rejected user token %s: issuer %r has no API key",
+            token.token_id,
+            token.issuer,
+        )
+        return await _refuse(request, "The key that issued this token is gone.")
+    try:
+        await check_not_revoked(run_grant_store(request.app), token)
+    except RunGrantStoreUnavailableError as error:
+        body = ErrorResponse(error="run_grant_store_unavailable", detail=str(error))
+        return JSONResponse(status_code=503, content=body.model_dump())
+    except InvalidUserTokenError as error:
+        return await _refuse(request, str(error))
+    if not token.opens(request.method, request.url.path):
+        logger.warning(
+            "refused user token %s on %s %s",
+            token.token_id,
+            request.method,
+            request.url.path,
+        )
+        return _forbidden(
+            f"This user token opens {', '.join(token.capabilities)}, which does "
+            f"not include {request.method} {request.url.path}."
+        )
+    if request.headers.get(PROFILE_HEADER) is not None:
+        return _forbidden(
+            f"{PROFILE_HEADER} cannot be sent with a user token; the token "
+            "names its profile."
+        )
+    request.state.api_key_label = token.issuer
+    request.state.user_token = token
+    if token.profile_id is not None and request.url.path in PROFILE_PATHS:
+        request.state.model_profile_id = token.profile_id
     return await call_next(request)
 
 

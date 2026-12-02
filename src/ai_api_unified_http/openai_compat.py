@@ -596,10 +596,15 @@ def _response_schema(response_format: dict[str, Any] | None) -> dict[str, Any] |
 def _apply_user(http_request: Request, user: str | None) -> None:
     """Attribute the call to OpenAI's `user` field when X-Caller-Id is absent.
 
-    A grant's attribution comes from the grant, so the field is ignored then.
-    The context is this request task's own, so it needs no reset.
+    A grant's attribution comes from the grant, and a user token's from the
+    token, so the field is ignored then. The context is this request task's
+    own, so it needs no reset.
     """
-    if user is None or getattr(http_request.state, "run_grant", None) is not None:
+    if (
+        user is None
+        or getattr(http_request.state, "run_grant", None) is not None
+        or getattr(http_request.state, "user_token", None) is not None
+    ):
         return
     if http_request.headers.get(CALLER_ID_HEADER) is not None:
         return
@@ -771,7 +776,7 @@ async def chat_completions(
         assert store is not None  # the authenticator found the grant in it
         await _check_grant_spend(grant, store)
 
-    scope: ProfileScope | None = await _profile_scope(http_request, engine)
+    scope: ProfileScope | None = await _profile_scope(http_request, engine, model=model)
     client: Any = _client_for(scope, engine, model, True)
     max_tokens: int | None = request.max_completion_tokens or request.max_tokens
     include_usage: bool = bool((request.stream_options or {}).get("include_usage"))
@@ -1091,7 +1096,9 @@ async def embeddings(http_request: Request, request: EmbeddingsCompatRequest) ->
             code="unsupported_parameter",
         )
     _apply_user(http_request, request.user)
-    profile: ProfileScope | None = await _profile_scope(http_request, engine)
+    profile: ProfileScope | None = await _profile_scope(
+        http_request, engine, model=model
+    )
     client: Any = get_embeddings_client(engine, model, scope=profile)
     with request_cost_scope("generate_embeddings_batch") as scope:
         results: list[dict[str, Any]] = await _embed_batch(client, inputs)
