@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.32.0
+# ai-api-unified-http 1.33.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -906,9 +906,16 @@ client.chat.completions.create(
   mapped. `temperature`, `top_p`, `stop`, and `seed` are passed to the engine
   as provider options.
 - **Refused fields.** `n` above 1, `logprobs`, `top_logprobs`, `logit_bias`,
-  `audio`, `modalities`, `prediction`, `parallel_tool_calls: false`, and
-  non-text content parts are a 400 naming the field. `tool_choice: "required"`
-  works with exactly one tool.
+  `audio`, `modalities`, `prediction`, and `parallel_tool_calls: false` are a
+  400 naming the field. `tool_choice: "required"` works with exactly one tool.
+- **Images and files.** A user message may carry `image_url` parts and `file`
+  parts with `file_data`, as data URLs (`data:<mime>;base64,...`). They are
+  sent on the library's prompt call, which takes them on every engine and can
+  stream them live. That call takes one user message and a system prompt, so
+  media cannot be combined with earlier turns, `tools`, `response_format`, or
+  the sampling fields; each is a 400 naming it. The service does not fetch a
+  remote image URL, and `file_id` is a 400. Which types a model accepts is the
+  library's decision: images today, so a PDF is a 400 quoting its reason.
 - **Tool loops.** The first tool call's `id` carries the turn after `~`, so
   Claude, Gemini, and Bedrock get their own turn back exactly, thinking blocks
   and thought signatures included. Send assistant messages and tool call ids
