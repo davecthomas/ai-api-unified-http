@@ -29,6 +29,12 @@ from .cost import (
 from .errors import EXCEPTION_HANDLERS, ErrorEnvelopeMiddleware
 from .fallback import verify_fallback_config
 from .logging_setup import configure_logging
+from .openai_compat import (
+    OpenAIErrorShapeMiddleware,
+    OpenAIRequestError,
+    handle_openai_request_error,
+)
+from .openai_compat import router as openai_router
 from .rate_limit import RateLimitMiddleware, rate_limit, window_seconds
 from .request_limits import RequestSizeLimitMiddleware, max_request_bytes
 from .routes_admin import router as admin_router
@@ -166,6 +172,7 @@ def create_app() -> FastAPI:
     )
     for exception_type, handler in EXCEPTION_HANDLERS:
         app.add_exception_handler(exception_type, handler)
+    app.add_exception_handler(OpenAIRequestError, handle_openai_request_error)
     # Starlette runs the last-added middleware outermost, so CORS is added
     # after auth in order to wrap it. A 401 raised by auth has to carry CORS
     # headers, or a browser caller sees an opaque network error instead of the
@@ -187,6 +194,10 @@ def create_app() -> FastAPI:
     app.add_middleware(ApiKeyAuthMiddleware)
     app.add_middleware(RequestSizeLimitMiddleware)
     app.add_middleware(ErrorEnvelopeMiddleware)
+    # Outside every layer that can answer with an error, inside CORS, so a
+    # 401 or an enveloped 500 on /openai/v1 still reaches an OpenAI SDK in
+    # OpenAI's error shape.
+    app.add_middleware(OpenAIErrorShapeMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=_cors_origins(),
@@ -194,6 +205,7 @@ def create_app() -> FastAPI:
         allow_headers=["content-type", "authorization"],
     )
     app.include_router(v1_router)
+    app.include_router(openai_router)
     app.include_router(run_grants_router)
     app.include_router(profiles_router)
     app.include_router(admin_router)

@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.23.0
+# ai-api-unified-http 1.24.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -711,6 +711,62 @@ standard runners on public repositories.
 | GET | `/v1/admin/cache` | Response cache counters and entries (admin key) |
 | DELETE | `/v1/admin/cache` | Clear the response cache (admin key) |
 | GET | `/health`, `/healthz` | Liveness and versions |
+| POST | `/openai/v1/chat/completions` | OpenAI chat completions; also opened by a grant key |
+| POST | `/openai/v1/embeddings` | OpenAI embeddings |
+| GET | `/openai/v1/models` | OpenAI model list |
+
+### OpenAI-compatible endpoints
+
+From 1.24.0 an OpenAI SDK, or any tool built on one, calls the service with
+one setting. The routes take and return OpenAI's own shapes, and run the same
+library calls as the native routes, so profiles, run grants, fallbacks,
+guardrails, and cost events work the same way.
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="https://<host>/openai/v1", api_key="<service key>")
+client.chat.completions.create(
+    model="claude:claude-sonnet-5-5",
+    messages=[{"role": "user", "content": "Hello"}],
+)
+```
+
+- **Model ids** are `<engine>:<model>`, or a bare `<engine>` for its default
+  model. `GET /openai/v1/models` lists the configured ones and every engine.
+- **Headers.** `X-Model-Profile`, `X-Caller-Id`, `X-Session-Id`, and
+  `X-Workflow-Id` work as on the native routes; send them with the SDK's
+  `default_headers`. Without `X-Caller-Id`, the request's `user` field
+  attributes the call.
+- **Mapped fields.** System and developer messages become the system prompt.
+  Function tools, `tool_choice`, `max_completion_tokens` (or `max_tokens`),
+  `response_format` (`json_schema`, `json_object`), and `reasoning_effort` are
+  mapped. `temperature`, `top_p`, `stop`, and `seed` are passed to the engine
+  as provider options.
+- **Refused fields.** `n` above 1, `logprobs`, `top_logprobs`, `logit_bias`,
+  `audio`, `modalities`, `prediction`, `parallel_tool_calls: false`, and
+  non-text content parts are a 400 naming the field. `tool_choice: "required"`
+  works with exactly one tool.
+- **Tool loops.** The first tool call's `id` carries the turn after `~`, so
+  Claude, Gemini, and Bedrock get their own turn back exactly, thinking blocks
+  and thought signatures included. Send assistant messages and tool call ids
+  back unchanged. An assistant tool call this service did not return is
+  accepted only on the `openai` engine.
+- **Streaming.** `stream: true` returns OpenAI's chunk stream, ending with
+  `data: [DONE]`; `stream_options.include_usage` adds the usage chunk. A
+  request with one user message and no tools, token limit, or sampling
+  options streams live. Any other request runs first and is then sent as
+  chunks.
+- **Cost** is in the `X-AI-Cost-USD` response header, so the body stays
+  OpenAI's shape.
+- **Errors** use OpenAI's shape, `{"error": {"message", "type", "param",
+  "code"}}`, with the same status codes as the native routes.
+- **Embeddings** take a string or a list of strings, and `encoding_format`
+  `float` or `base64`. Token arrays and `dimensions` are a 400; the engine's
+  configured dimensions apply.
+
+These routes are not in `/openapi.json` or the TypeScript client; OpenAI's
+SDKs are their clients.
 
 ### What a call cost
 
