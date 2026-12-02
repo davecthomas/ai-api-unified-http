@@ -12,12 +12,15 @@ load balancer needs stay reachable when a key is exhausted.
 
 from unittest.mock import MagicMock, patch
 
+import fakeredis
 import pytest
 from fastapi.testclient import TestClient
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from ai_api_unified_http import rate_limit
 from ai_api_unified_http.app import create_app
 from ai_api_unified_http.auth import API_KEYS_ENV
+from ai_api_unified_http.run_grants import RunGrantStore
 
 FIRST_KEY: str = "first-caller-key"
 SECOND_KEY: str = "second-caller-key"
@@ -210,3 +213,73 @@ def test_counting_is_safe_across_threads() -> None:
 
     assert len(outcomes) == 12
     assert sum(outcomes) == 5
+
+
+class TestSharedCount:
+    """With Redis set, every worker and instance counts against one budget."""
+
+    @staticmethod
+    def _store(redis) -> RunGrantStore:
+        return RunGrantStore(redis, "test:")
+
+    def test_two_apps_share_one_budget(
+        self, monkeypatch: pytest.MonkeyPatch, pooled
+    ) -> None:
+        # Two apps stand in for two instances: a per-process count would
+        # admit the limit on each.
+        monkeypatch.setenv(API_KEYS_ENV, f"first:{FIRST_KEY}")
+        monkeypatch.setenv(rate_limit.RATE_LIMIT_ENV, "2")
+        redis = fakeredis.FakeAsyncRedis(decode_responses=True)
+        clients: list[TestClient] = []
+        for _ in range(2):
+            app = create_app()
+            app.state.run_grant_store = self._store(redis)
+            clients.append(TestClient(app))
+
+        assert _post(clients[0], FIRST_KEY).status_code == 200
+        assert _post(clients[1], FIRST_KEY).status_code == 200
+        assert _post(clients[0], FIRST_KEY).status_code == 429
+        assert _post(clients[1], FIRST_KEY).status_code == 429
+
+    def test_the_count_is_not_kept_in_process_when_redis_is_set(
+        self, monkeypatch: pytest.MonkeyPatch, pooled
+    ) -> None:
+        monkeypatch.setenv(API_KEYS_ENV, f"first:{FIRST_KEY}")
+        app = create_app()
+        app.state.run_grant_store = self._store(
+            fakeredis.FakeAsyncRedis(decode_responses=True)
+        )
+        _post(TestClient(app), FIRST_KEY)
+
+        assert not rate_limit._counter._counts
+
+    def test_an_unreachable_redis_counts_in_process_and_serves(
+        self, monkeypatch: pytest.MonkeyPatch, pooled
+    ) -> None:
+        # A Redis outage must not become a full outage.
+        monkeypatch.setenv(API_KEYS_ENV, f"first:{FIRST_KEY}")
+        monkeypatch.setenv(rate_limit.RATE_LIMIT_ENV, "1")
+        broken = MagicMock()
+        broken.pipeline = MagicMock(side_effect=RedisConnectionError("down"))
+        app = create_app()
+        app.state.run_grant_store = self._store(broken)
+        client = TestClient(app)
+
+        assert _post(client, FIRST_KEY).status_code == 200
+        # The in-process count still bounds this worker.
+        assert _post(client, FIRST_KEY).status_code == 429
+
+    def test_unauthenticated_requests_share_the_budget_too(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(API_KEYS_ENV, f"first:{FIRST_KEY}")
+        monkeypatch.setenv(rate_limit.RATE_LIMIT_ENV, "1")
+        redis = fakeredis.FakeAsyncRedis(decode_responses=True)
+        clients: list[TestClient] = []
+        for _ in range(2):
+            app = create_app()
+            app.state.run_grant_store = self._store(redis)
+            clients.append(TestClient(app))
+
+        assert _post(clients[0], "wrong-key").status_code == 401
+        assert _post(clients[1], "wrong-key").status_code == 429
