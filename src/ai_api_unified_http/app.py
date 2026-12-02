@@ -120,9 +120,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     limit: int = rate_limit()
     if limit:
         logging.getLogger(__name__).info(
-            "rate limit: %s requests per %ss per key, per worker",
+            "rate limit: %s requests per %ss per key, %s",
             limit,
             window_seconds(),
+            (
+                "shared through Redis"
+                if os.environ.get(REDIS_URL_ENV, "").strip()
+                else "per worker"
+            ),
         )
     else:
         logging.getLogger(__name__).warning(

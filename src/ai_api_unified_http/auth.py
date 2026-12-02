@@ -214,7 +214,7 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
             return _read_profile_header(request) or await call_next(request)
 
         if not presented:
-            return _refuse(request, "Missing bearer token.")
+            return await _refuse(request, "Missing bearer token.")
 
         bool_admin: bool = request.url.path.startswith(ADMIN_PATH_PREFIX)
         if bool_admin:
@@ -229,7 +229,7 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
                 logger.warning(
                     "rejected request to %s: unknown admin key", request.url.path
                 )
-                return _refuse(request, "Unknown admin key.")
+                return await _refuse(request, "Unknown admin key.")
         else:
             label = None
             if request.url.path == COST_SUMMARY_PATH:
@@ -240,7 +240,7 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
             label = label or _match_key(presented, load_api_keys())
             if label is None:
                 logger.warning("rejected request to %s: unknown key", request.url.path)
-                return _refuse(request, "Unknown API key.")
+                return await _refuse(request, "Unknown API key.")
 
         # Downstream handlers and logs identify the caller by label; the key
         # itself is never stored on the request or written anywhere.
@@ -261,7 +261,7 @@ async def _dispatch_grant_key(
     """
     store: RunGrantStore | None = run_grant_store(request.app)
     if store is None:
-        return _refuse(request, "Run grants are not enabled on this deployment.")
+        return await _refuse(request, "Run grants are not enabled on this deployment.")
     try:
         grant: RunGrant | None = await store.find(grant_key)
     except RunGrantStoreUnavailableError as error:
@@ -272,7 +272,7 @@ async def _dispatch_grant_key(
             "rejected request to %s: unknown, expired or revoked grant key",
             request.url.path,
         )
-        return _refuse(request, "Unknown, expired or revoked grant key.")
+        return await _refuse(request, "Unknown, expired or revoked grant key.")
     if request.method != "POST" or request.url.path not in GRANT_KEY_PATHS:
         logger.warning(
             "refused grant key for run %s on %s %s",
@@ -340,7 +340,7 @@ def _read_profile_header(request: Request) -> JSONResponse | None:
     return None
 
 
-def _refuse(request: Request, detail: str) -> JSONResponse:
+async def _refuse(request: Request, detail: str) -> JSONResponse:
     """Refuse a request that presented no usable key, counting it first.
 
     `RateLimitMiddleware` runs inside this one, because it keys on the label
@@ -359,7 +359,7 @@ def _refuse(request: Request, detail: str) -> JSONResponse:
     Returns:
         JSONResponse: A 401, or a 429 once the caller is over budget.
     """
-    allowed, resets_in = count_unauthenticated(request)
+    allowed, resets_in = await count_unauthenticated(request)
     if not allowed:
         return too_many_requests(rate_limit(), window_seconds(), resets_in)
     return _unauthorized(detail)

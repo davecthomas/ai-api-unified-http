@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.27.3
+# ai-api-unified-http 1.28.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -125,10 +125,12 @@ warns on every start that any caller can spend credits.
 seconds. Authentication answers who may call; this answers how much they may
 spend. A leaked key otherwise runs up an unbounded bill.
 
-The count lives in process memory, so it is per worker: the effective ceiling
-is the limit times `WEB_CONCURRENCY`. Size it accordingly, or set
-`HTTP_RATE_LIMIT=0` to disable. An exact global ceiling needs shared state,
-which this does not provide.
+With `HTTP_REDIS_URL` set, the count lives in Redis, so every worker and every
+instance shares one budget per key. Without it, the count lives in process
+memory and is per worker: the effective ceiling is the limit times the number
+of workers and instances. If Redis is set but unreachable, requests are counted
+per worker and served, and a warning is logged. `HTTP_RATE_LIMIT=0` disables
+the limiter.
 
 Responses carry `X-RateLimit-Limit` and `X-RateLimit-Remaining`; a 429 adds
 `Retry-After`.

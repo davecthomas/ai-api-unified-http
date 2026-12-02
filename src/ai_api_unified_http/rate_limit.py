@@ -8,14 +8,16 @@ spend. Every `/v1` call bills the deployment's provider account, so a key that
 leaks, or a client with a retry loop, can run up an unbounded bill against
 credentials the caller never had to hold.
 
-The limiter is a fixed-window counter kept in process memory, chosen because
-of what it does not require: no Redis, no database, nothing to provision
-before the service can be deployed. That choice has a consequence worth being
-explicit about — the count is per process. Two workers each admit the
-configured rate, so the effective limit is `HTTP_RATE_LIMIT` times the worker
-count. Sizing the limit against `WEB_CONCURRENCY` is the operator's job, and
-a deployment that needs an exact global ceiling needs shared state, which is
-upstream work rather than something to fake here.
+The limiter is a fixed-window counter. With `HTTP_REDIS_URL` set, the count is
+kept in Redis, so every worker and every instance shares one budget per
+caller. Without it, the count is kept in process memory, and each worker
+admits the configured rate on its own: the effective limit is then
+`HTTP_RATE_LIMIT` times the number of workers and instances.
+
+When Redis is set but cannot be reached, a request is counted in process
+memory instead and served. Refusing every request while Redis is down would
+turn a cache outage into a full outage, and the in-memory count still bounds
+each worker.
 
 A fixed window also admits a burst across a boundary: a caller can spend the
 tail of one window and the head of the next back to back. For a spend guard
@@ -32,10 +34,13 @@ from typing import Any, Final
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
+from redis.asyncio import Redis
+from redis.exceptions import RedisError
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import Response
 
 from .paths import PUBLIC_PATHS
+from .run_grants import RunGrantStore, run_grant_store
 from .schemas import ErrorResponse
 
 # Requests allowed per key per window. Zero disables the limiter.
@@ -132,12 +137,81 @@ class FixedWindowCounter:
             self._window_started = time.monotonic()
 
 
+class RedisWindowCounter:
+    """Counts requests per caller within a window, shared through Redis.
+
+    Windows are aligned to the epoch, so every worker agrees on which window
+    a request falls in. Each caller's count for a window is one key that
+    expires shortly after the window ends.
+    """
+
+    def __init__(self, redis: Redis, prefix: str) -> None:
+        self._redis: Redis = redis
+        self._prefix: str = prefix
+
+    async def hit(self, caller: str, limit: int, window: int) -> tuple[bool, int, int]:
+        """Record a request and report whether it is allowed.
+
+        Args:
+            caller: Key label identifying the caller.
+            limit: Requests permitted per window.
+            window: Window length in seconds.
+
+        Returns:
+            tuple[bool, int, int]: Whether the request is allowed, how many
+                remain in this window, and seconds until the window resets.
+
+        Raises:
+            RedisError, OSError: Redis could not be reached.
+        """
+        now: float = time.time()
+        index: int = int(now // window)
+        key: str = f"{self._prefix}rate:{window}:{index}:{caller}"
+        async with self._redis.pipeline(transaction=True) as pipe:
+            pipe.incr(key)
+            pipe.expire(key, window + 1)
+            results: list[Any] = await pipe.execute()
+        used: int = int(results[0])
+        resets_in: int = max(int((index + 1) * window - now), 1)
+        return used <= limit, max(limit - used, 0), resets_in
+
+
 _counter: Final[FixedWindowCounter] = FixedWindowCounter()
 
 
 def reset_counter() -> None:
     """Clear the process-wide counter. For tests."""
     _counter.reset()
+
+
+async def count(
+    app: Any, caller: str, limit: int, window: int
+) -> tuple[bool, int, int]:
+    """Count a request against the caller's budget, shared when Redis is set.
+
+    Args:
+        app: The application, whose state holds the Redis store.
+        caller: Key label identifying the caller.
+        limit: Requests permitted per window.
+        window: Window length in seconds.
+
+    Returns:
+        tuple[bool, int, int]: Whether the request is allowed, how many
+            remain in this window, and seconds until the window resets.
+    """
+    store: RunGrantStore | None = run_grant_store(app)
+    if store is None:
+        return _counter.hit(caller, limit, window)
+    try:
+        return await RedisWindowCounter(store.redis, store.prefix).hit(
+            caller, limit, window
+        )
+    except (RedisError, OSError, TimeoutError) as error:
+        logger.warning(
+            "rate limit: Redis unreachable (%s); counting in this worker only",
+            error,
+        )
+        return _counter.hit(caller, limit, window)
 
 
 def _trust_forwarded_header() -> bool:
@@ -178,7 +252,7 @@ def client_ip(request: Request) -> str:
     return request.client.host if request.client is not None else "unknown"
 
 
-def count_unauthenticated(request: Request) -> tuple[bool, int]:
+async def count_unauthenticated(request: Request) -> tuple[bool, int]:
     """Count a request that presented no usable key, keyed on its address.
 
     Authentication runs before `RateLimitMiddleware`, because the limiter keys
@@ -196,8 +270,8 @@ def count_unauthenticated(request: Request) -> tuple[bool, int]:
     limit: int = rate_limit()
     if limit == 0:
         return True, 0
-    allowed, _, resets_in = _counter.hit(
-        f"{_IP_KEY_PREFIX}{client_ip(request)}", limit, window_seconds()
+    allowed, _, resets_in = await count(
+        request.app, f"{_IP_KEY_PREFIX}{client_ip(request)}", limit, window_seconds()
     )
     return allowed, resets_in
 
@@ -250,7 +324,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if grant is not None:
             caller = f"{_RUN_KEY_PREFIX}{grant.run_id}"
         window: int = window_seconds()
-        allowed, remaining, resets_in = _counter.hit(caller, limit, window)
+        allowed, remaining, resets_in = await count(request.app, caller, limit, window)
 
         if not allowed:
             logger.warning(
