@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.31.0
+# ai-api-unified-http 1.32.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -112,7 +112,8 @@ HTTP_API_KEYS="webapp:$(openssl rand -hex 32),batch:$(openssl rand -hex 32)"
 curl -H "Authorization: Bearer $KEY" "http://localhost:8080/v1/models?engine=claude"
 ```
 
-`/health`, `/healthz`, `/openapi.json`, `/docs`, and `/redoc` need no key.
+`/health`, `/healthz`, `/readyz`, `/openapi.json`, `/docs`, and `/redoc` need
+no key.
 Health answers load balancers that hold no credential, and the OpenAPI document
 is what the TypeScript client is generated from.
 
@@ -754,6 +755,14 @@ Cloud Run answers `/healthz` at its own frontend and never forwards it to the
 container. Use `/health` for health checks there; both paths return the same
 body everywhere else.
 
+`/readyz` answers 200 once startup has finished and, when `HTTP_REDIS_URL` is
+set, Redis answers a ping; otherwise 503. The body names each check as `ok`,
+`failed`, or `not_configured`, with no error text. Use it as the startup probe,
+so an instance that cannot reach its Redis, such as one missing its VPC
+connector, never takes traffic. Do not use it as the liveness probe: a Redis
+outage reaches every instance alike, and restarting them does not fix it. It
+calls no provider.
+
 ### Development defaults, and what production needs
 
 The deploy is sized for a development instance, because that is what most
@@ -857,6 +866,9 @@ standard runners on public repositories.
 | GET | `/v1/admin/cache` | Response cache counters and entries (admin key) |
 | DELETE | `/v1/admin/cache` | Clear the response cache (admin key) |
 | GET | `/health`, `/healthz` | Liveness and versions |
+| GET | `/readyz` | Readiness: startup finished, Redis reachable |
+| POST | `/v1/user-tokens` | Mint a short-lived token for one end user |
+| POST | `/v1/user-tokens/revoke` | Revoke a user's tokens |
 | GET | `/v1/costs/summary` | Spend by user, team, project, key, or model |
 | POST | `/openai/v1/chat/completions` | OpenAI chat completions; also opened by a grant key |
 | POST | `/openai/v1/embeddings` | OpenAI embeddings |
