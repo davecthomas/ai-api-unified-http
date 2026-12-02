@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.27.2
+# ai-api-unified-http 1.27.3
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -152,9 +152,10 @@ bounds how often a caller spends and says nothing about how much any one call
 costs, so without this a single request can cost more than the rest of the
 window put together.
 
-A request that arrives chunked declares no length and passes this check; the
-per-field limits in the OpenAPI document still apply once it is parsed. Those
-limits — 200,000 characters for a prompt, 256 embedding inputs, 500 messages —
+A request that arrives chunked declares no length, so the service reads its
+body up to the limit before the route sees it and answers 413 as soon as it
+goes over. The per-field limits in the OpenAPI document apply once the body is
+parsed. Those limits — 200,000 characters for a prompt, 256 embedding inputs, 500 messages —
 are part of the published contract rather than deployment configuration, since
 the generated client is built from that document and would otherwise differ
 per deployment.

@@ -262,6 +262,58 @@ class TestRequestSize:
         assert client.get("/health").status_code == 200
 
 
+def _chunked(body: bytes, size: int = 100):
+    """Yield the body in pieces, so the client sends it with no length."""
+    for start in range(0, len(body), size):
+        yield body[start : start + size]
+
+
+class TestChunkedRequestSize:
+    """A chunked body declares no length, so the guard counts it instead."""
+
+    def test_a_chunked_body_over_the_ceiling_is_413(
+        self, monkeypatch: pytest.MonkeyPatch, client: TestClient
+    ) -> None:
+        monkeypatch.setenv(request_limits.MAX_REQUEST_BYTES_ENV, "500")
+        body: bytes = b'{"engine": "claude", "prompt": "' + b"A" * 5_000 + b'"}'
+        response = client.post(
+            PATH,
+            content=_chunked(body),
+            headers={
+                "Authorization": f"Bearer {GOOD_KEY}",
+                "Content-Type": "application/json",
+            },
+        )
+        assert response.status_code == 413
+        assert response.json()["error"] == "request_too_large"
+        assert "at least" in response.json()["detail"]
+
+    def test_a_chunked_body_under_the_ceiling_reaches_the_route_intact(
+        self, monkeypatch: pytest.MonkeyPatch, client: TestClient
+    ) -> None:
+        # The guard reads the body before the route does, so it must hand
+        # every byte on: a 422 here would mean the route saw a cut body.
+        monkeypatch.setenv(request_limits.MAX_REQUEST_BYTES_ENV, "100000")
+        body: bytes = b'{"engine": "claude", "prompt": "' + b"A" * 5_000 + b'"}'
+        response = client.post(
+            PATH,
+            content=_chunked(body),
+            headers={
+                "Authorization": f"Bearer {GOOD_KEY}",
+                "Content-Type": "application/json",
+            },
+        )
+        assert response.status_code not in (413, 422)
+
+    def test_a_declared_length_is_still_refused_before_reading(
+        self, monkeypatch: pytest.MonkeyPatch, client: TestClient
+    ) -> None:
+        monkeypatch.setenv(request_limits.MAX_REQUEST_BYTES_ENV, "500")
+        response = client.post(PATH, json={"engine": "claude", "prompt": "A" * 5_000})
+        assert response.status_code == 413
+        assert "at least" not in response.json()["detail"]
+
+
 class TestFieldBounds:
     """Shape limits live in the schema, so they reach the OpenAPI document."""
 
