@@ -309,6 +309,165 @@ class TestEmbeddingsAndModels:
         assert "claude" in ids and "openai" in ids
 
 
+PNG: bytes = b"\x89PNG\r\n\x1a\n-fake-image"
+PNG_URL: str = "data:image/png;base64," + base64.b64encode(PNG).decode()
+
+
+def _image_message(url: str = PNG_URL) -> dict:
+    return {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "What is this?"},
+            {"type": "image_url", "image_url": {"url": url}},
+        ],
+    }
+
+
+class TestMedia:
+    @pytest.fixture
+    def prompted(self, fake_client: MagicMock) -> MagicMock:
+        from datetime import UTC, datetime
+
+        from ai_api_unified import AIPromptResult, AIRequestCostReport
+
+        fake_client.asend_prompt_with_result = AsyncMock(
+            return_value=AIPromptResult(
+                text="a cat",
+                usage=USAGE,
+                cost=AIRequestCostReport(
+                    request_id="t",
+                    operation="x",
+                    status="ok",
+                    started_at_utc=datetime.now(UTC),
+                    elapsed_ms=1.0,
+                ),
+            )
+        )
+        return fake_client
+
+    def test_an_image_goes_on_the_prompt_call(
+        self, sdk: openai.OpenAI, pooled: MagicMock, prompted: MagicMock
+    ) -> None:
+        response = sdk.chat.completions.create(
+            model="claude",
+            messages=[{"role": "system", "content": "Be brief."}, _image_message()],
+            reasoning_effort="low",
+        )
+        assert response.choices[0].message.content == "a cat"
+        assert response.choices[0].finish_reason == "stop"
+        args, kwargs = prompted.asend_prompt_with_result.call_args
+        assert args == ("What is this?",)
+        params = kwargs["other_params"]
+        assert params.included_data == [PNG]
+        assert params.included_mime_types == ["image/png"]
+        assert params.system_prompt == "Be brief."
+        assert params.thinking.value == "low"
+        prompted.asend_conversation.assert_not_called()
+
+    def test_an_image_streams_live(
+        self, sdk: openai.OpenAI, pooled: MagicMock, fake_client: MagicMock
+    ) -> None:
+        fake_client.send_prompt_streaming.return_value = iter(["a ", "cat"])
+        text = "".join(
+            chunk.choices[0].delta.content or ""
+            for chunk in sdk.chat.completions.create(
+                model="claude", messages=[_image_message()], stream=True
+            )
+            if chunk.choices
+        )
+        assert text == "a cat"
+        params = fake_client.send_prompt_streaming.call_args.kwargs["other_params"]
+        assert params.included_data == [PNG]
+
+    @pytest.mark.parametrize(
+        ("extra", "param"),
+        [
+            ({"tools": TOOLS}, "tools"),
+            ({"temperature": 0.2}, "temperature"),
+            ({"response_format": {"type": "json_object"}}, "response_format"),
+        ],
+    )
+    def test_what_cannot_go_with_media_is_named(
+        self, sdk: openai.OpenAI, pooled: MagicMock, extra: dict, param: str
+    ) -> None:
+        with pytest.raises(openai.BadRequestError) as caught:
+            sdk.chat.completions.create(
+                model="claude", messages=[_image_message()], **extra
+            )
+        assert caught.value.param == param
+
+    def test_media_in_a_multi_turn_request_is_refused(
+        self, sdk: openai.OpenAI, pooled: MagicMock
+    ) -> None:
+        with pytest.raises(openai.BadRequestError) as caught:
+            sdk.chat.completions.create(
+                model="claude",
+                messages=[
+                    {"role": "user", "content": "hi"},
+                    {"role": "assistant", "content": "hello"},
+                    _image_message(),
+                ],
+            )
+        assert caught.value.param == "messages"
+
+    def test_a_remote_image_url_is_not_fetched(
+        self, sdk: openai.OpenAI, pooled: MagicMock, fake_client: MagicMock
+    ) -> None:
+        with pytest.raises(openai.BadRequestError) as caught:
+            sdk.chat.completions.create(
+                model="claude",
+                messages=[_image_message("http://169.254.169.254/latest/meta-data")],
+            )
+        assert caught.value.code == "unsupported_content"
+        fake_client.asend_prompt_with_result.assert_not_called()
+
+    def test_a_file_id_is_refused_and_file_data_reaches_the_library(
+        self, sdk: openai.OpenAI, pooled: MagicMock, prompted: MagicMock
+    ) -> None:
+        with pytest.raises(openai.BadRequestError):
+            sdk.chat.completions.create(
+                model="claude",
+                messages=[
+                    {
+                        "role": "user",
+                        "content": [{"type": "file", "file": {"file_id": "file-1"}}],
+                    }
+                ],
+            )
+        pdf: str = "data:application/pdf;base64," + base64.b64encode(b"%PDF").decode()
+        # Which types a model takes is the library's decision. It takes
+        # images only today, so a PDF is refused with its own reason, and
+        # widening the library widens this route with no change here.
+        with pytest.raises(openai.BadRequestError) as caught:
+            sdk.chat.completions.create(
+                model="claude",
+                messages=[
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": "Summarize."},
+                            {"type": "file", "file": {"file_data": pdf}},
+                        ],
+                    }
+                ],
+            )
+        assert "PDF" in caught.value.message
+        prompted.asend_prompt_with_result.assert_not_called()
+
+    def test_an_image_outside_a_user_message_is_refused(
+        self, sdk: openai.OpenAI, pooled: MagicMock
+    ) -> None:
+        with pytest.raises(openai.BadRequestError) as caught:
+            sdk.chat.completions.create(
+                model="claude",
+                messages=[
+                    {"role": "system", "content": _image_message()["content"]},
+                    {"role": "user", "content": "hi"},
+                ],
+            )
+        assert caught.value.code == "unsupported_content"
+
+
 def test_the_routes_are_listed_in_the_openapi_document() -> None:
     # A caller reading /openapi.json should find the compatible surface and
     # its request shape without reading the README.
