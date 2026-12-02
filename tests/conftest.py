@@ -52,6 +52,8 @@ def service_env(
     # A developer's Redis would turn run grants on in every test. Tests that
     # want them put a fakeredis store on the app themselves.
     monkeypatch.delenv(run_grants.REDIS_URL_ENV, raising=False)
+    # Likewise a developer's signing key would turn user tokens on.
+    monkeypatch.delenv("HTTP_USER_TOKEN_SECRETS", raising=False)
 
     # Set explicitly rather than letting startup fill it in. apply_default_
     # models_config writes to os.environ, which outlives the test that

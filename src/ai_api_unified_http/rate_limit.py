@@ -59,6 +59,7 @@ CLIENT_IP_FROM_XFF_ENV: Final[str] = "HTTP_CLIENT_IP_FROM_XFF"
 # label, which would let one caller spend the other's budget.
 _IP_KEY_PREFIX: Final[str] = "ip:"
 _RUN_KEY_PREFIX: Final[str] = "run:"
+_USER_KEY_PREFIX: Final[str] = "user:"
 
 logger: Final[logging.Logger] = logging.getLogger(__name__)
 
@@ -323,6 +324,11 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         grant: Any = getattr(request.state, "run_grant", None)
         if grant is not None:
             caller = f"{_RUN_KEY_PREFIX}{grant.run_id}"
+        # Each user counts on their own, so one browser cannot spend the
+        # whole application's budget.
+        user_token: Any = getattr(request.state, "user_token", None)
+        if user_token is not None:
+            caller = f"{_USER_KEY_PREFIX}{user_token.caller}"
         window: int = window_seconds()
         allowed, remaining, resets_in = await count(request.app, caller, limit, window)
 

@@ -134,6 +134,7 @@ from .tool_results import (
     shape_tool_results,
     validate_tool_results,
 )
+from .user_tokens import UserToken
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -492,19 +493,46 @@ def _client_for(
 
 
 async def _profile_scope(
-    http_request: Request, engine: str | None, capability: str | None = None
+    http_request: Request,
+    engine: str | None,
+    capability: str | None = None,
+    model: str | None = None,
 ) -> ProfileScope | None:
     """Resolve the model profile a call runs under, if it names one.
 
     A run grant names its profile and the version it was issued with. An API
     key's request names one with `X-Model-Profile`, which the authenticator
-    has already checked and put on the request. With neither, the call runs
-    on the service's own keys, as it always has.
+    has already checked and put on the request. A user token names one too.
+    With none of them, the call runs on the service's own keys, as it always
+    has.
 
     The profile's id and the reference of the key the call's engine uses are
     added to the cost events of everything the call does. The reference
     names where the key is kept; it is never the key.
+
+    A completions or embeddings call (no `capability`) made with a user token
+    is checked against the token's model list first. A caller that leaves out
+    `model` is checked as asking for the engine's default, which only a bare
+    engine in the list allows.
+
+    Raises:
+        HTTPException: 403 when the user token does not allow the model.
     """
+    token: UserToken | None = getattr(http_request.state, "user_token", None)
+    if (
+        token is not None
+        and capability is None
+        and engine is not None
+        and not token.allows_model(engine, model)
+    ):
+        requested: str = f"{engine}:{model}" if model else engine
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                f"This user token does not allow {requested}; it allows "
+                f"{', '.join(token.models or ())}."
+            ),
+        )
     grant: RunGrant | None = getattr(http_request.state, "run_grant", None)
     scope: ProfileScope | None = None
     if grant is not None:
@@ -819,7 +847,9 @@ async def completions(
         CompletionResponse | StreamingResponse: The completion text, or an SSE
             stream when `stream` is true.
     """
-    scope: ProfileScope | None = await _profile_scope(http_request, request.engine)
+    scope: ProfileScope | None = await _profile_scope(
+        http_request, request.engine, model=request.model
+    )
     client = _client_for(scope, request.engine, request.model, request.fallback)
 
     # Both call paths take the same parameters object, so attachments work on
@@ -905,7 +935,9 @@ async def structured(
             detail="Provide either prompt or messages.",
         )
 
-    scope: ProfileScope | None = await _profile_scope(http_request, request.engine)
+    scope: ProfileScope | None = await _profile_scope(
+        http_request, request.engine, model=request.model
+    )
     client = _client_for(scope, request.engine, request.model, request.fallback)
     result = await client.asend_structured_output(
         request.prompt,
@@ -993,7 +1025,7 @@ async def conversation_turn(
                 grant.run_id, picodollars_to_usd(spent), str(grant.spend_limit_usd)
             )
 
-    scope: ProfileScope | None = await _profile_scope(http_request, engine)
+    scope: ProfileScope | None = await _profile_scope(http_request, engine, model=model)
     client = _client_for(scope, engine, model, request.fallback)
     # Neutral tool results take the shape of the engine that serves the turn.
     messages = shape_tool_results(client, messages)
@@ -1097,7 +1129,9 @@ async def embeddings(
     if not request.inputs:
         raise HTTPException(status_code=400, detail="inputs must not be empty.")
 
-    scope: ProfileScope | None = await _profile_scope(http_request, request.engine)
+    scope: ProfileScope | None = await _profile_scope(
+        http_request, request.engine, model=request.model
+    )
     client = get_embeddings_client(request.engine, request.model, scope=scope)
     results: list[dict[str, Any]] = await _embed_batch(
         client, request.inputs, request.input_type
@@ -1138,7 +1172,9 @@ async def token_count(
     Returns:
         TokenCountResponse: The provider-side token count.
     """
-    scope: ProfileScope | None = await _profile_scope(http_request, request.engine)
+    scope: ProfileScope | None = await _profile_scope(
+        http_request, request.engine, model=request.model
+    )
     client = get_completions_client(request.engine, request.model, scope=scope)
     count: int = await run_in_threadpool(client.count_tokens, request.prompt)
     return TokenCountResponse(
@@ -1405,8 +1441,13 @@ def _caller_of(request: Request) -> str:
 
     Falls back to a shared bucket only when authentication is disabled, which
     is local development. In a deployment every request carries a label, so one
-    caller's artifacts are never reachable with another caller's key.
+    caller's artifacts are never reachable with another caller's key. A user
+    token's artifacts are the user's, so two users of one application cannot
+    read each other's.
     """
+    token: Any = getattr(request.state, "user_token", None)
+    if token is not None:
+        return token.caller
     return getattr(request.state, "api_key_label", "anonymous")
 
 

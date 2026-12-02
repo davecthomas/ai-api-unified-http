@@ -50,6 +50,7 @@ from .routes_admin import router as admin_router
 from .routes_costs import router as costs_router
 from .routes_profiles import router as profiles_router
 from .routes_run_grants import router as run_grants_router
+from .routes_user_tokens import router as user_tokens_router
 from .routes_v1 import router as v1_router
 from .run_grants import (
     REDIS_URL_ENV,
@@ -59,6 +60,7 @@ from .run_grants import (
 )
 from .schemas import HealthResponse
 from .secret_store import SECRET_BACKEND_ENV, secret_resolver
+from .user_tokens import USER_TOKEN_SECRETS_ENV, verify_user_token_config
 
 API_VERSION: str = "v1"
 
@@ -116,6 +118,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     # Refuses a chain naming an engine or a reason that does not exist.
     verify_fallback_config()
+
+    # Refuses a user token signing key too short to sign with.
+    if verify_user_token_config():
+        logging.getLogger(__name__).info("user tokens: on")
+    else:
+        logging.getLogger(__name__).info(
+            "user tokens: off (set %s to enable)", USER_TOKEN_SECRETS_ENV
+        )
 
     limit: int = rate_limit()
     if limit:
@@ -243,6 +253,7 @@ def create_app() -> FastAPI:
     app.include_router(v1_router)
     app.include_router(openai_router)
     app.include_router(run_grants_router)
+    app.include_router(user_tokens_router)
     app.include_router(profiles_router)
     app.include_router(admin_router)
     app.include_router(costs_router)

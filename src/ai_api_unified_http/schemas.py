@@ -582,6 +582,82 @@ class RunGrantRevokeResponse(BaseModel):
     spent_usd: str = Field(description="What the run spent, at revocation.")
 
 
+UserTokenCapability = Literal["completions", "embeddings", "images", "videos", "speech"]
+
+
+class UserTokenRequest(BaseModel):
+    """Mint a short-lived token for one end user, to hand to a browser."""
+
+    user_id: str = Field(
+        min_length=1,
+        max_length=128,
+        description=(
+            "The application's opaque id for the user. Every call made with "
+            "the token is attributed to it, whatever X-Caller-Id says."
+        ),
+    )
+    capabilities: list[UserTokenCapability] = Field(
+        default_factory=lambda: ["completions"],
+        min_length=1,
+        description=(
+            "What the token opens. 'completions' covers completions, "
+            "structured output, conversation turns, token counts, and "
+            "OpenAI-compatible chat; 'embeddings' both embeddings routes; "
+            "'images', 'videos', and 'speech' their routes and the artifacts "
+            "they produce."
+        ),
+    )
+    models: list[str] | None = Field(
+        default=None,
+        max_length=64,
+        description=(
+            "The completions and embeddings models the token may call: "
+            "'<engine>' for any of an engine's models, '<engine>:<model>' for "
+            "one, 'auto' for difficulty routing. Null allows any."
+        ),
+    )
+    profile_id: str | None = Field(
+        default=None,
+        description=(
+            "A model profile of the issuing key that the token's calls run "
+            "under. X-Model-Profile cannot be sent with the token."
+        ),
+    )
+    ttl_seconds: int = Field(
+        default=900,
+        ge=1,
+        le=3600,
+        description="How long the token lives: 15 minutes by default, at most an hour.",
+    )
+
+
+class UserTokenResponse(BaseModel):
+    token: str = Field(
+        description=(
+            "Send as `Authorization: Bearer <token>`. Opaque; do not parse it."
+        )
+    )
+    user_id: str
+    capabilities: list[str]
+    models: list[str] | None = None
+    profile_id: str | None = None
+    expires_at: str = Field(description="ISO 8601 UTC time the token stops working.")
+
+
+class UserTokenRevokeRequest(BaseModel):
+    user_id: str = Field(min_length=1, max_length=128)
+
+
+class UserTokenRevokeResponse(BaseModel):
+    user_id: str
+    revoked_at: str = Field(
+        description=(
+            "ISO 8601 UTC time. Every token for the user issued at or before "
+            "it is refused."
+        )
+    )
+
+
 class ConversationTurnResponse(CallOutcome):
     """One assistant turn.
 

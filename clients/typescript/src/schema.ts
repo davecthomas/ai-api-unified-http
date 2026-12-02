@@ -637,6 +637,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/user-tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mint a token for one user
+         * @description Mint a short-lived token that acts for one user, within the given limits.
+         */
+        post: operations["mint_user_token_v1_user_tokens_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/user-tokens/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revoke a user's tokens
+         * @description Refuse every token issued so far for one of this key's users.
+         */
+        post: operations["revoke_user_tokens_v1_user_tokens_revoke_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/videos": {
         parameters: {
             query?: never;
@@ -2302,6 +2342,74 @@ export interface components {
              * @default false
              */
             strict: boolean;
+        };
+        /**
+         * UserTokenRequest
+         * @description Mint a short-lived token for one end user, to hand to a browser.
+         */
+        UserTokenRequest: {
+            /**
+             * Capabilities
+             * @description What the token opens. 'completions' covers completions, structured output, conversation turns, token counts, and OpenAI-compatible chat; 'embeddings' both embeddings routes; 'images', 'videos', and 'speech' their routes and the artifacts they produce.
+             */
+            capabilities?: ("completions" | "embeddings" | "images" | "videos" | "speech")[];
+            /**
+             * Models
+             * @description The completions and embeddings models the token may call: '<engine>' for any of an engine's models, '<engine>:<model>' for one, 'auto' for difficulty routing. Null allows any.
+             */
+            models?: string[] | null;
+            /**
+             * Profile Id
+             * @description A model profile of the issuing key that the token's calls run under. X-Model-Profile cannot be sent with the token.
+             */
+            profile_id?: string | null;
+            /**
+             * Ttl Seconds
+             * @description How long the token lives: 15 minutes by default, at most an hour.
+             * @default 900
+             */
+            ttl_seconds: number;
+            /**
+             * User Id
+             * @description The application's opaque id for the user. Every call made with the token is attributed to it, whatever X-Caller-Id says.
+             */
+            user_id: string;
+        };
+        /** UserTokenResponse */
+        UserTokenResponse: {
+            /** Capabilities */
+            capabilities: string[];
+            /**
+             * Expires At
+             * @description ISO 8601 UTC time the token stops working.
+             */
+            expires_at: string;
+            /** Models */
+            models?: string[] | null;
+            /** Profile Id */
+            profile_id?: string | null;
+            /**
+             * Token
+             * @description Send as `Authorization: Bearer <token>`. Opaque; do not parse it.
+             */
+            token: string;
+            /** User Id */
+            user_id: string;
+        };
+        /** UserTokenRevokeRequest */
+        UserTokenRevokeRequest: {
+            /** User Id */
+            user_id: string;
+        };
+        /** UserTokenRevokeResponse */
+        UserTokenRevokeResponse: {
+            /**
+             * Revoked At
+             * @description ISO 8601 UTC time. Every token for the user issued at or before it is refused.
+             */
+            revoked_at: string;
+            /** User Id */
+            user_id: string;
         };
         /** ValidationError */
         ValidationError: {
@@ -3986,6 +4094,144 @@ export interface operations {
             };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    mint_user_token_v1_user_tokens_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserTokenRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserTokenResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    revoke_user_tokens_v1_user_tokens_revoke_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserTokenRevokeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserTokenRevokeResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
