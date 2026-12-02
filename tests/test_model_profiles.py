@@ -431,9 +431,21 @@ class TestGrantWithProfile:
         self, issuer: TestClient, factory: MagicMock
     ) -> None:
         _put(issuer)
-        response = _grant(issuer, profile_id="user-42", engine="nova", model="x")
+        response = _grant(issuer, profile_id="user-42", engine="ollama", model="x")
         assert response.status_code == 424
         assert response.json()["error"] == "profile_engine_unsupported"
+
+    def test_bedrock_needs_the_profiles_aws_credential(
+        self, issuer: TestClient, factory: MagicMock
+    ) -> None:
+        # Library 3.39.0 takes per-call AWS credentials, so a Bedrock engine
+        # is refused only for the missing reference.
+        _put(issuer)
+        response = _grant(issuer, profile_id="user-42", engine="nova", model="x")
+        assert response.status_code == 424
+        body = response.json()
+        assert body["error"] == "profile_missing_credential"
+        assert "providers.aws.credential_ref" in body["detail"]
 
     def test_a_key_the_provider_rejects_at_build_is_refused_at_issue(
         self, issuer: TestClient

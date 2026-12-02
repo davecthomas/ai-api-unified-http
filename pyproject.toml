@@ -1,7 +1,7 @@
 [project]
 name = "ai_api_unified_http"
 
-version = "1.25.0" # keep in sync with src/ai_api_unified_http/__version__.py and the README.md title
+version = "1.26.0" # keep in sync with src/ai_api_unified_http/__version__.py and the README.md title
 description = "HTTP service exposing ai-api-unified to non-Python apps"
 authors = [{ name = "Dave Thomas", email = "davidcthomas@gmail.com" }]
 license = "MIT"
@@ -14,7 +14,7 @@ dependencies = [
     # construction with "requires optional extra". middleware-pii-redaction is
     # required by hard requirement 2, which puts every call through the
     # library's redaction and observability middleware.
-    "ai-api-unified[anthropic,bedrock,google-gemini,middleware-pii-redaction,openai] (==3.34.0)",
+    "ai-api-unified[anthropic,azure_openai,bedrock,google-gemini,middleware-pii-redaction,openai,otel] (==3.39.0)",
     "fastapi (>=0.115,<1.0)",
     # Read directly by config.py. It arrives transitively today, but a direct
     # import belongs in the direct dependencies.
@@ -31,6 +31,12 @@ dependencies = [
     # the library's google-gemini extra; a direct import belongs here too.
     "google-auth (>=2.0,<3.0)",
     "requests (>=2.31,<3.0)",
+    # OpenTelemetry export (otel_setup.py). Off until an OTLP endpoint is
+    # set; the library's otel extra brings only the API.
+    "opentelemetry-sdk (>=1.27,<2.0)",
+    "opentelemetry-exporter-otlp-proto-http (>=1.27,<2.0)",
+    # The log handler: the SDK's own LoggingHandler is deprecated in its favor.
+    "opentelemetry-instrumentation-logging (>=0.66b0)",
 ]
 
 [project.optional-dependencies]

@@ -20,6 +20,12 @@ HTTP_PORT=8080
 # nothing the service logs about its own decisions would appear. DEBUG also
 # un-quiets the provider SDK loggers, which are held at WARNING otherwise.
 LOG_LEVEL=INFO
+# OpenTelemetry export over OTLP/HTTP; off until an endpoint is set. Turns on
+# traces, metrics, and logs. OTEL_LOGS_EXPORTER=none (or TRACES, METRICS)
+# turns one off. See README "OpenTelemetry".
+# OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+# OTEL_EXPORTER_OTLP_HEADERS=authorization=Bearer%20<token>
+# OTEL_SERVICE_NAME=ai-api-unified-http
 # Comma-separated browser origins allowed by CORS. Default admits the local
 # test web app (make webapp); deployments set their real web app origins.
 # HTTP_CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000

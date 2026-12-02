@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.25.0
+# ai-api-unified-http 1.26.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -457,6 +457,36 @@ list holds every provider call the request made (a failed attempt, each
 fallback, a classifier), `total_usd` sums them, `wasted_usd` is what was
 billed for answers nobody used, and `served_by` names the call whose answer
 came back. Both carry the caller headers as `caller_id` and `tag_*` fields.
+
+### OpenTelemetry
+
+From 1.26.0 the service exports traces, metrics, and logs over OTLP (HTTP)
+when an endpoint is set. Nothing is exported otherwise. It uses the standard
+variables:
+
+| Variable | Effect |
+| --- | --- |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Turns on all three signals, such as `http://collector:4318` |
+| `OTEL_EXPORTER_OTLP_{TRACES,METRICS,LOGS}_ENDPOINT` | Turns on one signal at its own URL |
+| `OTEL_{TRACES,METRICS,LOGS}_EXPORTER=none` | Turns one signal off |
+| `OTEL_SDK_DISABLED=true` | Turns everything off |
+| `OTEL_EXPORTER_OTLP_HEADERS` | Auth headers for the collector |
+| `OTEL_SERVICE_NAME` | Defaults to `ai-api-unified-http` |
+
+- **Spans and metrics.** The shipped `config/models.json` turns on the
+  library's `opentelemetry` setting, so each provider call records a GenAI
+  span (`chat gpt-6.1-sol`) and the `gen_ai.client.*` metrics. The library
+  README lists them. A span never carries a prompt, a response, or a key.
+- **Logs.** Every record at `LOG_LEVEL` or above on the root logger is
+  exported, cost events included. Turn on the library's `structured_fields`
+  in the observability settings when exporting logs: each library event then
+  exports as its event name with `ai_api_unified.*` attributes, and caller
+  ids stay out unless `structured_field_allowlist` names them. Without it,
+  the payload is exported as message text, and startup logs a warning.
+- The cost sink and cost rollups read the full payload either way, and
+  leave out the `ai_api_unified.*` copies.
+- Each gunicorn worker installs its own exporters after the fork and flushes
+  them on shutdown.
 
 ### Response cache
 
