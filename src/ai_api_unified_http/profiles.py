@@ -85,7 +85,12 @@ SUPERSEDED_TTL_SECONDS: Final[int] = MAX_TTL_SECONDS + 60 * 60
 # The paths a profile can be named on with the header. Every other path would
 # run on the service's own keys, so the header is refused there.
 PROFILE_PATHS: Final[frozenset[str]] = frozenset(
-    {"/v1/completions", "/v1/structured", "/v1/conversations/turn"}
+    {
+        "/v1/completions",
+        "/v1/structured",
+        "/v1/conversations/turn",
+        "/openai/v1/chat/completions",
+    }
 )
 
 _PARSED_CACHE_MAX: Final[int] = 512

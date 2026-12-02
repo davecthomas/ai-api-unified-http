@@ -46,7 +46,7 @@ from .rate_limit import (
     window_seconds,
 )
 from .run_grants import (
-    GRANT_KEY_PATH,
+    GRANT_KEY_PATHS,
     RunGrant,
     RunGrantStore,
     RunGrantStoreUnavailableError,
@@ -266,14 +266,16 @@ async def _dispatch_grant_key(
             request.url.path,
         )
         return _refuse(request, "Unknown, expired or revoked grant key.")
-    if request.method != "POST" or request.url.path != GRANT_KEY_PATH:
+    if request.method != "POST" or request.url.path not in GRANT_KEY_PATHS:
         logger.warning(
             "refused grant key for run %s on %s %s",
             grant.run_id,
             request.method,
             request.url.path,
         )
-        return _forbidden(f"A grant key opens only POST {GRANT_KEY_PATH}.")
+        return _forbidden(
+            f"A grant key opens only POST {' and POST '.join(sorted(GRANT_KEY_PATHS))}."
+        )
     if request.headers.get(PROFILE_HEADER) is not None:
         # A sandbox holds the grant key. Which profile a run is served under
         # is the issuer's decision, recorded in the grant, and never the

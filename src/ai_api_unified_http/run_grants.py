@@ -64,8 +64,13 @@ DEFAULT_REDIS_PREFIX: Final[str] = "ai-api-unified-http:"
 # key without a lookup.
 GRANT_KEY_PREFIX: Final[str] = "rg_"
 
-# The only path a grant key opens.
+# The native path a grant key opens.
 GRANT_KEY_PATH: Final[str] = "/v1/conversations/turn"
+# Every path a grant key opens: the native turn route and its OpenAI-compatible
+# twin, which enforces the same pinned model and spend limit.
+GRANT_KEY_PATHS: Final[frozenset[str]] = frozenset(
+    {GRANT_KEY_PATH, "/openai/v1/chat/completions"}
+)
 
 MAX_TTL_SECONDS: Final[int] = 24 * 60 * 60
 _REDIS_TIMEOUT_SECONDS: Final[float] = 2.0
