@@ -99,6 +99,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/readyz": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Readiness: startup finished and Redis reachable
+         * @description Answer 200 when this instance can serve, else 503.
+         *
+         *     Use it as a startup probe. It is not a liveness probe: a Redis outage
+         *     reaches every instance alike, and restarting them does not fix it.
+         *     No provider is called, since a probe that spends money and rate limit on
+         *     every check would cost more than the outage it detects.
+         */
+        get: operations["_readiness_readyz_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/cache": {
         parameters: {
             query?: never;
@@ -1901,6 +1926,27 @@ export interface components {
             retention: "default" | "extended";
         };
         /**
+         * ReadinessResponse
+         * @description Whether this instance can take traffic.
+         *
+         *     Names each check and its state, never an error message: the endpoint
+         *     takes no key.
+         */
+        ReadinessResponse: {
+            /**
+             * Checks
+             * @description 'startup': the service finished starting. 'redis': the Redis that run grants, profiles, user token revocation, the shared rate limit, and cost rollups use answered a ping.
+             */
+            checks: {
+                [key: string]: "ok" | "failed" | "not_configured";
+            };
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ready" | "not_ready";
+        };
+        /**
          * RunGrantRequest
          * @description Ask for a run grant. The response carries the grant key for the sandbox.
          */
@@ -2650,6 +2696,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    _readiness_readyz_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadinessResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadinessResponse"];
                 };
             };
         };

@@ -14,8 +14,9 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from ai_api_unified.__version__ import __version__ as library_version
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from .__version__ import __version__ as service_version
 from .auth import ApiKeyAuthMiddleware, verify_auth_configured
@@ -58,7 +59,7 @@ from .run_grants import (
     RunGrantStoreUnavailableError,
     run_grant_store,
 )
-from .schemas import HealthResponse
+from .schemas import HealthResponse, ReadinessResponse
 from .secret_store import SECRET_BACKEND_ENV, secret_resolver
 from .user_tokens import USER_TOKEN_SECRETS_ENV, verify_user_token_config
 
@@ -68,6 +69,31 @@ API_VERSION: str = "v1"
 # (make webapp); deployments override with their web apps' origins.
 DEFAULT_CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
 CORS_ORIGINS_ENV: str = "HTTP_CORS_ORIGINS"
+
+
+async def _readiness(request: Request) -> JSONResponse:
+    """Answer 200 when this instance can serve, else 503.
+
+    Use it as a startup probe. It is not a liveness probe: a Redis outage
+    reaches every instance alike, and restarting them does not fix it.
+    No provider is called, since a probe that spends money and rate limit on
+    every check would cost more than the outage it detects.
+    """
+    checks: dict[str, str] = {
+        "startup": "ok" if getattr(request.app.state, "started", False) else "failed"
+    }
+    store: RunGrantStore | None = run_grant_store(request.app)
+    if store is None:
+        checks["redis"] = "not_configured"
+    else:
+        try:
+            await store.ping()
+            checks["redis"] = "ok"
+        except RunGrantStoreUnavailableError:
+            checks["redis"] = "failed"
+    ready: bool = "failed" not in checks.values()
+    body = ReadinessResponse(status="ready" if ready else "not_ready", checks=checks)
+    return JSONResponse(status_code=200 if ready else 503, content=body.model_dump())
 
 
 def _cors_origins() -> list[str]:
@@ -198,7 +224,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         writer = CostRollupWriter(rollup_store)
         writer.start(topic_logger)
         logging.getLogger(__name__).info("cost rollups: on")
+    # Read by /readyz: every check above has passed.
+    app.state.started = True
     yield
+    app.state.started = False
     if writer is not None:
         await writer.stop(topic_logger)
     shutdown_opentelemetry()
@@ -275,5 +304,11 @@ def create_app() -> FastAPI:
     app.get("/health", response_model=HealthResponse, summary="Liveness and versions")(
         _health
     )
+    app.get(
+        "/readyz",
+        response_model=ReadinessResponse,
+        responses={503: {"model": ReadinessResponse}},
+        summary="Readiness: startup finished and Redis reachable",
+    )(_readiness)
 
     return app

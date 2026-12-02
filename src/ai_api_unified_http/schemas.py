@@ -1330,6 +1330,23 @@ class HealthResponse(BaseModel):
     library_version: str
 
 
+class ReadinessResponse(BaseModel):
+    """Whether this instance can take traffic.
+
+    Names each check and its state, never an error message: the endpoint
+    takes no key.
+    """
+
+    status: Literal["ready", "not_ready"]
+    checks: dict[str, Literal["ok", "failed", "not_configured"]] = Field(
+        description=(
+            "'startup': the service finished starting. 'redis': the Redis "
+            "that run grants, profiles, user token revocation, the shared "
+            "rate limit, and cost rollups use answered a ping."
+        )
+    )
+
+
 class CostCounters(BaseModel):
     """Spend and counts for a set of requests. Money is a decimal string."""
 

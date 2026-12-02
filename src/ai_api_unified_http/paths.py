@@ -20,6 +20,7 @@ PUBLIC_PATHS: Final[frozenset[str]] = frozenset(
     {
         "/healthz",
         "/health",
+        "/readyz",
         "/openapi.json",
         "/docs",
         "/docs/oauth2-redirect",
