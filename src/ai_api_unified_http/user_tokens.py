@@ -67,6 +67,7 @@ CAPABILITY_ROUTES: Final[dict[str, frozenset[tuple[str, str]]]] = {
             ("POST", "/v1/conversations/turn"),
             ("POST", "/v1/tokens/count"),
             ("POST", "/openai/v1/chat/completions"),
+            ("POST", "/openai/v1/responses"),
         }
     ),
     "embeddings": frozenset(

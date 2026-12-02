@@ -69,7 +69,7 @@ GRANT_KEY_PATH: Final[str] = "/v1/conversations/turn"
 # Every path a grant key opens: the native turn route and its OpenAI-compatible
 # twin, which enforces the same pinned model and spend limit.
 GRANT_KEY_PATHS: Final[frozenset[str]] = frozenset(
-    {GRANT_KEY_PATH, "/openai/v1/chat/completions"}
+    {GRANT_KEY_PATH, "/openai/v1/chat/completions", "/openai/v1/responses"}
 )
 
 MAX_TTL_SECONDS: Final[int] = 24 * 60 * 60
