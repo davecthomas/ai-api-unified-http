@@ -67,7 +67,12 @@ from .conversation_token import (
     replay_messages,
 )
 from .delivery import artifact_response, not_found
-from .fallback import ServedRoute, served_route_of_report, served_route_of_result
+from .fallback import (
+    ServedRoute,
+    outcome_fields,
+    served_route_of_report,
+    served_route_of_result,
+)
 from .jobs import run_video_job
 from .profiles import ProfileScope, issuer_of, resolve_profile
 from .run_grants import (
@@ -470,7 +475,7 @@ def _pricing_client(
     Under a model profile the plain client is the profile's too: nothing a
     profile's call touches is built with the service's own key.
     """
-    if not route.served_by_fallback:
+    if not route.served_by_fallback and not route.routed:
         return client
     if scope is not None:
         return get_completions_client(route.engine, route.model, scope=scope)
@@ -865,6 +870,7 @@ async def completions(
             "usd_cost": _usd_cost(_pricing_client(client, route, scope), result.usage),
             **_cache_fields(result),
             **_guardrail_fields(result),
+            **outcome_fields(result),
         },
     )
 
@@ -922,6 +928,7 @@ async def structured(
             "usd_cost": _usd_cost(_pricing_client(client, route, scope), result.usage),
             **_cache_fields(result),
             **_guardrail_fields(result),
+            **outcome_fields(result),
         },
         raw_text=result.raw_text,
         engine=route.engine,
@@ -1028,6 +1035,7 @@ async def conversation_turn(
             "usage": _usage(turn.usage),
             **cost_fields,
             **_guardrail_fields(turn),
+            **outcome_fields(turn),
             "guardrail_flagged_tool_calls": [
                 str(call_id)
                 for call_id in getattr(turn, "guardrail_flagged_tool_calls", None) or []

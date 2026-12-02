@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.28.0
+# ai-api-unified-http 1.29.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -283,8 +283,10 @@ level. The service's own chain is not applied to a profile's call. A fallback
 on a provider the profile names no `credential_ref` for is dropped.
 
 **What it does not decide.** The engine and model of a call are the request's,
-or the run grant's pin. A profile's `router` section is stored and not
-applied: a call under a profile runs on the model it names. `providers.*`
+or the run grant's pin. A profile's `router` section applies only when the
+request asks for routing with `engine: "auto"` (see
+[Difficulty routing](#difficulty-routing)); a call that names a model runs on
+it. `providers.*`
 settings other than `credential_ref`, `completions.retry_policy` and
 `middleware` stay the service's own.
 
@@ -831,6 +833,9 @@ client.chat.completions.create(
 
 - **Model ids** are `<engine>:<model>`, or a bare `<engine>` for its default
   model. `GET /openai/v1/models` lists the configured ones and every engine.
+  A chat request with no `model`, or `model: "auto"`, is routed by difficulty
+  (see [Difficulty routing](#difficulty-routing)), and the response's `model`
+  names the model that answered.
 - **Headers.** `X-Model-Profile`, `X-Caller-Id`, `X-Session-Id`, and
   `X-Workflow-Id` work as on the native routes; send them with the SDK's
   `default_headers`. Without `X-Caller-Id`, the request's `user` field
@@ -854,8 +859,14 @@ client.chat.completions.create(
   request with one user message and no tools, token limit, or sampling
   options streams live. Any other request runs first and is then sent as
   chunks.
-- **Cost** is in the `X-AI-Cost-USD` response header, so the body stays
-  OpenAI's shape.
+- **Cost and routing.** A chat response carries an `ai_api_unified` object
+  beside OpenAI's fields: the `engine` and `model` that answered,
+  `served_by_fallback`, `route_tier`, `route_method`, `thinking`, `usd_cost`,
+  and `usd_total`. OpenAI SDKs keep unknown keys, so it reads as
+  `response.model_extra["ai_api_unified"]` in Python. A stream carries it on
+  its last chunk: the usage chunk when `include_usage` is set, else the finish
+  chunk. A live stream leaves `thinking` null. The `X-AI-Cost-USD` header
+  still carries `usd_cost` on buffered responses.
 - **Errors** use OpenAI's shape, `{"error": {"message", "type", "param",
   "code"}}`, with the same status codes as the native routes.
 - **Embeddings** take a string or a list of strings, and `encoding_format`
@@ -888,12 +899,39 @@ A caller warming a large cache would otherwise see a figure understated by
 orders of magnitude rather than slightly.
 
 A buffered `/v1/completions` call reports `usage` and `usd_cost` too, from the
-envelope the library's `send_prompt_with_result` returns (3.16.0). A stream
-reports neither: its `done` event names the model that answered, and the
-request's cost event in the sink carries the total.
+envelope the library's `send_prompt_with_result` returns (3.16.0). A stream's
+`done` event names the model that answered and carries `usd_cost`,
+`usd_total`, `route_tier`, and `route_method`, read from the request's cost
+report once the stream has ended. It does not carry `usage` or `thinking`.
+
+`usd_cost` is the answering call alone. `usd_total` is everything the request
+cost: the answering call, a router's classifier call, and any attempts that
+failed first. `usd_total` is null when any of those calls was unpriced.
+
+Completions, structured output, and conversation turns also report
+`thinking`, the level the model ran with after the nearest-level rule, and
+`route_tier` and `route_method` when the request was routed.
 
 When a fallback answered (see [Model fallback](#model-fallback)), `usd_cost`
 is priced at the fallback's rates, not the requested model's.
+
+### Difficulty routing
+
+Send `engine: "auto"` to `/v1/completions`, `/v1/structured`, or
+`/v1/conversations/turn` and the library's difficulty router picks the model:
+a classifier places the request in one of the router's tiers, such as easy,
+medium, or hard, and the tier's model answers. `model` is ignored. On the
+OpenAI-compatible route, leave `model` out or send `"auto"`.
+
+The router is the request's model profile's `router` section, with the
+profile's keys. Without a profile it is the `router` section of the service's
+own `models.json`. With no router configured, `auto` runs on the configured
+default model. A request that names an engine is never routed, even when a
+router is configured.
+
+The response names the model that answered in `engine` and `model`, the tier
+in `route_tier`, and how the tier was chosen in `route_method`. `usd_cost` is
+priced at the answering model, and `usd_total` adds the classifier call.
 
 ### Prompt caching
 

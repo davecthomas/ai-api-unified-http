@@ -897,7 +897,7 @@ export interface components {
         BatchSubmitRequest: {
             /**
              * Engine
-             * @description Completions engine token, e.g. 'openai', 'claude', 'google-gemini'.
+             * @description Completions engine token, e.g. 'openai', 'claude', 'google-gemini'. On completions, structured output, and conversation turns, 'auto' lets the difficulty router pick the model: the router of the request's model profile, else the deployment's. `model` is then ignored. With no router configured, 'auto' runs on the configured default model. The response names the model that answered and the tier it was placed in.
              */
             engine: string;
             /**
@@ -1010,7 +1010,7 @@ export interface components {
             attachments?: components["schemas"]["Attachment"][] | null;
             /**
              * Engine
-             * @description Completions engine token, e.g. 'openai', 'claude', 'google-gemini'.
+             * @description Completions engine token, e.g. 'openai', 'claude', 'google-gemini'. On completions, structured output, and conversation turns, 'auto' lets the difficulty router pick the model: the router of the request's model profile, else the deployment's. `model` is then ignored. With no router configured, 'auto' runs on the configured default model. The response names the model that answered and the tier it was placed in.
              */
             engine: string;
             /**
@@ -1081,6 +1081,16 @@ export interface components {
              */
             model?: string | null;
             /**
+             * Route Method
+             * @description How the tier was chosen: 'classifier'; 'low_confidence' or 'default' when the classifier was unsure or unavailable; 'floor' or 'ceiling' when a limit moved the pick; 'pinned' or 'override' when the request fixed the tier. Null when the request was not routed.
+             */
+            route_method?: string | null;
+            /**
+             * Route Tier
+             * @description The difficulty tier the router placed the request in, such as 'easy', 'medium', or 'hard'. Null when the request was not routed: it named its engine, or no router is configured.
+             */
+            route_tier?: string | null;
+            /**
              * Served By Fallback
              * @description True when the requested model failed and a fallback answered. `engine` and `model` then name the fallback, and `usd_cost` is priced at it.
              * @default false
@@ -1091,6 +1101,11 @@ export interface components {
              * @description Generated completion text.
              */
             text: string;
+            /**
+             * Thinking
+             * @description The thinking level the model ran with, after the nearest-level rule. Null when the model has no thinking control.
+             */
+            thinking?: string | null;
             /** @description Token counts of the call that answered. */
             usage?: components["schemas"]["TokenUsage"];
             /**
@@ -1103,12 +1118,17 @@ export interface components {
              * @description On a cache hit, the original call's cost in USD as a decimal string; null otherwise, or when that call was unpriced.
              */
             usd_saved?: string | null;
+            /**
+             * Usd Total
+             * @description Everything this request cost in USD, as a decimal string: the answering call, the router's classifier call, and any attempts that failed before it. `usd_cost` is the answering call alone. Null when any call in the request was unpriced.
+             */
+            usd_total?: string | null;
         };
         /** ConversationTurnRequest */
         ConversationTurnRequest: {
             /**
              * Engine
-             * @description Completions engine token, e.g. 'openai', 'claude', 'google-gemini'. Required with an API key. With a grant key, the run grant names the engine and model, and these two fields are ignored.
+             * @description Completions engine token, e.g. 'openai', 'claude', 'google-gemini'. Required with an API key. With a grant key, the run grant names the engine and model, and these two fields are ignored. On completions, structured output, and conversation turns, 'auto' lets the difficulty router pick the model: the router of the request's model profile, else the deployment's. `model` is then ignored. With no router configured, 'auto' runs on the configured default model. The response names the model that answered and the tier it was placed in.
              */
             engine?: string | null;
             /**
@@ -1198,6 +1218,16 @@ export interface components {
             guardrail_flags?: string[];
             /** Model */
             model?: string | null;
+            /**
+             * Route Method
+             * @description How the tier was chosen: 'classifier'; 'low_confidence' or 'default' when the classifier was unsure or unavailable; 'floor' or 'ceiling' when a limit moved the pick; 'pinned' or 'override' when the request fixed the tier. Null when the request was not routed.
+             */
+            route_method?: string | null;
+            /**
+             * Route Tier
+             * @description The difficulty tier the router placed the request in, such as 'easy', 'medium', or 'hard'. Null when the request was not routed: it named its engine, or no router is configured.
+             */
+            route_tier?: string | null;
             /** @description Present when the request used a grant key: the run's spend so far, this turn included, and its limit. */
             run_grant?: components["schemas"]["RunGrantSpend"] | null;
             /**
@@ -1208,6 +1238,11 @@ export interface components {
             served_by_fallback: boolean;
             /** Text */
             text?: string | null;
+            /**
+             * Thinking
+             * @description The thinking level the model ran with, after the nearest-level rule. Null when the model has no thinking control.
+             */
+            thinking?: string | null;
             /** Tool Calls */
             tool_calls?: components["schemas"]["ToolCall"][];
             usage: components["schemas"]["TokenUsage"];
@@ -1221,6 +1256,11 @@ export interface components {
              * @description On a cache hit, the original call's cost in USD as a decimal string; null otherwise, or when that call was unpriced.
              */
             usd_saved?: string | null;
+            /**
+             * Usd Total
+             * @description Everything this request cost in USD, as a decimal string: the answering call, the router's classifier call, and any attempts that failed before it. `usd_cost` is the answering call alone. Null when any call in the request was unpriced.
+             */
+            usd_total?: string | null;
         };
         /**
          * CostCounters
@@ -1855,7 +1895,7 @@ export interface components {
         StructuredRequest: {
             /**
              * Engine
-             * @description Completions engine token, e.g. 'openai', 'claude', 'google-gemini'.
+             * @description Completions engine token, e.g. 'openai', 'claude', 'google-gemini'. On completions, structured output, and conversation turns, 'auto' lets the difficulty router pick the model: the router of the request's model profile, else the deployment's. `model` is then ignored. With no router configured, 'auto' runs on the configured default model. The response names the model that answered and the tier it was placed in.
              */
             engine: string;
             /**
@@ -1946,11 +1986,26 @@ export interface components {
              */
             raw_text: string;
             /**
+             * Route Method
+             * @description How the tier was chosen: 'classifier'; 'low_confidence' or 'default' when the classifier was unsure or unavailable; 'floor' or 'ceiling' when a limit moved the pick; 'pinned' or 'override' when the request fixed the tier. Null when the request was not routed.
+             */
+            route_method?: string | null;
+            /**
+             * Route Tier
+             * @description The difficulty tier the router placed the request in, such as 'easy', 'medium', or 'hard'. Null when the request was not routed: it named its engine, or no router is configured.
+             */
+            route_tier?: string | null;
+            /**
              * Served By Fallback
              * @description True when the requested model failed and a fallback answered. `engine` and `model` then name the fallback, and `usd_cost` is priced at it.
              * @default false
              */
             served_by_fallback: boolean;
+            /**
+             * Thinking
+             * @description The thinking level the model ran with, after the nearest-level rule. Null when the model has no thinking control.
+             */
+            thinking?: string | null;
             usage: components["schemas"]["TokenUsage"];
             /**
              * Usd Cost
@@ -1962,12 +2017,17 @@ export interface components {
              * @description On a cache hit, the original call's cost in USD as a decimal string; null otherwise, or when that call was unpriced.
              */
             usd_saved?: string | null;
+            /**
+             * Usd Total
+             * @description Everything this request cost in USD, as a decimal string: the answering call, the router's classifier call, and any attempts that failed before it. `usd_cost` is the answering call alone. Null when any call in the request was unpriced.
+             */
+            usd_total?: string | null;
         };
         /** TokenCountRequest */
         TokenCountRequest: {
             /**
              * Engine
-             * @description Completions engine token, e.g. 'openai', 'claude', 'google-gemini'.
+             * @description Completions engine token, e.g. 'openai', 'claude', 'google-gemini'. On completions, structured output, and conversation turns, 'auto' lets the difficulty router pick the model: the router of the request's model profile, else the deployment's. `model` is then ignored. With no router configured, 'auto' runs on the configured default model. The response names the model that answered and the tier it was placed in.
              */
             engine: string;
             /**
