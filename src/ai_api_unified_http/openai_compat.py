@@ -32,6 +32,7 @@ import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any, Final, Literal
 
+import ai_api_unified
 from ai_api_unified import (
     AICompletionsPromptParamsBase,
     AIRequestCostReport,
@@ -48,7 +49,6 @@ from ai_api_unified.middleware.observability_runtime import (
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
-from starlette.concurrency import iterate_in_threadpool
 
 from .caller_context import CALLER_ID_HEADER, namespaced_caller, sanitize_identifier
 from .clients import AUTO_ENGINE, get_embeddings_client, is_auto
@@ -82,7 +82,7 @@ from .run_grants import (
     picodollars_to_usd,
     run_grant_store,
 )
-from .streaming import SSE_HEADERS, SSE_MEDIA_TYPE
+from .streaming import SSE_HEADERS, SSE_MEDIA_TYPE, iterate_in_one_context
 from .tool_results import (
     InvalidToolResultError,
     shape_tool_results,
@@ -666,10 +666,15 @@ def translate_tool_choice(
     if tool_choice == "required":
         if tools is not None and len(tools) == 1:
             return tools[0].name, tools
+        # Library 3.43.0 requires one of several tools without naming which.
+        # Read at call time, so the route widens when the library does.
+        any_tool: str | None = getattr(ai_api_unified, "AI_TOOL_CHOICE_ANY", None)
+        if tools and any_tool is not None:
+            return any_tool, tools
         raise OpenAIRequestError(
             400,
-            "tool_choice 'required' is supported with exactly one tool; name "
-            "the function to force instead.",
+            "tool_choice 'required' is supported with exactly one tool on this "
+            "deployment; name the function to force instead.",
             param="tool_choice",
             code="unsupported_parameter",
         )
@@ -1209,7 +1214,7 @@ async def _live_stream(
     report: AIRequestCostReport | None = None
     try:
         with request_cost_scope("send_prompt_streaming") as scope:
-            async for text in iterate_in_threadpool(chunks):
+            async for text in iterate_in_one_context(chunks):
                 if text:
                     yield _chunk(completion_id, created, model_id, {"content": text})
         report = scope.report

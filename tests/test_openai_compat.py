@@ -468,6 +468,63 @@ class TestMedia:
         assert caught.value.code == "unsupported_content"
 
 
+TWO_TOOLS = [
+    TOOLS[0],
+    {
+        "type": "function",
+        "function": {"name": "other", "parameters": {"type": "object"}},
+    },
+]
+
+
+class TestRequiredToolChoice:
+    def test_one_tool_is_forced_by_name(
+        self, sdk: openai.OpenAI, pooled: MagicMock, fake_client: MagicMock
+    ) -> None:
+        sdk.chat.completions.create(
+            model="claude",
+            messages=[{"role": "user", "content": "hi"}],
+            tools=TOOLS,
+            tool_choice="required",
+        )
+        assert fake_client.asend_conversation.call_args.kwargs["tool_choice"] == (
+            "lookup"
+        )
+
+    def test_several_tools_use_the_librarys_any_choice(
+        self,
+        sdk: openai.OpenAI,
+        pooled: MagicMock,
+        fake_client: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import ai_api_unified
+
+        monkeypatch.setattr(ai_api_unified, "AI_TOOL_CHOICE_ANY", "*", raising=False)
+        sdk.chat.completions.create(
+            model="claude",
+            messages=[{"role": "user", "content": "hi"}],
+            tools=TWO_TOOLS,
+            tool_choice="required",
+        )
+        assert fake_client.asend_conversation.call_args.kwargs["tool_choice"] == "*"
+
+    def test_several_tools_are_refused_on_a_library_without_it(
+        self, sdk: openai.OpenAI, pooled: MagicMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import ai_api_unified
+
+        monkeypatch.delattr(ai_api_unified, "AI_TOOL_CHOICE_ANY", raising=False)
+        with pytest.raises(openai.BadRequestError) as caught:
+            sdk.chat.completions.create(
+                model="claude",
+                messages=[{"role": "user", "content": "hi"}],
+                tools=TWO_TOOLS,
+                tool_choice="required",
+            )
+        assert caught.value.param == "tool_choice"
+
+
 def test_the_routes_are_listed_in_the_openapi_document() -> None:
     # A caller reading /openapi.json should find the compatible surface and
     # its request shape without reading the README.
