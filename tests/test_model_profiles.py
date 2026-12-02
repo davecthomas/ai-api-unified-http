@@ -793,8 +793,8 @@ class TestProfileHeader:
     @pytest.mark.parametrize(
         ("method", "path"),
         [
-            ("POST", "/v1/embeddings"),
-            ("POST", "/v1/tokens/count"),
+            # A batch job outlives the request that holds the key.
+            ("POST", "/v1/batches"),
             ("POST", GRANTS),
             ("GET", "/v1/models?engine=claude"),
         ],
@@ -941,3 +941,186 @@ class TestSecretBackends:
         monkeypatch.setenv(secret_store.SECRET_BACKEND_ENV, "vault")
         with pytest.raises(SecretStoreNotConfiguredError):
             secret_store.backend_from_env()
+
+
+# --- Every capability under a profile (1.27.0) ---------------------------------
+
+AWS_SECRET: dict[str, str] = {
+    "access_key_id": "AKIAUSER42EXAMPLE0000",
+    "secret_access_key": "user-aws-secret-4444",
+    "region": "us-west-2",
+}
+CAPABILITY_PROFILE: dict[str, Any] = {
+    "providers": {
+        "openai": {"credential_ref": "user-42-openai"},
+        "aws": {"credential_ref": "user-42-aws"},
+    },
+    "images": {"engine": "openai"},
+    "videos": {"engine": "nova"},
+    "voice": {"engine": "openai"},
+}
+
+
+@pytest.fixture
+def capability_profile(issuer: TestClient, secrets_dir: Path) -> None:
+    (secrets_dir / "runs" / "user-42-aws").write_text(json.dumps(AWS_SECRET))
+    response = issuer.put(f"{PROFILES}/user-42", json=CAPABILITY_PROFILE)
+    assert response.status_code in (200, 201), response.text
+
+
+def _refused_build(recorder: dict[str, Any]) -> Any:
+    """A factory that records its arguments, then fails as a rejected key does."""
+
+    def build(*args: Any, **kwargs: Any) -> Any:
+        recorder.update(kwargs)
+        raise AiProviderConfigurationError("The provider rejected the credentials.")
+
+    return build
+
+
+def _assert_built_with_the_profile(kwargs: dict[str, Any], provider: str) -> None:
+    assert kwargs["credential_id"].startswith("profile-")
+    assert kwargs["config"] is not None
+    keys: dict[str, Any] = kwargs["api_keys"]
+    assert ENV_ANTHROPIC_KEY not in [str(value) for value in keys.values()]
+    assert provider in keys
+
+
+class TestEveryCapability:
+    def test_embeddings_use_the_profiles_key(
+        self, issuer: TestClient, capability_profile: None
+    ) -> None:
+        built: dict[str, Any] = {}
+
+        def build(**kwargs: Any) -> Any:
+            built.update(kwargs)
+            client = MagicMock()
+            client.agenerate_embeddings_batch = AsyncMock(
+                return_value=[{"embedding": [0.5, 0.25]}]
+            )
+            return client
+
+        with patch.object(
+            clients.AIFactory, "get_ai_embedding_client", side_effect=build
+        ):
+            response = issuer.post(
+                "/v1/embeddings",
+                json={"engine": "openai", "inputs": ["hi"]},
+                headers={PROFILE_HEADER: "user-42"},
+            )
+            assert response.status_code == 200, response.text
+            assert response.json()["vectors"][0]["embedding"] == [0.5, 0.25]
+            _assert_built_with_the_profile(built, "openai")
+            assert built["api_keys"]["openai"] == USER_OPENAI_KEY
+            # The OpenAI-compatible route takes the same profile.
+            compat = issuer.post(
+                "/openai/v1/embeddings",
+                json={"model": "openai:text-embedding-3-small", "input": "hi"},
+                headers={PROFILE_HEADER: "user-42"},
+            )
+            assert compat.status_code == 200, compat.text
+            assert built["model_name"] == "text-embedding-3-small"
+        # A profile client is pooled apart from the service's own.
+        assert clients.pool_sizes()["embeddings"] == 0
+        assert clients.profile_pool_size() == 2
+
+    def test_an_engine_the_profile_has_no_key_for_is_refused_unbuilt(
+        self, issuer: TestClient, capability_profile: None
+    ) -> None:
+        with patch.object(clients.AIFactory, "get_ai_embedding_client") as build:
+            response = issuer.post(
+                "/v1/embeddings",
+                json={"engine": "google-gemini", "inputs": ["hi"]},
+                headers={PROFILE_HEADER: "user-42"},
+            )
+        assert response.status_code == 424
+        assert response.json()["error"] == "profile_missing_credential"
+        assert not build.called
+
+    def test_token_count_uses_the_profiles_key(
+        self, issuer: TestClient, capability_profile: None, factory: MagicMock
+    ) -> None:
+        factory.side_effect = None
+        factory.return_value.count_tokens.return_value = 7
+        response = issuer.post(
+            "/v1/tokens/count",
+            json={"engine": "openai", "model": "gpt-6.1-sol", "prompt": "hi"},
+            headers={PROFILE_HEADER: "user-42"},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["token_count"] == 7
+        _assert_built_with_the_profile(factory.call_args.kwargs, "openai")
+
+    @pytest.mark.parametrize(
+        ("method", "path", "body", "factory_name", "provider", "engine"),
+        [
+            ("POST", "/v1/images", {"prompt": "a cat"}, "get_ai_images_client",
+             "openai", "openai"),
+            ("POST", "/v1/videos", {"prompt": "a cat"}, "get_ai_video_client",
+             "aws", "nova"),
+            ("POST", "/v1/speech", {"text": "hi"}, "get_ai_voice_client",
+             "openai", "openai"),
+            ("GET", "/v1/voices", None, "get_ai_voice_client", "openai", "openai"),
+        ],
+    )  # fmt: skip
+    def test_media_routes_build_with_the_profiles_keys(
+        self,
+        issuer: TestClient,
+        capability_profile: None,
+        method: str,
+        path: str,
+        body: dict[str, Any] | None,
+        factory_name: str,
+        provider: str,
+        engine: str,
+    ) -> None:
+        recorder: dict[str, Any] = {}
+        with patch.object(
+            clients.AIFactory, factory_name, side_effect=_refused_build(recorder)
+        ):
+            response = issuer.request(
+                method, path, json=body, headers={PROFILE_HEADER: "user-42"}
+            )
+        assert response.status_code == 424, response.text
+        payload = response.json()
+        assert payload["error"] == "profile_client_unavailable"
+        assert payload["credential_ref"] == f"user-42-{provider}"
+        assert payload["engine"] == engine
+        _assert_built_with_the_profile(recorder, provider)
+        _assert_no_secret(response.text)
+        assert AWS_SECRET["secret_access_key"] not in response.text
+
+    def test_the_aws_secret_becomes_credentials(
+        self, issuer: TestClient, capability_profile: None, factory: MagicMock
+    ) -> None:
+        response = issuer.post(
+            COMPLETIONS,
+            json={"engine": "nova", "model": "amazon.nova-pro-v1:0", "prompt": "hi"},
+            headers={PROFILE_HEADER: "user-42"},
+        )
+        kwargs = factory.call_args.kwargs
+        credentials = kwargs["api_keys"]["aws"]
+        assert credentials.access_key_id == AWS_SECRET["access_key_id"]
+        assert credentials.region == "us-west-2"
+        assert AWS_SECRET["secret_access_key"] not in repr(kwargs["api_keys"])
+        assert AWS_SECRET["secret_access_key"] not in response.text
+
+    @pytest.mark.parametrize(
+        "secret",
+        [
+            "not json",
+            json.dumps({"access_key_id": "AKIA0000"}),
+            json.dumps({**AWS_SECRET, "extra": "x"}),
+            json.dumps(["AKIA0000", "secret"]),
+        ],
+    )
+    def test_an_aws_secret_that_is_not_credentials_is_refused_at_put(
+        self, issuer: TestClient, secrets_dir: Path, secret: str
+    ) -> None:
+        (secrets_dir / "runs" / "user-42-aws").write_text(secret)
+        response = issuer.put(f"{PROFILES}/user-42", json=CAPABILITY_PROFILE)
+        assert response.status_code == 424
+        body = response.json()
+        assert body["error"] == "profile_credential_invalid"
+        assert body["credential_ref"] == "user-42-aws"
+        assert "AKIA0000" not in response.text

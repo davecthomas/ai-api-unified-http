@@ -21,6 +21,7 @@ from .profiles import (
     canonical_profile,
     issuer_of,
     profile_store,
+    provider_key,
     validate_profile_id,
 )
 from .schemas import ErrorResponse, ModelProfileDeleteResponse, ModelProfileResponse
@@ -110,10 +111,16 @@ async def put_model_profile(
     profile: ProfileDocument = canonical_profile(document)
     if profile.credential_refs:
         resolver: SecretResolver = require_secret_resolver(request.app)
-        for credential_ref in profile.credential_refs.values():
+        for provider, credential_ref in profile.credential_refs.items():
             # Read past the cache: registering is when a caller expects a key
-            # it just stored or rotated to be seen.
-            await resolver.resolve(issuer, credential_ref, fresh=True)
+            # it just stored or rotated to be seen. An aws secret must also
+            # parse as credentials.
+            provider_key(
+                provider,
+                await resolver.resolve(issuer, credential_ref, fresh=True),
+                profile_id=profile_id,
+                credential_ref=credential_ref,
+            )
     stored, created, changed = await store.put(issuer, profile_id, profile)
     return _response(stored, created=created, changed=changed)
 
