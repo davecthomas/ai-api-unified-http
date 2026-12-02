@@ -20,8 +20,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from .__version__ import __version__ as service_version
 from .auth import ApiKeyAuthMiddleware, verify_auth_configured
 from .caller_context import CallerContextMiddleware
-from .config import load_env_file
+from .config import load_env_file, log_env_file_result
 from .cost import (
+    _resolved_observability_settings,
     apply_default_models_config,
     attach_cost_handler,
     cost_topic,
@@ -37,6 +38,12 @@ from .openai_compat import (
     handle_openai_request_error,
 )
 from .openai_compat import router as openai_router
+from .otel_setup import (
+    OtelExport,
+    configure_opentelemetry,
+    shutdown_opentelemetry,
+    warn_on_unstructured_library_logs,
+)
 from .rate_limit import RateLimitMiddleware, rate_limit, window_seconds
 from .request_limits import RequestSizeLimitMiddleware, max_request_bytes
 from .routes_admin import router as admin_router
@@ -83,22 +90,26 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # The env file first: everything below reads configuration, and the
     # library resolves its settings from os.environ, which nothing else
     # populates from the file.
-    load_env_file()
+    env_applied: int = load_env_file()
 
     # Logging next, so every decision below is visible in the log rather than
-    # discarded by an unconfigured root logger.
+    # discarded by an unconfigured root logger. OpenTelemetry export, when an
+    # OTLP endpoint is set, adds its log handler before the first line.
     level: int = configure_logging()
+    otel_export: OtelExport = configure_opentelemetry(level)
     logging.getLogger(__name__).info(
         "starting ai-api-unified-http %s (library %s, log level %s)",
         service_version,
         library_version,
         logging.getLevelName(level),
     )
+    log_env_file_result(env_applied)
 
     # The configuration file has to be resolved first: its middleware section
     # decides both whether the library emits cost events and which topic it
     # publishes them on.
     apply_default_models_config()
+    warn_on_unstructured_library_logs(otel_export, _resolved_observability_settings())
     attach_cost_handler()
     verify_cost_capture()
     verify_auth_configured()
@@ -175,6 +186,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield
     if writer is not None:
         await writer.stop(topic_logger)
+    shutdown_opentelemetry()
 
 
 def create_app() -> FastAPI:

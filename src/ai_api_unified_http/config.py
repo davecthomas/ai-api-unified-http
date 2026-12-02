@@ -42,13 +42,16 @@ def env_file_path() -> Path:
 def load_env_file() -> int:
     """Load the env file into `os.environ`, without overriding what is set.
 
+    Logs nothing: it runs before logging is configured, which reads
+    `LOG_LEVEL` from the file. The caller reports the result with
+    `log_env_file_result` once logging is set up.
+
     Returns:
         int: How many variables were applied. Zero when the file is absent,
             which is normal for a deployment that injects its own environment.
     """
     path: Path = env_file_path()
     if not path.is_file():
-        logger.info("no env file at %s; using the process environment as-is", path)
         return 0
 
     applied: int = 0
@@ -60,6 +63,13 @@ def load_env_file() -> int:
             continue
         os.environ[key] = value
         applied += 1
-
-    logger.info("loaded %s variables from %s", applied, path)
     return applied
+
+
+def log_env_file_result(applied: int) -> None:
+    """Report what `load_env_file` did, once logging is configured."""
+    path: Path = env_file_path()
+    if path.is_file():
+        logger.info("loaded %s variables from %s", applied, path)
+    else:
+        logger.info("no env file at %s; using the process environment as-is", path)

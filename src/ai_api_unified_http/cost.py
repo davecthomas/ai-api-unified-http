@@ -26,6 +26,10 @@ from pathlib import Path
 from typing import Any, Final
 
 from ai_api_unified.middleware import MiddlewareConfig
+from ai_api_unified.middleware.structured_logging import (
+    OTEL_EVENT_NAME_FIELD,
+    STRUCTURED_FIELD_PREFIX,
+)
 
 # The library's default cost topic, used when its middleware profile does not
 # override `emit_cost_topic`.
@@ -142,9 +146,16 @@ def _structured_fields(record: logging.LogRecord) -> dict[str, Any]:
         fields.update(args)
 
     # Anything attached via extra=, which is where a future library version
-    # might put fields instead.
+    # might put fields instead. The library's structured_fields copies
+    # (`ai_api_unified.*` and `otel.event.name`, library 3.35.0) repeat values
+    # already in the payload, for OpenTelemetry, and are left out.
     for key, value in record.__dict__.items():
-        if key not in _LOG_RECORD_ATTRIBUTES and key not in fields:
+        if (
+            key not in _LOG_RECORD_ATTRIBUTES
+            and key not in fields
+            and not key.startswith(STRUCTURED_FIELD_PREFIX)
+            and key != OTEL_EVENT_NAME_FIELD
+        ):
             fields[key] = value
 
     if "event" not in fields:
