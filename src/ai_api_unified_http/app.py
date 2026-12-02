@@ -24,8 +24,10 @@ from .config import load_env_file
 from .cost import (
     apply_default_models_config,
     attach_cost_handler,
+    cost_topic,
     verify_cost_capture,
 )
+from .cost_rollup import CostRollupStore, CostRollupWriter, cost_rollup_store
 from .errors import EXCEPTION_HANDLERS, ErrorEnvelopeMiddleware
 from .fallback import verify_fallback_config
 from .logging_setup import configure_logging
@@ -38,6 +40,7 @@ from .openai_compat import router as openai_router
 from .rate_limit import RateLimitMiddleware, rate_limit, window_seconds
 from .request_limits import RequestSizeLimitMiddleware, max_request_bytes
 from .routes_admin import router as admin_router
+from .routes_costs import router as costs_router
 from .routes_profiles import router as profiles_router
 from .routes_run_grants import router as run_grants_router
 from .routes_v1 import router as v1_router
@@ -155,7 +158,23 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             "model profile keys: on, read from the %s secret backend",
             os.environ.get(SECRET_BACKEND_ENV, "").strip().lower(),
         )
+
+    # Cost rollups share Redis with run grants. Without it, the summary route
+    # answers 503 and requests are unaffected.
+    rollup_store: CostRollupStore | None = cost_rollup_store(app)
+    writer: CostRollupWriter | None = None
+    topic_logger: logging.Logger = logging.getLogger(cost_topic())
+    if rollup_store is None:
+        logging.getLogger(__name__).info(
+            "cost rollups: off (set %s to enable)", REDIS_URL_ENV
+        )
+    else:
+        writer = CostRollupWriter(rollup_store)
+        writer.start(topic_logger)
+        logging.getLogger(__name__).info("cost rollups: on")
     yield
+    if writer is not None:
+        await writer.stop(topic_logger)
 
 
 def create_app() -> FastAPI:
@@ -202,13 +221,14 @@ def create_app() -> FastAPI:
         CORSMiddleware,
         allow_origins=_cors_origins(),
         allow_methods=["GET", "POST", "OPTIONS"],
-        allow_headers=["content-type", "authorization"],
+        allow_headers=["content-type", "authorization", "x-team-id", "x-project-id"],
     )
     app.include_router(v1_router)
     app.include_router(openai_router)
     app.include_router(run_grants_router)
     app.include_router(profiles_router)
     app.include_router(admin_router)
+    app.include_router(costs_router)
 
     def _health() -> HealthResponse:
         return HealthResponse(

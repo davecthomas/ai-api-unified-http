@@ -291,6 +291,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/costs/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Spend over a date range, grouped by user, team, project, key, or model
+         * @description Spend from the per-day rollups, oldest day to newest, inclusive.
+         *
+         *     Args:
+         *         http_request: The request, read for the caller's key and admin status.
+         *         group_by: The dimension to group on.
+         *         from_date: First UTC day, inclusive.
+         *         to_date: Last UTC day, inclusive.
+         *         team: Count only this team.
+         *         project: Count only this project.
+         *         user: Count only this user.
+         *
+         *     Returns:
+         *         CostSummaryResponse: The total and the groups, largest spend first.
+         */
+        get: operations["cost_summary_v1_costs_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/embeddings": {
         parameters: {
             query?: never;
@@ -1189,6 +1221,73 @@ export interface components {
              * @description On a cache hit, the original call's cost in USD as a decimal string; null otherwise, or when that call was unpriced.
              */
             usd_saved?: string | null;
+        };
+        /**
+         * CostCounters
+         * @description Spend and counts for a set of requests. Money is a decimal string.
+         */
+        CostCounters: {
+            /** Failed */
+            failed: number;
+            /** Input Tokens */
+            input_tokens: number;
+            /** Output Tokens */
+            output_tokens: number;
+            /** Requests */
+            requests: number;
+            /**
+             * Unpriced Requests
+             * @description Requests with at least one call the library could not price.
+             */
+            unpriced_requests: number;
+            /** Usd */
+            usd: string;
+        };
+        /** CostGroup */
+        CostGroup: {
+            /** Failed */
+            failed: number;
+            /** Input Tokens */
+            input_tokens: number;
+            /**
+             * Key
+             * @description The group's value of the group_by dimension.
+             */
+            key: string;
+            /** Output Tokens */
+            output_tokens: number;
+            /** Requests */
+            requests: number;
+            /**
+             * Unpriced Requests
+             * @description Requests with at least one call the library could not price.
+             */
+            unpriced_requests: number;
+            /** Usd */
+            usd: string;
+        };
+        /**
+         * CostSummaryResponse
+         * @description Spend in a date range, grouped by one dimension.
+         */
+        CostSummaryResponse: {
+            /**
+             * Currency
+             * @default USD
+             */
+            currency: string;
+            /** From */
+            from: string;
+            /**
+             * Group By
+             * @enum {string}
+             */
+            group_by: "user" | "team" | "project" | "key" | "model";
+            /** Groups */
+            groups: components["schemas"]["CostGroup"][];
+            /** To */
+            to: string;
+            total: components["schemas"]["CostCounters"];
         };
         /**
          * EmbeddingVector
@@ -2650,6 +2749,69 @@ export interface operations {
             };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    cost_summary_v1_costs_summary_get: {
+        parameters: {
+            query: {
+                from: string;
+                to: string;
+                group_by?: "user" | "team" | "project" | "key" | "model";
+                team?: string | null;
+                project?: string | null;
+                user?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostSummaryResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

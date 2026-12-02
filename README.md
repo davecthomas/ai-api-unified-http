@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.24.0
+# ai-api-unified-http 1.25.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -367,6 +367,8 @@ optional headers split it:
 | `X-Caller-Id` | `caller_id`, prefixed with the key's label |
 | `X-Session-Id` | `tag_session_id` |
 | `X-Workflow-Id` | `tag_workflow_id` |
+| `X-Team-Id` | `tag_team` (from 1.25.0) |
+| `X-Project-Id` | `tag_project` (from 1.25.0) |
 
 ```bash
 curl -H "Authorization: Bearer $KEY" -H "X-Caller-Id: user-42" ...
@@ -385,6 +387,47 @@ users and useless as access control, which remains the API key's job.
 Values are length-bounded and stripped of control characters, since they reach
 log lines and cost records. Send an opaque, stable id; an email address or a
 name would end up in the cost sink.
+
+A grant key's run takes all of these from its grant, never from headers: put
+`team` and `project` in the grant's `tags`.
+
+### Cost rollups
+
+From 1.25.0, with `HTTP_REDIS_URL` set, each request's cost is added to
+per-day counters in Redis, and `GET /v1/costs/summary` reads them back:
+
+```bash
+curl -H "Authorization: Bearer $KEY" \
+  "https://<host>/v1/costs/summary?group_by=team&from=2026-11-01&to=2026-11-30"
+```
+
+```json
+{
+  "from": "2026-11-01", "to": "2026-11-30", "group_by": "team", "currency": "USD",
+  "total": {"usd": "412.18", "requests": 18234, "failed": 41,
+            "unpriced_requests": 0, "input_tokens": 9123456, "output_tokens": 812345},
+  "groups": [{"key": "search", "usd": "301.02", "requests": 12011, ...}]
+}
+```
+
+- **`group_by`** is `user`, `team`, `project`, `key`, or `model`. `team`,
+  `project`, and `user` also work as filters. Days are UTC, both ends are
+  included, and a range is at most 400 days.
+- **Dimensions.** The user is the caller id after the key label. The team is
+  the `team` tag, or the key label without one. The project is the `project`
+  tag, or `none`. The model is the `engine:model` that served the request.
+- **Visibility.** An API key sees only the spend made with its own label. A
+  key in `HTTP_ADMIN_KEYS` opens this route too and sees every key.
+- **What is counted.** Each request is counted once, from its
+  `ai_api_request_cost` event. A request the library could not fully price
+  counts its priced part and adds to `unpriced_requests`.
+- **Durability.** Counters are written from an in-process queue once a
+  second, so the request path never waits on Redis. If Redis fails, that batch
+  is dropped and logged as `cost_rollup.dropped`; the JSONL sink still has
+  the spend.
+- **Retention.** Counters expire after `HTTP_COST_ROLLUP_RETENTION_DAYS`, 400
+  by default.
+- Without `HTTP_REDIS_URL` the route answers 503 `cost_rollup_unavailable`.
 
 ### Middleware and cost events
 
@@ -711,6 +754,7 @@ standard runners on public repositories.
 | GET | `/v1/admin/cache` | Response cache counters and entries (admin key) |
 | DELETE | `/v1/admin/cache` | Clear the response cache (admin key) |
 | GET | `/health`, `/healthz` | Liveness and versions |
+| GET | `/v1/costs/summary` | Spend by user, team, project, key, or model |
 | POST | `/openai/v1/chat/completions` | OpenAI chat completions; also opened by a grant key |
 | POST | `/openai/v1/embeddings` | OpenAI embeddings |
 | GET | `/openai/v1/models` | OpenAI model list |

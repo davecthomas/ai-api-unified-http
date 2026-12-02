@@ -300,11 +300,12 @@ event already sums its calls and counting both would double the spend.
 - A logging handler on the cost topic puts each request event on an
   in-process queue, and a background task writes batches to Redis once a
   second. The request path never waits on Redis.
-- Each event increments, in one pipeline, one hash per UTC day and dimension
-  value, such as `cost:d:2026-12-02:team:<team>`. Fields are
-  `usd_pico` (picodollars, as run grant spend), `requests`, `failed`,
-  `input_tokens`, and `output_tokens`. One more hash per day holds the
-  user-team-project triple, so a team can be broken down by user.
+- Each event increments, in one pipeline, one hash per UTC day and distinct
+  (key, team, project, user, model) combination, and adds the combination to
+  that day's set. Fields are `usd_pico` (picodollars, as run grant spend),
+  `requests`, `failed`, `unpriced_requests`, `input_tokens`, and
+  `output_tokens`. A summary reads each day's combinations and aggregates,
+  so any dimension can be filtered while grouping on another.
 - Keys expire after `HTTP_COST_ROLLUP_RETENTION_DAYS`, 400 by default.
 - The JSONL sink stays as the full record. The rollup is the queryable
   summary.
