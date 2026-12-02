@@ -45,6 +45,7 @@ from .rate_limit import (
     too_many_requests,
     window_seconds,
 )
+from .routes_costs import COST_SUMMARY_PATH
 from .run_grants import (
     GRANT_KEY_PATHS,
     RunGrant,
@@ -230,7 +231,13 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
                 )
                 return _refuse(request, "Unknown admin key.")
         else:
-            label = _match_key(presented, load_api_keys())
+            label = None
+            if request.url.path == COST_SUMMARY_PATH:
+                # The cost summary also opens to an admin key, which sees
+                # every caller's spend instead of only its own label's.
+                label = _match_key(presented, load_admin_keys())
+                request.state.is_admin = label is not None
+            label = label or _match_key(presented, load_api_keys())
             if label is None:
                 logger.warning("rejected request to %s: unknown key", request.url.path)
                 return _refuse(request, "Unknown API key.")

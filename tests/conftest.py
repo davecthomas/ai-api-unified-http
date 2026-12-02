@@ -20,7 +20,7 @@ from ai_api_unified import AiCandidateCooldowns, reset_response_cache, set_cache
 from ai_api_unified.ai_models_config import clear_models_config_cache
 from fastapi.testclient import TestClient
 
-from ai_api_unified_http import auth, config, cost, run_grants
+from ai_api_unified_http import auth, config, cost, rate_limit, run_grants
 from ai_api_unified_http.app import create_app
 
 TEST_API_KEY: str = "test-suite-key"
@@ -72,6 +72,10 @@ def service_env(
     # with a trigger reason, so a failure one test staged would reroute the
     # next test's request to the fallback with the primary never asked.
     AiCandidateCooldowns.reset()
+    # The rate limiter's counter is process-wide, so every test's requests
+    # share one per-minute budget; a fast suite exhausts it and later tests
+    # get 429s that depend on test order.
+    rate_limit.reset_counter()
     # Library 3.23.0: the response cache resolves its settings once per
     # process and keeps entries in a process-wide store.
     set_cache_store(None)

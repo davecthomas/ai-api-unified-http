@@ -41,6 +41,10 @@ from starlette.responses import Response
 CALLER_ID_HEADER: Final[str] = "X-Caller-Id"
 SESSION_ID_HEADER: Final[str] = "X-Session-Id"
 WORKFLOW_ID_HEADER: Final[str] = "X-Workflow-Id"
+# Cost rollup dimensions, sent as the `team` and `project` tags so they reach
+# every cost event. A grant's run takes them from the grant's tags instead.
+TEAM_ID_HEADER: Final[str] = "X-Team-Id"
+PROJECT_ID_HEADER: Final[str] = "X-Project-Id"
 
 # Long enough for a UUID, a prefixed id, or a short opaque token. Anything
 # longer is a payload rather than an identifier.
@@ -133,6 +137,14 @@ class CallerContextMiddleware(BaseHTTPMiddleware):
             workflow_id = grant.workflow_id
             tags.update(grant.tags)
             tags["run_id"] = grant.run_id
+        else:
+            for tag, header in (
+                ("team", TEAM_ID_HEADER),
+                ("project", PROJECT_ID_HEADER),
+            ):
+                value: str | None = sanitize_identifier(request.headers.get(header))
+                if value is not None:
+                    tags[tag] = value
 
         if session_id is not None:
             tags["session_id"] = session_id

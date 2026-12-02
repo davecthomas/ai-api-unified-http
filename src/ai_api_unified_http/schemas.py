@@ -1201,3 +1201,33 @@ class HealthResponse(BaseModel):
     service_version: str
     api_version: str
     library_version: str
+
+
+class CostCounters(BaseModel):
+    """Spend and counts for a set of requests. Money is a decimal string."""
+
+    usd: str
+    requests: int
+    failed: int
+    unpriced_requests: int = Field(
+        description="Requests with at least one call the library could not price."
+    )
+    input_tokens: int
+    output_tokens: int
+
+
+class CostGroup(CostCounters):
+    key: str = Field(description="The group's value of the group_by dimension.")
+
+
+class CostSummaryResponse(BaseModel):
+    """Spend in a date range, grouped by one dimension."""
+
+    from_date: str = Field(alias="from")
+    to_date: str = Field(alias="to")
+    group_by: Literal["user", "team", "project", "key", "model"]
+    currency: str = "USD"
+    total: CostCounters
+    groups: list[CostGroup]
+
+    model_config = {"populate_by_name": True}
