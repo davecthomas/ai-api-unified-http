@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.27.0
+# ai-api-unified-http 1.27.1
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -242,8 +242,9 @@ each provider key by a `credential_ref` and never holds a key:
 ```
 
 A user has at most one key per provider: `openai`, `anthropic`, `google`,
-`openai_compatible`, `azure_openai`, `azure_speech`, and `aws` (from 1.27.0).
-The `aws` secret is JSON, not a key string:
+`openai_compatible`, `azure_openai`, `azure_speech`, `aws` (from 1.27.0), and
+`voyage`, `elevenlabs`, and `typesafe` for `jev` (from 1.27.1). The `aws`
+secret is JSON, not a key string:
 
 ```json
 {"access_key_id": "AKIA...", "secret_access_key": "...", "session_token": "...", "region": "us-east-1"}
@@ -252,9 +253,7 @@ The `aws` secret is JSON, not a key string:
 `session_token` and `region` are optional. The region falls back to the
 service's `AWS_REGION`. Any other field, or a secret that is not this JSON,
 is refused when the profile is registered, with 424
-`profile_credential_invalid`. Voyage, ElevenLabs, and TypeSafe (`jev`) keys
-cannot be named in a profile yet, so those engines answer 424
-`profile_missing_credential` under one.
+`profile_credential_invalid`.
 
 ```bash
 # Register it. Idempotent: the same document again changes nothing and returns

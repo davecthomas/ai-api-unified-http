@@ -1024,6 +1024,32 @@ class TestEveryCapability:
         assert clients.pool_sizes()["embeddings"] == 0
         assert clients.profile_pool_size() == 2
 
+    def test_a_voyage_key_can_be_named(
+        self, issuer: TestClient, secrets_dir: Path
+    ) -> None:
+        # Library 3.40.0 added providers.voyage, elevenlabs, and typesafe.
+        (secrets_dir / "runs" / "user-42-voyage").write_text("user-voyage-key-5555")
+        document = {"providers": {"voyage": {"credential_ref": "user-42-voyage"}}}
+        assert issuer.put(f"{PROFILES}/user-42", json=document).status_code in (
+            200,
+            201,
+        )
+        built: dict[str, Any] = {}
+        with patch.object(
+            clients.AIFactory,
+            "get_ai_embedding_client",
+            side_effect=_refused_build(built),
+        ):
+            response = issuer.post(
+                "/v1/embeddings",
+                json={"engine": "voyage", "inputs": ["hi"]},
+                headers={PROFILE_HEADER: "user-42"},
+            )
+        assert response.status_code == 424
+        assert response.json()["credential_ref"] == "user-42-voyage"
+        assert built["api_keys"] == {"voyage": "user-voyage-key-5555"}
+        assert "user-voyage-key-5555" not in response.text
+
     def test_an_engine_the_profile_has_no_key_for_is_refused_unbuilt(
         self, issuer: TestClient, capability_profile: None
     ) -> None:
