@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.33.0
+# ai-api-unified-http 1.34.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -943,6 +943,45 @@ client.chat.completions.create(
 These routes are listed in `/openapi.json` under the `openai-compatible` tag,
 with their request shapes. Their responses are OpenAI's and are not modeled
 there, so OpenAI's SDKs remain their clients.
+
+#### The Responses API
+
+`POST /openai/v1/responses` serves OpenAI's Responses API, which OpenAI's SDKs
+and its Agents SDK call by default:
+
+```python
+response = client.responses.create(
+    model="auto", instructions="Be brief.", input="What is 2 + 2?"
+)
+print(response.output_text)
+```
+
+Each request is translated to the chat request above and run by the chat
+route, so everything that route does applies: model ids and `auto`, profiles,
+grant keys, user tokens, images, fallbacks, guardrails, and the
+`ai_api_unified` outcome object.
+
+- **Mapped fields.** `instructions`, `input` (a string, or message,
+  `function_call`, and `function_call_output` items), function `tools`,
+  `tool_choice`, `max_output_tokens`, `reasoning.effort`, `text.format`
+  (`json_schema`, `json_object`), `temperature`, `top_p`, and `user` or
+  `safety_identifier`. Input content takes `input_text`, `input_image`, and
+  `input_file` parts, under the chat route's rules for images and files.
+- **Function calls.** Send earlier output items back in `input`, unchanged:
+  the first `call_id` of a turn carries the turn after `~`, as a chat tool
+  call id does. Reasoning items sent back are ignored.
+- **Not stored.** Responses are not kept, so `previous_response_id`,
+  `conversation`, and `background` are a 400. OpenAI's built-in tools (web
+  search, file search, code interpreter, and the rest) are a 400 naming the
+  tool; only function tools run here.
+- **Streaming.** `stream: true` sends Responses events: `response.created`,
+  output item and content part events, `response.output_text.delta`,
+  function call argument events, and `response.completed` carrying the whole
+  response with its usage and outcome. A request the chat route streams live
+  streams live here; any other request runs first and its events follow. A
+  failure mid-stream ends with `error` and `response.failed`.
+- **Errors** name the Responses field: `input`, `max_output_tokens`,
+  `text.format`, `reasoning.effort`.
 
 ### What a call cost
 

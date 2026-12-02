@@ -39,6 +39,7 @@ from .openai_compat import (
     handle_openai_request_error,
 )
 from .openai_compat import router as openai_router
+from .openai_responses import router as openai_responses_router
 from .otel_setup import (
     OtelExport,
     configure_opentelemetry,
@@ -281,6 +282,7 @@ def create_app() -> FastAPI:
     )
     app.include_router(v1_router)
     app.include_router(openai_router)
+    app.include_router(openai_responses_router)
     app.include_router(run_grants_router)
     app.include_router(user_tokens_router)
     app.include_router(profiles_router)
