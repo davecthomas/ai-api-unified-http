@@ -34,6 +34,10 @@ DEFAULT_LOG_LEVEL: Final[str] = "INFO"
 _NOISY_LOGGERS: Final[tuple[str, ...]] = (
     "httpx",
     "httpcore",
+    # The anthropic, openai, and google-genai SDKs' HTTP client from library
+    # 3.42.0, which logs every request at INFO as httpx does.
+    "httpx2",
+    "httpcore2",
     "anthropic",
     "openai",
     "google_genai",

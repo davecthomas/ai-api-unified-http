@@ -92,6 +92,8 @@ def test_noisy_library_loggers_are_quieted(monkeypatch: pytest.MonkeyPatch) -> N
 
     assert logging.getLogger("httpx").level == logging.WARNING
     assert logging.getLogger("anthropic").level == logging.WARNING
+    # The SDKs' client from library 3.42.0.
+    assert logging.getLogger("httpx2").level == logging.WARNING
 
 
 def test_debug_keeps_library_loggers_verbose(monkeypatch: pytest.MonkeyPatch) -> None:
