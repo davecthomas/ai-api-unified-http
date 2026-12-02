@@ -278,7 +278,22 @@ def create_app() -> FastAPI:
         CORSMiddleware,
         allow_origins=_cors_origins(),
         allow_methods=["GET", "POST", "OPTIONS"],
-        allow_headers=["content-type", "authorization", "x-team-id", "x-project-id"],
+        # Any request header: a browser holding a user token sends the
+        # service's own headers (X-Session-Id and the rest), and OpenAI's
+        # JavaScript SDK adds x-stainless-* headers that change by release.
+        # Headers are not a boundary here: origins are limited above, every
+        # request still needs a key or token, and a user token ignores or
+        # refuses the headers that would change attribution or profile.
+        # Credentials (cookies) stay off.
+        allow_headers=["*"],
+        # Without this a page cannot read what its own call cost or how much
+        # of its rate limit is left.
+        expose_headers=[
+            "X-AI-Cost-USD",
+            "X-RateLimit-Limit",
+            "X-RateLimit-Remaining",
+            "Retry-After",
+        ],
     )
     app.include_router(v1_router)
     app.include_router(openai_router)
