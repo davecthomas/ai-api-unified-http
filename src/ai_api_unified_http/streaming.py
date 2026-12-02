@@ -5,11 +5,17 @@ Server-sent events bridge for the library's synchronous stream.
 
 `send_prompt_streaming` returns a sync `Iterator[str]`, so each `next()` call
 blocks. Iterating it directly inside an async route would block the event loop
-for the whole generation, stalling every other request on the worker. Starlette's
-`iterate_in_threadpool` moves each step onto a worker thread instead, which
+for the whole generation, stalling every other request on the worker.
+`iterate_in_one_context` moves each step onto a worker thread instead, which
 costs one thread per active stream for the stream's lifetime. Concurrency is
 therefore capped at threadpool size times worker count until the library grows
 an async streaming surface.
+
+Every step runs in one copied context, not a fresh copy per step as
+Starlette's `iterate_in_threadpool` does. The library's router sets a context
+variable when a stream starts and resets it when the stream ends, and a reset
+in a different context than the set raises, so a routed stream failed at its
+last chunk under per-step copies.
 
 Errors are the awkward part of streaming. Once the first byte is written the
 status line is already sent, so a mid-stream failure cannot become a 502 the
@@ -19,23 +25,58 @@ with a 200.
 """
 
 import asyncio
+import contextvars
 import json
 import logging
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
-from typing import Any, Final
+from typing import Any, Final, TypeVar
 
 from ai_api_unified import (
     AiGuardrailBlockedError,
     AIRequestCostReport,
     request_cost_scope,
 )
-from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
+from starlette.concurrency import run_in_threadpool
 
 from .errors import guardrail_block_detail
 from .fallback import ServedRoute, report_outcome_fields
 
 logger: Final[logging.Logger] = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
+_EXHAUSTED: Final[object] = object()
+
+
+async def iterate_in_one_context(iterator: Iterator[_T]) -> AsyncIterator[_T]:
+    """Iterate a blocking iterator on worker threads, every step in one context.
+
+    The context is copied when iteration starts, so it carries whatever the
+    caller set before then, such as a request cost scope. Closing early, as
+    a client disconnect does, closes the iterator in the same context, so a
+    generator's cleanup can reset what it set.
+    """
+    context: contextvars.Context = contextvars.copy_context()
+
+    def step() -> Any:
+        try:
+            return context.run(next, iterator)
+        except StopIteration:
+            return _EXHAUSTED
+
+    finished: bool = False
+    try:
+        while True:
+            item: Any = await run_in_threadpool(step)
+            if item is _EXHAUSTED:
+                finished = True
+                return
+            yield item
+    finally:
+        close: Any = getattr(iterator, "close", None)
+        if not finished and close is not None:
+            await run_in_threadpool(context.run, close)
+
 
 # SSE event names. `chunk` carries generated text, `done` closes a healthy
 # stream, and `error` closes a failed one.
@@ -82,7 +123,7 @@ async def sse_from_sync_iterator(
     whose answer was returned. That is how the terminal event learns which
     model served when the chain started past a resting primary, which no
     log record announces. The scope travels to the worker thread with the
-    context `iterate_in_threadpool` copies for each step.
+    one context `iterate_in_one_context` runs every step in.
 
     Args:
         chunks: The library's synchronous chunk iterator.
@@ -101,7 +142,7 @@ async def sse_from_sync_iterator(
     report: AIRequestCostReport | None = None
     try:
         with request_cost_scope("send_prompt_streaming") as scope:
-            async for chunk in iterate_in_threadpool(chunks):
+            async for chunk in iterate_in_one_context(chunks):
                 if not chunk:
                     # Providers emit empty keep-alive chunks; forwarding them
                     # would show as spurious empty updates in a browser client.

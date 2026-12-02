@@ -297,6 +297,68 @@ class TestNativeRouting:
         assert done["usd_total"] == "0.0042"
 
 
+class TestStreamContext:
+    """A routed stream sets a context variable at its start and resets it at
+    its end. Found live: under a fresh context per step the reset raised."""
+
+    @staticmethod
+    def _tagging_stream(var: Any) -> Iterator[str]:
+        token = var.set("routed")
+        try:
+            yield "a"
+            yield "b"
+        finally:
+            var.reset(token)
+
+    def test_a_stream_that_resets_its_own_variable_completes(self) -> None:
+        import asyncio
+        import contextvars
+
+        from ai_api_unified_http.streaming import iterate_in_one_context
+
+        var: contextvars.ContextVar[str] = contextvars.ContextVar("tag", default="")
+
+        async def drain() -> list[str]:
+            return [
+                item async for item in iterate_in_one_context(self._tagging_stream(var))
+            ]
+
+        assert asyncio.run(drain()) == ["a", "b"]
+
+    def test_per_step_contexts_are_what_broke(self) -> None:
+        import asyncio
+        import contextvars
+
+        from starlette.concurrency import iterate_in_threadpool
+
+        var: contextvars.ContextVar[str] = contextvars.ContextVar("tag", default="")
+
+        async def drain() -> list[str]:
+            return [
+                item async for item in iterate_in_threadpool(self._tagging_stream(var))
+            ]
+
+        with pytest.raises(ValueError, match="different Context"):
+            asyncio.run(drain())
+
+    def test_closing_early_runs_cleanup_in_the_same_context(self) -> None:
+        import asyncio
+        import contextvars
+
+        from ai_api_unified_http.streaming import iterate_in_one_context
+
+        var: contextvars.ContextVar[str] = contextvars.ContextVar("tag", default="")
+
+        async def first_only() -> str:
+            stream = iterate_in_one_context(self._tagging_stream(var))
+            item: str = await stream.__anext__()
+            # A client disconnect closes the stream after one chunk.
+            await stream.aclose()
+            return item
+
+        assert asyncio.run(first_only()) == "a"
+
+
 class TestOutcomeFields:
     def test_a_result_without_the_fields_reads_as_unrouted(self) -> None:
         assert outcome_fields(MagicMock(spec=[])) == {

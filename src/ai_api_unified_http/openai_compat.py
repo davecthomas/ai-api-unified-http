@@ -49,7 +49,6 @@ from ai_api_unified.middleware.observability_runtime import (
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
-from starlette.concurrency import iterate_in_threadpool
 
 from .caller_context import CALLER_ID_HEADER, namespaced_caller, sanitize_identifier
 from .clients import AUTO_ENGINE, get_embeddings_client, is_auto
@@ -83,7 +82,7 @@ from .run_grants import (
     picodollars_to_usd,
     run_grant_store,
 )
-from .streaming import SSE_HEADERS, SSE_MEDIA_TYPE
+from .streaming import SSE_HEADERS, SSE_MEDIA_TYPE, iterate_in_one_context
 from .tool_results import (
     InvalidToolResultError,
     shape_tool_results,
@@ -1215,7 +1214,7 @@ async def _live_stream(
     report: AIRequestCostReport | None = None
     try:
         with request_cost_scope("send_prompt_streaming") as scope:
-            async for text in iterate_in_threadpool(chunks):
+            async for text in iterate_in_one_context(chunks):
                 if text:
                     yield _chunk(completion_id, created, model_id, {"content": text})
         report = scope.report
