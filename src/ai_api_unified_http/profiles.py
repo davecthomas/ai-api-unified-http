@@ -53,7 +53,11 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Final
 
-from ai_api_unified.ai_credentials import credential_provider_for_engine
+from ai_api_unified.ai_credentials import (
+    PROVIDER_AWS,
+    AIAwsCredentials,
+    credential_provider_for_engine,
+)
 from ai_api_unified.ai_models_config import AIModelsConfig, parse_models_document
 from ai_api_unified.completions.ai_fallback_completions import (
     AIFallbackCandidate,
@@ -84,14 +88,30 @@ SUPERSEDED_TTL_SECONDS: Final[int] = MAX_TTL_SECONDS + 60 * 60
 
 # The paths a profile can be named on with the header. Every other path would
 # run on the service's own keys, so the header is refused there.
+# Batches stay out: a batch job outlives the request that holds the key.
 PROFILE_PATHS: Final[frozenset[str]] = frozenset(
     {
         "/v1/completions",
         "/v1/structured",
         "/v1/conversations/turn",
+        "/v1/embeddings",
+        "/v1/tokens/count",
+        "/v1/images",
+        "/v1/videos",
+        "/v1/speech",
+        "/v1/voices",
         "/openai/v1/chat/completions",
+        "/openai/v1/embeddings",
     }
 )
+
+# The models document section that names each capability's engine.
+_CAPABILITY_SECTIONS: Final[dict[str, str]] = {
+    "embeddings": "embeddings",
+    "images": "images",
+    "videos": "videos",
+    "voice": "voice",
+}
 
 _PARSED_CACHE_MAX: Final[int] = 512
 
@@ -425,12 +445,26 @@ class ProfileScope:
     config: AIModelsConfig
     credential_refs: dict[str, str]
     credential_id: str
-    api_keys: dict[str, str] = field(repr=False)
+    # A key string per provider; AIAwsCredentials for `aws`.
+    api_keys: dict[str, Any] = field(repr=False)
 
     def credential_ref_for(self, engine: str | None) -> str | None:
         """The reference of the key an engine would use, or None."""
         provider: str | None = credential_provider_for_engine(engine or "")
         return self.credential_refs.get(provider) if provider else None
+
+    def engine_for(self, capability: str, requested: str | None) -> str | None:
+        """The engine a capability's call runs on: the request's, else the profile's.
+
+        None when neither names one; the library's default for the
+        capability then applies, and the factory refuses it if the profile
+        holds no key for it.
+        """
+        if requested:
+            return requested
+        section: Any = getattr(self.config, _CAPABILITY_SECTIONS[capability], None)
+        engine: str | None = getattr(section, "engine", None)
+        return engine.strip().lower() if engine else None
 
     def require_engine(self, engine: str) -> None:
         """Refuse an engine the profile names no key for.
@@ -563,5 +597,54 @@ async def resolve_profile(
         config=config,
         credential_refs=refs,
         credential_id=_credential_id(issuer, refs, secrets),
-        api_keys={provider: secret.key for provider, secret in secrets.items()},
+        api_keys={
+            provider: provider_key(
+                provider,
+                secret,
+                profile_id=profile_id,
+                credential_ref=refs[provider],
+            )
+            for provider, secret in secrets.items()
+        },
     )
+
+
+# The fields an `aws` secret holds, as JSON.
+_AWS_SECRET_FIELDS: Final[frozenset[str]] = frozenset(
+    {"access_key_id", "secret_access_key", "session_token", "region"}
+)
+
+
+def provider_key(
+    provider: str, secret: ResolvedSecret, *, profile_id: str, credential_ref: str
+) -> Any:
+    """The value the library takes for one provider's secret.
+
+    A key string for every provider but `aws`, whose secret is JSON:
+    `{"access_key_id", "secret_access_key", "session_token", "region"}`, the
+    last two optional. It becomes `AIAwsCredentials`.
+
+    Raises:
+        ProfileCredentialError: `profile_credential_invalid` for an `aws`
+            secret that is not that JSON. The detail names the reference and
+            never quotes the secret.
+    """
+    if provider != PROVIDER_AWS:
+        return secret.key
+    try:
+        document: Any = json.loads(secret.key)
+        if not isinstance(document, dict) or not set(document) <= _AWS_SECRET_FIELDS:
+            raise ValueError
+        credentials: AIAwsCredentials = AIAwsCredentials.from_value(document)
+        if not credentials.access_key_id or not credentials.secret_access_key:
+            raise ValueError
+    except (ValueError, TypeError, ValidationError):
+        raise ProfileCredentialError(
+            "profile_credential_invalid",
+            f"The aws secret {credential_ref!r} of model profile {profile_id!r} "
+            "is not JSON with access_key_id and secret_access_key, and "
+            "optionally session_token and region.",
+            profile_id=profile_id,
+            credential_ref=credential_ref,
+        ) from None
+    return credentials

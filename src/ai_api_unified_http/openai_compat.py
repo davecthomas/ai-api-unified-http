@@ -980,7 +980,8 @@ async def embeddings(http_request: Request, request: EmbeddingsCompatRequest) ->
             code="unsupported_parameter",
         )
     _apply_user(http_request, request.user)
-    client: Any = get_embeddings_client(engine, model)
+    profile: ProfileScope | None = await _profile_scope(http_request, engine)
+    client: Any = get_embeddings_client(engine, model, scope=profile)
     with request_cost_scope("generate_embeddings_batch") as scope:
         results: list[dict[str, Any]] = await _embed_batch(client, inputs)
     report: AIRequestCostReport | None = scope.report

@@ -486,7 +486,9 @@ def _client_for(
     return get_completions_client(engine, model, fallback=fallback, scope=scope)
 
 
-async def _profile_scope(http_request: Request, engine: str) -> ProfileScope | None:
+async def _profile_scope(
+    http_request: Request, engine: str | None, capability: str | None = None
+) -> ProfileScope | None:
     """Resolve the model profile a call runs under, if it names one.
 
     A run grant names its profile and the version it was issued with. An API
@@ -516,6 +518,9 @@ async def _profile_scope(http_request: Request, engine: str) -> ProfileScope | N
         return None
     http_request.state.profile_scope = scope
     tags: dict[str, str] = {"profile_id": scope.profile_id}
+    if not engine and capability is not None:
+        # Images and voice name no engine; the profile's document does.
+        engine = scope.engine_for(capability, None)
     credential_ref: str | None = scope.credential_ref_for(engine)
     if credential_ref is not None:
         tags["credential_ref"] = credential_ref
@@ -1070,7 +1075,9 @@ async def _record_run_spend(
     },
     summary="Embedding vectors for one or more inputs",
 )
-async def embeddings(request: EmbeddingsRequest) -> EmbeddingsResponse:
+async def embeddings(
+    http_request: Request, request: EmbeddingsRequest
+) -> EmbeddingsResponse:
     """Embed one or more inputs.
 
     Args:
@@ -1082,7 +1089,8 @@ async def embeddings(request: EmbeddingsRequest) -> EmbeddingsResponse:
     if not request.inputs:
         raise HTTPException(status_code=400, detail="inputs must not be empty.")
 
-    client = get_embeddings_client(request.engine, request.model)
+    scope: ProfileScope | None = await _profile_scope(http_request, request.engine)
+    client = get_embeddings_client(request.engine, request.model, scope=scope)
     results: list[dict[str, Any]] = await _embed_batch(
         client, request.inputs, request.input_type
     )
@@ -1108,7 +1116,9 @@ async def embeddings(request: EmbeddingsRequest) -> EmbeddingsResponse:
     },
     summary="Provider-side token count for a prompt",
 )
-async def token_count(request: TokenCountRequest) -> TokenCountResponse:
+async def token_count(
+    http_request: Request, request: TokenCountRequest
+) -> TokenCountResponse:
     """Count tokens in a prompt, as the provider counts them.
 
     `count_tokens` is synchronous and some providers make a network call for
@@ -1120,7 +1130,8 @@ async def token_count(request: TokenCountRequest) -> TokenCountResponse:
     Returns:
         TokenCountResponse: The provider-side token count.
     """
-    client = get_completions_client(request.engine, request.model)
+    scope: ProfileScope | None = await _profile_scope(http_request, request.engine)
+    client = get_completions_client(request.engine, request.model, scope=scope)
     count: int = await run_in_threadpool(client.count_tokens, request.prompt)
     return TokenCountResponse(
         token_count=count, engine=request.engine, model=request.model
@@ -1440,7 +1451,8 @@ async def images(request: Request, body: ImageRequest) -> ImageResponse:
     Returns:
         ImageResponse: One reference per generated image.
     """
-    client = get_images_client(body.model)
+    scope: ProfileScope | None = await _profile_scope(request, None, "images")
+    client = get_images_client(body.model, scope=scope)
     properties = AIBaseImageProperties(
         width=body.width,
         height=body.height,
@@ -1498,7 +1510,8 @@ async def create_video(request: Request, body: VideoRequest) -> JobResponse:
     Returns:
         JobResponse: The job, queued.
     """
-    client = get_video_client(body.engine, body.model)
+    scope: ProfileScope | None = await _profile_scope(request, body.engine, "videos")
+    client = get_video_client(body.engine, body.model, scope=scope)
     properties = AIBaseVideoProperties(
         duration_seconds=body.duration_seconds,
         aspect_ratio=body.aspect_ratio,
@@ -1704,7 +1717,9 @@ def _resolve_audio_format(client: Any, key: str | None) -> Any:
     },
     summary="Voices, output formats, and what this engine supports",
 )
-async def voices(locale: str | None = None) -> VoiceCatalogResponse:
+async def voices(
+    http_request: Request, locale: str | None = None
+) -> VoiceCatalogResponse:
     """List the voices and formats available, with the engine's capabilities.
 
     Args:
@@ -1715,7 +1730,8 @@ async def voices(locale: str | None = None) -> VoiceCatalogResponse:
     Returns:
         VoiceCatalogResponse: Voices, formats, capabilities, and defaults.
     """
-    client = get_voice_client()
+    scope: ProfileScope | None = await _profile_scope(http_request, None, "voice")
+    client = get_voice_client(scope=scope)
 
     if locale:
         available: list[Any] = await run_in_threadpool(
@@ -1778,7 +1794,8 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
     Returns:
         SpeechResponse: A reference to the stored clip.
     """
-    client = get_voice_client()
+    scope: ProfileScope | None = await _profile_scope(http_request, None, "voice")
+    client = get_voice_client(scope=scope)
     capabilities: Any = getattr(client, "common_vendor_capabilities", None)
 
     # These two are refused here rather than sent, because the engine publishes

@@ -23,6 +23,7 @@ harmless because clients carry no state worth preserving.
 import os
 import threading
 from collections import OrderedDict
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Final
 
 from ai_api_unified import (
@@ -72,7 +73,7 @@ _pool_lock: Final[threading.Lock] = threading.Lock()
 ProfilePoolKey = tuple[str, str, str, str, str | None, bool]
 PROFILE_POOL_MAX_ENV: Final[str] = "HTTP_PROFILE_POOL_MAX"
 DEFAULT_PROFILE_POOL_MAX: Final[int] = 256
-_profile_pool: Final[OrderedDict[ProfilePoolKey, AIBaseCompletions]] = OrderedDict()
+_profile_pool: Final[OrderedDict[ProfilePoolKey, Any]] = OrderedDict()
 
 
 def profile_pool_max() -> int:
@@ -151,27 +152,12 @@ def _get_profile_completions_client(
             provider, or the client could not be built with the key it names
             (the provider rejected it, or does not serve the model to it).
     """
-    # Imported here: profiles imports the run grant store, which this module's
-    # importers load first.
-    from .profiles import ProfileCredentialError
-
-    scope.require_engine(engine)
-    key: ProfilePoolKey = (
-        scope.issuer,
-        scope.content_hash,
-        scope.credential_id,
+    return _get_profile_client(
+        scope,
+        "completions",
         engine,
         model,
-        fallback,
-    )
-    with _pool_lock:
-        cached: AIBaseCompletions | None = _profile_pool.get(key)
-        if cached is not None:
-            _profile_pool.move_to_end(key)
-            return cached
-
-    try:
-        built: AIBaseCompletions = AIFactory.get_ai_completions_client(
+        lambda: AIFactory.get_ai_completions_client(
             model_name=scope.model_for(engine, model),
             completions_engine=engine,
             # Always explicit, as for the service's own clients.
@@ -179,7 +165,60 @@ def _get_profile_completions_client(
             config=scope.factory_config,
             api_keys=scope.api_keys,
             credential_id=scope.credential_id,
-        )
+        ),
+        fallback=fallback,
+    )
+
+
+def _get_profile_client(
+    scope: "ProfileScope",
+    capability: str,
+    engine: str | None,
+    model: str | None,
+    build: Callable[[], Any],
+    *,
+    fallback: bool = False,
+) -> Any:
+    """Return one profile's pooled client for a capability, engine, and model.
+
+    Args:
+        scope: The model profile the call runs under.
+        capability: "completions", "embeddings", "images", "videos", or
+            "voice"; part of the pool key.
+        engine: The engine, when known before the build. None leaves the
+            choice to the factory, which reads the profile's document and
+            refuses an engine the profile holds no key for.
+        model: The model, or None for the default.
+        build: Builds the client with the profile's document and keys.
+        fallback: Whether a completions client carries its chain.
+
+    Raises:
+        ProfileCredentialError: The profile names no key for the engine's
+            provider, or the client could not be built with the key it names
+            (the provider rejected it, or does not serve the model to it).
+    """
+    # Imported here: profiles imports the run grant store, which this module's
+    # importers load first.
+    from .profiles import ProfileCredentialError
+
+    if engine:
+        scope.require_engine(engine)
+    key: ProfilePoolKey = (
+        scope.issuer,
+        scope.content_hash,
+        scope.credential_id,
+        f"{capability}:{engine or ''}",
+        model,
+        fallback,
+    )
+    with _pool_lock:
+        cached: Any = _profile_pool.get(key)
+        if cached is not None:
+            _profile_pool.move_to_end(key)
+            return cached
+
+    try:
+        built: Any = build()
     except (RuntimeError, ValueError) as error:
         # A retired or denied model, or a model the key cannot reach. The
         # library's message names the model and the reason and holds no key.
@@ -192,14 +231,15 @@ def _get_profile_completions_client(
             raise
         raise ProfileCredentialError(
             "profile_client_unavailable",
-            f"A client for {engine}:{model or '<default>'} could not be built "
-            f"under model profile {scope.profile_id!r}: {error}",
+            f"A {capability} client for {engine or 'the default engine'}:"
+            f"{model or '<default>'} could not be built under model profile "
+            f"{scope.profile_id!r}: {error}",
             profile_id=scope.profile_id,
             credential_ref=scope.credential_ref_for(engine),
             engine=engine,
         ) from error
     with _pool_lock:
-        client: AIBaseCompletions = _profile_pool.setdefault(key, built)
+        client: Any = _profile_pool.setdefault(key, built)
         _profile_pool.move_to_end(key)
         while len(_profile_pool) > profile_pool_max():
             _profile_pool.popitem(last=False)
@@ -234,12 +274,17 @@ def fallback_chain_for(engine: str, model: str | None) -> list[AIFallbackCandida
     ]
 
 
-def get_embeddings_client(engine: str, model: str | None = None) -> AIBaseEmbeddings:
+def get_embeddings_client(
+    engine: str, model: str | None = None, *, scope: "ProfileScope | None" = None
+) -> AIBaseEmbeddings:
     """Return the pooled embeddings client for this engine and model.
 
     Args:
         engine: Embeddings engine token, e.g. "openai", "google-gemini", "voyage".
         model: Model name, or None to accept the engine's configured default.
+        scope: The model profile the call runs under, or None for the
+            service's own keys. With a scope the client is built with that
+            profile's keys and never with a key from the environment.
 
     Returns:
         AIBaseEmbeddings: The pooled client, built on first use for this key.
@@ -247,7 +292,22 @@ def get_embeddings_client(engine: str, model: str | None = None) -> AIBaseEmbedd
     Raises:
         AiProviderError: Propagated from the library when the engine is unknown
             or its credentials are missing.
+        ProfileCredentialError: Under a profile, as for completions.
     """
+    if scope is not None:
+        return _get_profile_client(
+            scope,
+            "embeddings",
+            engine,
+            model,
+            lambda: AIFactory.get_ai_embedding_client(
+                embedding_engine=engine,
+                model_name=model,
+                config=scope.factory_config,
+                api_keys=scope.api_keys,
+                credential_id=scope.credential_id,
+            ),
+        )
     key: PoolKey = (engine, model)
     cached: AIBaseEmbeddings | None = _embeddings_pool.get(key)
     if cached is not None:
@@ -264,7 +324,9 @@ def get_embeddings_client(engine: str, model: str | None = None) -> AIBaseEmbedd
     return client
 
 
-def get_images_client(model: str | None = None) -> Any:
+def get_images_client(
+    model: str | None = None, *, scope: "ProfileScope | None" = None
+) -> Any:
     """Return the pooled images client for this model.
 
     Keyed on the model alone, because the factory selects the provider from the
@@ -272,10 +334,25 @@ def get_images_client(model: str | None = None) -> Any:
 
     Args:
         model: Image model name, or None for the configured default.
+        scope: The model profile the call runs under, or None. Under a
+            profile, the engine is the profile's `images.engine`.
 
     Returns:
         Any: The pooled client, built on first use.
     """
+    if scope is not None:
+        return _get_profile_client(
+            scope,
+            "images",
+            scope.engine_for("images", None),
+            model,
+            lambda: AIFactory.get_ai_images_client(
+                image_model=model,
+                config=scope.factory_config,
+                api_keys=scope.api_keys,
+                credential_id=scope.credential_id,
+            ),
+        )
     key: PoolKey = ("images", model)
     cached: Any = _media_pool.get(key)
     if cached is not None:
@@ -286,16 +363,38 @@ def get_images_client(model: str | None = None) -> Any:
         return _media_pool.setdefault(key, built)
 
 
-def get_video_client(engine: str | None = None, model: str | None = None) -> Any:
+def get_video_client(
+    engine: str | None = None,
+    model: str | None = None,
+    *,
+    scope: "ProfileScope | None" = None,
+) -> Any:
     """Return the pooled video client for this engine and model.
 
     Args:
         engine: Video engine token, or None for the configured default.
         model: Video model name, or None for the configured default.
+        scope: The model profile the call runs under, or None. The job runs
+            to the end on the client built here, so the key is never stored
+            with the job.
 
     Returns:
         Any: The pooled client, built on first use.
     """
+    if scope is not None:
+        return _get_profile_client(
+            scope,
+            "videos",
+            scope.engine_for("videos", engine),
+            model,
+            lambda: AIFactory.get_ai_video_client(
+                model_name=model,
+                video_engine=engine,
+                config=scope.factory_config,
+                api_keys=scope.api_keys,
+                credential_id=scope.credential_id,
+            ),
+        )
     key: PoolKey = (f"video:{engine or 'default'}", model)
     cached: Any = _media_pool.get(key)
     if cached is not None:
@@ -311,7 +410,7 @@ def get_video_client(engine: str | None = None, model: str | None = None) -> Any
         return _media_pool.setdefault(key, built)
 
 
-def get_voice_client() -> Any:
+def get_voice_client(*, scope: "ProfileScope | None" = None) -> Any:
     """Return the pooled voice client for the configured engine.
 
     Voice is constructed through its own factory, which takes no arguments and
@@ -320,6 +419,11 @@ def get_voice_client() -> Any:
     per engine and model. Changing engine needs a restart, which is true of
     every other setting the library reads from its configuration.
 
+    Args:
+        scope: The model profile the call runs under, or None. Under a
+            profile, the engine is the profile's `voice.engine`, and there is
+            one client per profile version and set of keys.
+
     Returns:
         Any: The pooled client, built on first use.
 
@@ -327,6 +431,20 @@ def get_voice_client() -> Any:
         ProviderNotConfiguredError: When no voice engine is configured or the
             configured one cannot be loaded.
     """
+    if scope is not None:
+        engine: str | None = scope.engine_for("voice", None)
+        return _get_profile_client(
+            scope,
+            "voice",
+            engine,
+            None,
+            lambda: AIFactory.get_ai_voice_client(
+                voice_engine=engine,
+                config=scope.factory_config,
+                api_keys=scope.api_keys,
+                credential_id=scope.credential_id,
+            ),
+        )
     key: PoolKey = ("voice", None)
     cached: Any = _media_pool.get(key)
     if cached is not None:

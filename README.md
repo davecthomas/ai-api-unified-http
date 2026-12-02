@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.26.0
+# ai-api-unified-http 1.27.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -242,7 +242,19 @@ each provider key by a `credential_ref` and never holds a key:
 ```
 
 A user has at most one key per provider: `openai`, `anthropic`, `google`,
-`openai_compatible`.
+`openai_compatible`, `azure_openai`, `azure_speech`, and `aws` (from 1.27.0).
+The `aws` secret is JSON, not a key string:
+
+```json
+{"access_key_id": "AKIA...", "secret_access_key": "...", "session_token": "...", "region": "us-east-1"}
+```
+
+`session_token` and `region` are optional. The region falls back to the
+service's `AWS_REGION`. Any other field, or a secret that is not this JSON,
+is refused when the profile is registered, with 424
+`profile_credential_invalid`. Voyage, ElevenLabs, and TypeSafe (`jev`) keys
+cannot be named in a profile yet, so those engines answer 424
+`profile_missing_credential` under one.
 
 ```bash
 # Register it. Idempotent: the same document again changes nothing and returns
@@ -284,10 +296,18 @@ settings other than `credential_ref`, `completions.retry_policy` and
   The grant is refused at issue when the profile names no key for the pinned
   engine's provider, or when that key cannot reach the pinned model.
 - A call with an API key: the `X-Model-Profile: <profile_id>` header on
-  `POST /v1/completions`, `/v1/structured` and `/v1/conversations/turn`. The
-  profile's current version is used. On any other endpoint the header answers
-  400 `model_profile_not_supported`, since the call would run on the
-  service's own keys.
+  `POST /v1/completions`, `/v1/structured`, `/v1/conversations/turn`, and,
+  from 1.27.0, `/v1/embeddings`, `/v1/tokens/count`, `/v1/images`,
+  `/v1/videos`, `/v1/speech`, `GET /v1/voices`, and the OpenAI-compatible
+  `/openai/v1/chat/completions` and `/openai/v1/embeddings`. The profile's
+  current version is used. On any other endpoint, batches included, the
+  header answers 400 `model_profile_not_supported`, since the call would run
+  on the service's own keys.
+- Images and voice take their engine from the profile's `images.engine` and
+  `voice.engine`, and a video request with no `engine` takes `videos.engine`.
+  With none set, the library's default engine for the capability is used,
+  and it still needs a key in the profile. A video job runs to the end on the
+  client built for its request; the key is never stored with the job.
 - Never the agent. A grant key that sends `X-Model-Profile` answers 403, and
   no request body names a profile or a key.
 
@@ -339,7 +359,8 @@ its place. These answer with `profile_id` and, where one key is at fault,
 | 424 | `credential_rejected` | The provider refused the key (its 401 or 403) |
 | 424 | `credential_quota_exhausted` | The key's account is out of quota or credit |
 | 424 | `profile_missing_credential` | The profile names no `credential_ref` for the engine's provider |
-| 424 | `profile_engine_unsupported` | The engine does not take a per-caller key (the Bedrock engines) |
+| 424 | `profile_engine_unsupported` | The engine does not take a per-caller key (such as `ollama`) |
+| 424 | `profile_credential_invalid` | The `aws` secret is not the credentials JSON above |
 | 424 | `profile_client_unavailable` | No client could be built with the key: the model is denied, retired, or the key cannot reach it |
 | 404 | `model_profile_not_found` | No such profile under this API key |
 | 409 | `model_profile_unavailable` | The version a grant was issued with is no longer stored; issue a new grant |
@@ -1000,8 +1021,8 @@ the AWS credential chain and `AWS_REGION` (`us-east-1` by default);
 [`env_template`](env_template) lists the variables, and `make gcp-deploy` sets
 none of them. On Bedrock, `request_timeout_seconds` is the connection's read
 timeout. `retry_policy` does not control boto3's own retries: set
-`AWS_MAX_ATTEMPTS=1` to turn them off. A Bedrock engine cannot run under a
-model profile.
+`AWS_MAX_ATTEMPTS=1` to turn them off. From 1.27.0 a Bedrock engine runs
+under a model profile with the profile's `aws` credentials.
 
 **Gemini model names.** From 1.23.0 a `google-gemini` model the library does
 not list is sent to Gemini as given. Before, `gemini-3.8-flash` answered in
