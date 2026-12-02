@@ -26,9 +26,10 @@ A call made under a profile is served with that user's keys and no other:
 - The profile supplies the fallback chain, the allow and deny lists and the
   thinking level. The service's own chain is not applied.
 
-Two things a profile does not change. The engine and model of a call are
-still the request's, or the run grant's pin. And a profile's `router` section
-is stored but not applied: a call under a profile runs on the model it names.
+A profile does not change the engine and model of a call: they are still the
+request's, or the run grant's pin. A profile's `router` section applies only
+to a request that asks for routing with the `auto` engine; a call that names
+a model runs on it.
 
 Profiles live in Redis, in the run grant store's key prefix, namespaced by
 the issuer (the API key's label), so one application never sees another's:
@@ -525,7 +526,12 @@ class ProfileScope:
 
     @property
     def factory_config(self) -> AIModelsConfig:
-        """The document the factory is given: the profile without its router."""
+        """The document a call that names its model is built from.
+
+        The router is removed: the factory builds a router whenever the
+        document has one, and a named model must run on that model. A call on
+        the `auto` engine is built from `config`, router included.
+        """
         if self.config.router is None:
             return self.config
         return self.config.model_copy(update={"router": None})

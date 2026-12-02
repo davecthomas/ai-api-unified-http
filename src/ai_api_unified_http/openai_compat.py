@@ -28,7 +28,7 @@ import logging
 import struct
 import time
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any, Final, Literal
 
 from ai_api_unified import (
@@ -50,9 +50,15 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import iterate_in_threadpool
 
 from .caller_context import CALLER_ID_HEADER, namespaced_caller, sanitize_identifier
-from .clients import get_embeddings_client
+from .clients import AUTO_ENGINE, get_embeddings_client, is_auto
 from .conversation_token import InvalidConversationTokenError
-from .fallback import ServedRoute, served_route_of_result
+from .fallback import (
+    ServedRoute,
+    outcome_fields,
+    report_outcome_fields,
+    served_route_of_report,
+    served_route_of_result,
+)
 from .profiles import ProfileScope
 from .routes_v1 import (
     _FORCED_TOOL_CHOICE,
@@ -83,6 +89,10 @@ from .tool_results import (
 PREFIX: Final[str] = "/openai/v1"
 CHAT_COMPLETIONS_PATH: Final[str] = f"{PREFIX}/chat/completions"
 COST_HEADER: Final[str] = "X-AI-Cost-USD"
+# The response key, beside OpenAI's own, that says which model answered, how
+# the request was routed, and what it cost. OpenAI SDKs keep unknown keys, so
+# a client reads it as an extra attribute and nothing else changes.
+OUTCOME_KEY: Final[str] = "ai_api_unified"
 # Separates a provider tool call id from the conversation token after it.
 # Neither base64 nor any provider's id alphabet uses it.
 TOOL_ID_SEPARATOR: Final[str] = "~"
@@ -321,9 +331,15 @@ class EmbeddingsCompatRequest(BaseModel):
 def parse_model(model: str | None, capability: str) -> tuple[str, str | None]:
     """Split `<engine>:<model>` and check the engine exists for the capability.
 
+    For completions, an absent model or `auto` asks the difficulty router to
+    pick one, and comes back as the `auto` engine with no model.
+
     Raises:
-        OpenAIRequestError: 400 when absent, 404 for an unknown engine.
+        OpenAIRequestError: 400 when absent on another capability, 404 for
+            an unknown engine.
     """
+    if capability == "completions" and (not model or is_auto(model)):
+        return AUTO_ENGINE, None
     if not model:
         raise OpenAIRequestError(
             400, "model is required.", param="model", code="missing_model"
@@ -767,7 +783,15 @@ async def chat_completions(
             history[0]["content"], other_params=params
         )
         return StreamingResponse(
-            _live_stream(chunks, request.model or engine, include_usage),
+            _live_stream(
+                chunks,
+                request.model or engine,
+                include_usage,
+                # Which model served, and its tier, are known once it ends.
+                route=lambda report: served_route_of_report(
+                    client, engine, model, report
+                ),
+            ),
             media_type=SSE_MEDIA_TYPE,
             headers=SSE_HEADERS,
         )
@@ -828,12 +852,28 @@ async def chat_completions(
 
     completion_id: str = _completion_id()
     created: int = int(time.time())
-    model_id: str = request.model or (f"{engine}:{model}" if model else engine)
+    # A routed request asked for no model, so it is told the one that
+    # answered, as OpenAI names the snapshot behind an alias.
+    model_id: str = (
+        _model_id(route.engine, route.model)
+        if route.routed
+        else request.model or _model_id(engine, model)
+    )
     usage: dict[str, Any] = openai_usage(result.usage)
+    outcome: dict[str, Any] = _outcome(
+        route, {**outcome_fields(result), "usd_cost": usd_cost}
+    )
     if request.stream:
         return StreamingResponse(
             _buffered_stream(
-                completion_id, created, model_id, message, finish, usage, include_usage
+                completion_id,
+                created,
+                model_id,
+                message,
+                finish,
+                usage,
+                include_usage,
+                outcome,
             ),
             media_type=SSE_MEDIA_TYPE,
             headers={
@@ -849,9 +889,39 @@ async def chat_completions(
             "model": model_id,
             "choices": [{"index": 0, "message": message, "finish_reason": finish}],
             "usage": usage,
+            OUTCOME_KEY: outcome,
         },
         usd_cost,
     )
+
+
+def _model_id(engine: str, model: str | None) -> str:
+    """The `<engine>:<model>` id, or the bare engine for its default."""
+    return f"{engine}:{model}" if model else engine
+
+
+def _outcome(route: ServedRoute, fields: dict[str, Any]) -> dict[str, Any]:
+    """The service's own report on a request, under `OUTCOME_KEY`.
+
+    Args:
+        route: Which engine and model answered.
+        fields: `route_tier`, `route_method`, `usd_cost`, and `usd_total`,
+            and `thinking` when it is known.
+
+    Returns:
+        dict[str, Any]: The engine and model that answered, whether a
+            fallback did, the routing, and the cost.
+    """
+    return {
+        "engine": route.engine,
+        "model": route.model,
+        "served_by_fallback": route.served_by_fallback,
+        "route_tier": fields.get("route_tier"),
+        "route_method": fields.get("route_method"),
+        "thinking": fields.get("thinking"),
+        "usd_cost": fields.get("usd_cost"),
+        "usd_total": fields.get("usd_total"),
+    }
 
 
 def _chunk(
@@ -861,6 +931,7 @@ def _chunk(
     delta: dict[str, Any] | None,
     finish: str | None = None,
     usage: dict[str, Any] | None = None,
+    outcome: dict[str, Any] | None = None,
 ) -> str:
     """One `chat.completion.chunk` frame."""
     body: dict[str, Any] = {
@@ -876,6 +947,8 @@ def _chunk(
     }
     if usage is not None:
         body["usage"] = usage
+    if outcome is not None:
+        body[OUTCOME_KEY] = outcome
     return f"data: {json.dumps(body, separators=(',', ':'))}\n\n"
 
 
@@ -890,8 +963,13 @@ async def _buffered_stream(
     finish: str,
     usage: dict[str, Any],
     include_usage: bool,
+    outcome: dict[str, Any],
 ) -> AsyncIterator[str]:
-    """A finished turn sent as OpenAI stream chunks."""
+    """A finished turn sent as OpenAI stream chunks.
+
+    The outcome rides on the stream's last chunk: the usage chunk when the
+    caller asked for one, else the finish chunk.
+    """
     yield _chunk(
         completion_id,
         created,
@@ -910,14 +988,26 @@ async def _buffered_stream(
                 ]
             },
         )
-    yield _chunk(completion_id, created, model_id, {}, finish)
+    yield _chunk(
+        completion_id,
+        created,
+        model_id,
+        {},
+        finish,
+        outcome=None if include_usage else outcome,
+    )
     if include_usage:
-        yield _chunk(completion_id, created, model_id, None, usage=usage)
+        yield _chunk(
+            completion_id, created, model_id, None, usage=usage, outcome=outcome
+        )
     yield _DONE
 
 
 async def _live_stream(
-    chunks: Iterator[str], model_id: str, include_usage: bool
+    chunks: Iterator[str],
+    model_id: str,
+    include_usage: bool,
+    route: Callable[[AIRequestCostReport | None], ServedRoute],
 ) -> AsyncIterator[str]:
     """The library's text stream as OpenAI stream chunks.
 
@@ -925,6 +1015,9 @@ async def _live_stream(
     in-band as one error frame and the stream ends without `[DONE]`. The
     frame names the exception type, never its message, which can quote the
     prompt.
+
+    The last chunk carries the outcome, read from the request cost report
+    once the stream has ended. A stream does not report the thinking level.
     """
     completion_id: str = _completion_id()
     created: int = int(time.time())
@@ -942,9 +1035,24 @@ async def _live_stream(
             openai_error_body(502, f"The stream failed: {type(error).__name__}.")
         ) + "\n\n"
         return
-    yield _chunk(completion_id, created, model_id, {}, "stop")
+    outcome: dict[str, Any] = _outcome(route(report), report_outcome_fields(report))
+    yield _chunk(
+        completion_id,
+        created,
+        model_id,
+        {},
+        "stop",
+        outcome=None if include_usage else outcome,
+    )
     if include_usage:
-        yield _chunk(completion_id, created, model_id, None, usage=report_usage(report))
+        yield _chunk(
+            completion_id,
+            created,
+            model_id,
+            None,
+            usage=report_usage(report),
+            outcome=outcome,
+        )
     yield _DONE
 
 

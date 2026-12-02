@@ -42,9 +42,20 @@ from ai_api_unified.ai_provider_exceptions import (
 from ai_api_unified.completions.ai_fallback_completions import (
     parse_fallback_candidates,
 )
+from ai_api_unified.util.env_settings import EnvSettings
 
 from .errors import ProviderNotConfiguredError, missing_variable_from
-from .fallback import configured_fallbacks
+from .fallback import AUTO_ENGINE, configured_fallbacks
+
+# The library setting that holds the router, filled from models.json's
+# `router` section.
+ROUTER_SETTING: Final[str] = "COMPLETIONS_ROUTER_CONFIG"
+
+
+def is_auto(engine: str | None) -> bool:
+    """Whether a request's engine asks the router to pick the model."""
+    return (engine or "").strip().lower() == AUTO_ENGINE
+
 
 if TYPE_CHECKING:
     from .profiles import ProfileScope
@@ -120,6 +131,8 @@ def get_completions_client(
             in models.json), memoized for the life of the process.
     """
     if scope is not None:
+        if is_auto(engine):
+            return _get_profile_routed_client(scope, fallback)
         return _get_profile_completions_client(scope, engine, model, fallback)
 
     key: CompletionsPoolKey = (engine, model, fallback)
@@ -127,15 +140,28 @@ def get_completions_client(
     if cached is not None:
         return cached
 
-    built: AIBaseCompletions = _build(
-        AIFactory.get_ai_completions_client,
-        engine,
-        model_name=model,
-        completions_engine=engine,
-        # Always explicit: None would let the factory read the setting itself
-        # and wrap even the clients that must stay plain.
-        fallbacks=fallback_chain_for(engine, model) if fallback else [],
-    )
+    built: AIBaseCompletions
+    if is_auto(engine):
+        # No engine or model: the factory builds the configured router, or
+        # the configured default model when there is no router.
+        built = _build(
+            AIFactory.get_ai_completions_client,
+            AUTO_ENGINE,
+            # None reads the configured chain, which is the router's default
+            # route; [] keeps it plain.
+            fallbacks=None if fallback else [],
+        )
+    else:
+        built = _build(
+            AIFactory.get_ai_completions_client,
+            engine,
+            model_name=model,
+            completions_engine=engine,
+            # Always explicit: None would let the factory read the setting
+            # itself and wrap even the clients that must stay plain.
+            fallbacks=fallback_chain_for(engine, model) if fallback else [],
+            **_without_router(),
+        )
     with _pool_lock:
         # setdefault keeps whichever client won the race; both are equivalent.
         client: AIBaseCompletions = _completions_pool.setdefault(key, built)
@@ -168,6 +194,52 @@ def _get_profile_completions_client(
         ),
         fallback=fallback,
     )
+
+
+def _get_profile_routed_client(
+    scope: "ProfileScope", fallback: bool
+) -> AIBaseCompletions:
+    """Return the client that routes one profile's calls by difficulty.
+
+    Built from the profile's whole document, router included, so its tiers,
+    classifier, and default route all run on the profile's keys. A profile
+    with no router gets its configured default model.
+    """
+    return _get_profile_client(
+        scope,
+        "completions",
+        None,
+        None,
+        lambda: AIFactory.get_ai_completions_client(
+            fallbacks=None if fallback else [],
+            config=scope.config,
+            api_keys=scope.api_keys,
+            credential_id=scope.credential_id,
+        ),
+        fallback=fallback,
+    )
+
+
+def _without_router() -> dict[str, Any]:
+    """Factory arguments that keep a pinned engine off the configured router.
+
+    The factory builds a router whenever the configuration has one, even
+    when the call names an engine and model, and the router would then
+    classify the request and may answer on another model. A request that
+    names its model must run on it, so when the service's models.json has
+    a router, the client is built from that document without it. With no
+    router configured nothing is passed, and the factory reads the process
+    settings as before.
+    """
+    settings: EnvSettings = EnvSettings()
+    if not settings.get_setting(ROUTER_SETTING, ""):
+        return {}
+    document: Any = settings.get_models_config()
+    if document is None:
+        # A router set only in the environment, with no models.json to
+        # rebuild the settings from. Left as configured.
+        return {}
+    return {"config": document.model_copy(update={"router": None})}
 
 
 def _get_profile_client(

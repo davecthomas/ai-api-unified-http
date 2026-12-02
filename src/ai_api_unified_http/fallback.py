@@ -30,7 +30,12 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Final
 
-from ai_api_unified import AiFallbackCompletions, AIRequestCostReport
+from ai_api_unified import (
+    AiFallbackCompletions,
+    AIRequestCostReport,
+    AiRouterCompletions,
+)
+from ai_api_unified.thinking import AIThinkingResolution
 from ai_api_unified.util.env_settings import EnvSettings
 
 # The library's settings keys for the chain and the reasons that move a
@@ -40,6 +45,11 @@ from ai_api_unified.util.env_settings import EnvSettings
 # library naming the field to move to.
 COMPLETIONS_FALLBACKS_ENV: Final[str] = "COMPLETIONS_FALLBACKS"
 COMPLETIONS_FALLBACK_ON_ENV: Final[str] = "COMPLETIONS_FALLBACK_ON"
+
+# The engine token that asks the difficulty router to pick the model: the
+# router of the call's model profile, else the one in the service's own
+# models.json. With no router configured it is the configured default model.
+AUTO_ENGINE: Final[str] = "auto"
 
 
 @dataclass
@@ -52,11 +62,15 @@ class ServedRoute:
         served_by_fallback: True when a candidate other than the requested
             primary answered, whether because the primary failed or because
             it was resting after a recent failure.
+        routed: True when the request named no model (engine `auto`), so the
+            client it was sent to is not the model that answered and cost
+            has to be priced at the model that did.
     """
 
     engine: str
     model: str | None
     served_by_fallback: bool = False
+    routed: bool = False
 
 
 def served_route(
@@ -81,6 +95,14 @@ def served_route(
             can only have served the call itself, whatever it reports; so
             can a chain that reported nothing.
     """
+    if served_engine and (
+        isinstance(client, AiRouterCompletions) or engine.strip().lower() == AUTO_ENGINE
+    ):
+        # A routed request named no model, so whatever answered is the
+        # answer, not a fallback from a model the caller asked for.
+        return ServedRoute(
+            engine=served_engine, model=served_model or None, routed=True
+        )
     if not served_engine or not isinstance(client, AiFallbackCompletions):
         return ServedRoute(engine=engine, model=model)
     # The chain's primary resolves the engine default, so the comparison is
@@ -127,6 +149,74 @@ def served_route_of_report(
     return served_route(
         client, engine, model, report.served_by_engine, report.served_by_model
     )
+
+
+def _text_or_none(value: Any) -> str | None:
+    """A string field from a library object; anything else reads as absent."""
+    return value if isinstance(value, str) and value else None
+
+
+def report_total(report: Any) -> str | None:
+    """Everything a request cost, from its cost report, as a decimal string.
+
+    None when there is no report, or when any call in it was unpriced: a
+    total that leaves out an unpriced call would read as complete.
+    """
+    if not isinstance(report, AIRequestCostReport) or report.unpriced_calls:
+        return None
+    return str(report.total_usd)
+
+
+def outcome_fields(result: Any) -> dict[str, Any]:
+    """The response fields that say how a call was routed and run.
+
+    Args:
+        result: The library's result envelope. A test double without the
+            fields reads as an unrouted call with no thinking or total.
+
+    Returns:
+        dict[str, Any]: `route_tier`, `route_method`, `thinking`, and
+            `usd_total`.
+    """
+    thinking: Any = getattr(result, "thinking", None)
+    applied: Any = (
+        thinking.applied if isinstance(thinking, AIThinkingResolution) else None
+    )
+    return {
+        "route_tier": _text_or_none(getattr(result, "route_tier", None)),
+        "route_method": _text_or_none(getattr(result, "route_method", None)),
+        "thinking": applied.value if applied is not None else None,
+        "usd_total": (
+            "0"
+            if getattr(result, "cache_hit", False) is True
+            else report_total(getattr(result, "cost", None))
+        ),
+    }
+
+
+def report_outcome_fields(report: AIRequestCostReport | None) -> dict[str, Any]:
+    """The tier and cost fields of a stream, read from its cost report.
+
+    A stream has no result envelope, so the tier and the cost come from the
+    request cost report that closes it. The answering call's cost is the
+    line item the library marked as served. The report does not carry the
+    thinking level, so a stream does not report one.
+    """
+    if report is None:
+        return {
+            "route_tier": None,
+            "route_method": None,
+            "usd_cost": None,
+            "usd_total": None,
+        }
+    served: Any = next((item for item in report.calls if item.served), None)
+    served_cost: Any = served.usd_cost if served is not None else None
+    return {
+        "route_tier": _text_or_none(report.served_by_tier),
+        "route_method": _text_or_none(report.served_by_method),
+        "usd_cost": str(served_cost) if served_cost is not None else None,
+        "usd_total": report_total(report),
+    }
 
 
 def configured_fallbacks() -> str:

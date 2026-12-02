@@ -33,7 +33,7 @@ from ai_api_unified import (
 from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
 
 from .errors import guardrail_block_detail
-from .fallback import ServedRoute
+from .fallback import ServedRoute, report_outcome_fields
 
 logger: Final[logging.Logger] = logging.getLogger(__name__)
 
@@ -161,6 +161,8 @@ async def sse_from_sync_iterator(
             "model": served.model,
             "served_by_fallback": served.served_by_fallback,
             "chunks": chunk_count,
+            # The tier and cost are known only once the stream has ended.
+            **report_outcome_fields(report),
         },
     )
 

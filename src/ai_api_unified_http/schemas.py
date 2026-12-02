@@ -50,12 +50,23 @@ MAX_SPEECH_CHARS: Final[int] = 20_000
 # reports the true total alongside the page, and `locale` narrows it.
 MAX_VOICES_RETURNED: Final[int] = 200
 
+AUTO_ENGINE_DESCRIPTION: Final[str] = (
+    "On completions, structured output, and conversation turns, 'auto' lets "
+    "the difficulty router pick the model: the router of the request's model "
+    "profile, else the deployment's. `model` is then ignored. With no router "
+    "configured, 'auto' runs on the configured default model. The response "
+    "names the model that answered and the tier it was placed in."
+)
+
 
 class EngineSelection(BaseModel):
     """Common provider-selection fields accepted by every model-invoking route."""
 
     engine: str = Field(
-        description="Completions engine token, e.g. 'openai', 'claude', 'google-gemini'."
+        description=(
+            "Completions engine token, e.g. 'openai', 'claude', 'google-gemini'. "
+            + AUTO_ENGINE_DESCRIPTION
+        )
     )
     model: str | None = Field(
         default=None,
@@ -296,7 +307,46 @@ class TokenUsage(BaseModel):
     total_tokens: int | None = None
 
 
-class CompletionResponse(BaseModel):
+class CallOutcome(BaseModel):
+    """How a model call was routed and run, and everything it cost."""
+
+    route_tier: str | None = Field(
+        default=None,
+        description=(
+            "The difficulty tier the router placed the request in, such as "
+            "'easy', 'medium', or 'hard'. Null when the request was not "
+            "routed: it named its engine, or no router is configured."
+        ),
+    )
+    route_method: str | None = Field(
+        default=None,
+        description=(
+            "How the tier was chosen: 'classifier'; 'low_confidence' or "
+            "'default' when the classifier was unsure or unavailable; "
+            "'floor' or 'ceiling' when a limit moved the pick; 'pinned' or "
+            "'override' when the request fixed the tier. Null when the "
+            "request was not routed."
+        ),
+    )
+    thinking: str | None = Field(
+        default=None,
+        description=(
+            "The thinking level the model ran with, after the nearest-level "
+            "rule. Null when the model has no thinking control."
+        ),
+    )
+    usd_total: str | None = Field(
+        default=None,
+        description=(
+            "Everything this request cost in USD, as a decimal string: the "
+            "answering call, the router's classifier call, and any attempts "
+            "that failed before it. `usd_cost` is the answering call alone. "
+            "Null when any call in the request was unpriced."
+        ),
+    )
+
+
+class CompletionResponse(CallOutcome):
     """Buffered completion result.
 
     Sent with the library's `asend_prompt_with_result`, whose envelope says
@@ -326,7 +376,7 @@ class CompletionResponse(BaseModel):
     )
 
 
-class StructuredResponse(BaseModel):
+class StructuredResponse(CallOutcome):
     """Schema-validated structured output.
 
     `data` is null whenever `finish_reason` is not `complete`: the model was
@@ -532,7 +582,7 @@ class RunGrantRevokeResponse(BaseModel):
     spent_usd: str = Field(description="What the run spent, at revocation.")
 
 
-class ConversationTurnResponse(BaseModel):
+class ConversationTurnResponse(CallOutcome):
     """One assistant turn.
 
     `conversation_token` is opaque. Store it and echo it back on the next turn
@@ -599,7 +649,8 @@ class ConversationTurnRequest(EngineSelection):
         description=(
             "Completions engine token, e.g. 'openai', 'claude', 'google-gemini'. "
             "Required with an API key. With a grant key, the run grant names the "
-            "engine and model, and these two fields are ignored."
+            "engine and model, and these two fields are ignored. "
+            + AUTO_ENGINE_DESCRIPTION
         ),
     )
     system_prompt: str = Field(max_length=MAX_SYSTEM_PROMPT_CHARS)
