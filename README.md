@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.36.2
+# ai-api-unified-http 1.37.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -304,7 +304,8 @@ settings other than `credential_ref`, `completions.retry_policy` and
   `POST /v1/completions`, `/v1/structured`, `/v1/conversations/turn`, and,
   from 1.27.0, `/v1/embeddings`, `/v1/tokens/count`, `/v1/images`,
   `/v1/videos`, `/v1/speech`, `GET /v1/voices`, and the OpenAI-compatible
-  `/openai/v1/chat/completions` and `/openai/v1/embeddings`. The profile's
+  `/openai/v1/chat/completions` and `/openai/v1/embeddings`, and from 1.37.0
+  `POST /v1/route`. The profile's
   current version is used. On any other endpoint, batches included, the
   header answers 400 `model_profile_not_supported`, since the call would run
   on the service's own keys.
@@ -857,6 +858,7 @@ standard runners on public repositories.
 | POST | `/v1/embeddings` | Embedding vectors |
 | POST | `/v1/tokens/count` | Provider-side token count |
 | GET | `/v1/models?engine=` | Model catalog: lifecycle and pricing |
+| POST | `/v1/route` | Pick a router tier for a request without answering it |
 | POST | `/v1/batches` | Submit many prompts as one job, at batch pricing |
 | GET | `/v1/batches/{id}?engine=` | Batch status and counts |
 | GET | `/v1/batches/{id}/results?engine=` | Per-request results, once ended |
@@ -1046,6 +1048,33 @@ router is configured.
 The response names the model that answered in `engine` and `model`, the tier
 in `route_tier`, and how the tier was chosen in `route_method`. `usd_cost` is
 priced at the answering model, and `usd_total` adds the classifier call.
+
+**Classify only** (1.37.0). A caller that runs the tier's candidates itself
+sends its router document to `POST /v1/route` and gets the tier back without
+an answer:
+
+```json
+{"router": {"tiers": [{"name": "standard", "description": "One module.",
+                       "candidates": [{"engine": "harness", "model": "pi-lean/claude:claude-sonnet-5"}]},
+                      {"name": "complex", "description": "Cross-module work.",
+                       "candidates": [{"engine": "harness", "model": "pi-careful/claude:claude-opus-5-5"}]}],
+            "default_tier": "standard",
+            "classifier": {"engine": "jev", "fallbacks": [{"engine": "claude", "model": "claude-haiku-5-5"}]}},
+ "prompt": "Rename one function.",
+ "provider_options": {"route_floor": "standard"}}
+```
+
+The router document has the same shape as `router` in `models.json`. The
+answer gives `tier`, `method`, `confidence`, the deciding `classifier`,
+`candidates` as `engine:model` strings, `thinking`, and `usd_cost`, which is
+what classifying cost. Candidates are returned as the document names them and
+are never built, so they may name engines this service does not have.
+
+With `X-Model-Profile`, the classifier and its fallbacks run on the profile's
+keys (`typesafe` for Jev), and the cost goes to the profile. A fallback the
+profile has no key for is skipped, and a main classifier without one sends
+every request to `default_tier`. Without a profile, the service's own keys
+are used. Run grant keys and user tokens cannot call this endpoint.
 
 ### Prompt caching
 

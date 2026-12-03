@@ -51,6 +51,7 @@ from .request_limits import RequestSizeLimitMiddleware, max_request_bytes
 from .routes_admin import router as admin_router
 from .routes_costs import router as costs_router
 from .routes_profiles import router as profiles_router
+from .routes_route import router as route_router
 from .routes_run_grants import router as run_grants_router
 from .routes_user_tokens import router as user_tokens_router
 from .routes_v1 import router as v1_router
@@ -296,6 +297,7 @@ def create_app() -> FastAPI:
         ],
     )
     app.include_router(v1_router)
+    app.include_router(route_router)
     app.include_router(openai_router)
     app.include_router(openai_responses_router)
     app.include_router(run_grants_router)
