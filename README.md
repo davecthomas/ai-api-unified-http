@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.36.1
+# ai-api-unified-http 1.36.2
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -618,6 +618,11 @@ every field.
   classifier.
 - **`custom`** rules: `terms` and `patterns` that cost nothing, or a yes/no
   `question` for the classifier.
+- **Who pays** (library 3.44.0): on a call under a model profile, the
+  classifier runs on the profile's key for its provider (`typesafe` for
+  Jev) and OpenAI Moderation on the profile's `openai` key, when the
+  profile has them. Without one, and for the other moderation backends,
+  the checks run on the service's keys.
 - **Tool results** (library 3.28.0): on `/v1/conversations/turn`, each new
   tool result in `messages` (one after the model's last turn) gets its own
   `prompt_injection` pass. A tool should return data, so text in it
