@@ -1375,3 +1375,56 @@ class CostSummaryResponse(BaseModel):
     groups: list[CostGroup]
 
     model_config = {"populate_by_name": True}
+
+
+class RouteRequest(BaseModel):
+    """A request to pick a tier without answering it."""
+
+    router: dict[str, Any] = Field(
+        description=(
+            "The router document, as `router` in models.json: tiers with "
+            "their candidates, default_tier, and the classifier. Candidates "
+            "are returned as given and never run, so they may name engines "
+            "the service does not have."
+        )
+    )
+    prompt: str = Field(min_length=1, max_length=MAX_PROMPT_CHARS)
+    provider_options: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "Routing options such as route, route_floor, and route_ceiling, "
+            "as the library accepts them."
+        ),
+    )
+
+
+class RouteResponse(BaseModel):
+    """Where the router sends the request, and what classifying cost."""
+
+    tier: str | None = Field(description="The tier picked.")
+    method: str = Field(
+        description=(
+            "How the tier was chosen: classifier, low_confidence, floor, "
+            "ceiling, override, or default."
+        )
+    )
+    confidence: float | None = Field(
+        default=None, description="The classifier's confidence, when it gave one."
+    )
+    classifier: str | None = Field(
+        default=None,
+        description=(
+            "engine:model of the classifier whose answer picked the tier; "
+            "None when none did."
+        ),
+    )
+    candidates: list[str] = Field(
+        description="The tier's candidates in order, as engine:model strings."
+    )
+    thinking: str | None = Field(
+        default=None, description="The tier's thinking level, else the router's."
+    )
+    usd_cost: str = Field(
+        description="What the classifier calls cost, every attempt included."
+    )
+    config_id: str | None = None

@@ -552,6 +552,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/route": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pick a tier for a request without answering it
+         * @description Classify a request against a router document and return the tier.
+         *
+         *     The candidates come back as the document names them and are never built,
+         *     so they may name engines this service does not have. A classifier that
+         *     cannot be built or reached is not an error: the request goes to
+         *     default_tier, and `method` says so.
+         */
+        post: operations["route_v1_route_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/run-grants": {
         parameters: {
             query?: never;
@@ -2015,6 +2040,71 @@ export interface components {
             user?: string | null;
         } & {
             [key: string]: unknown;
+        };
+        /**
+         * RouteRequest
+         * @description A request to pick a tier without answering it.
+         */
+        RouteRequest: {
+            /** Prompt */
+            prompt: string;
+            /**
+             * Provider Options
+             * @description Routing options such as route, route_floor, and route_ceiling, as the library accepts them.
+             */
+            provider_options?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Router
+             * @description The router document, as `router` in models.json: tiers with their candidates, default_tier, and the classifier. Candidates are returned as given and never run, so they may name engines the service does not have.
+             */
+            router: {
+                [key: string]: unknown;
+            };
+        };
+        /**
+         * RouteResponse
+         * @description Where the router sends the request, and what classifying cost.
+         */
+        RouteResponse: {
+            /**
+             * Candidates
+             * @description The tier's candidates in order, as engine:model strings.
+             */
+            candidates: string[];
+            /**
+             * Classifier
+             * @description engine:model of the classifier whose answer picked the tier; None when none did.
+             */
+            classifier?: string | null;
+            /**
+             * Confidence
+             * @description The classifier's confidence, when it gave one.
+             */
+            confidence?: number | null;
+            /** Config Id */
+            config_id?: string | null;
+            /**
+             * Method
+             * @description How the tier was chosen: classifier, low_confidence, floor, ceiling, override, or default.
+             */
+            method: string;
+            /**
+             * Thinking
+             * @description The tier's thinking level, else the router's.
+             */
+            thinking?: string | null;
+            /**
+             * Tier
+             * @description The tier picked.
+             */
+            tier: string | null;
+            /**
+             * Usd Cost
+             * @description What the classifier calls cost, every attempt included.
+             */
+            usd_cost: string;
         };
         /**
          * RunGrantRequest
@@ -3826,6 +3916,66 @@ export interface operations {
             };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    route_v1_route_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RouteRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RouteResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Failed Dependency */
+            424: {
                 headers: {
                     [name: string]: unknown;
                 };
