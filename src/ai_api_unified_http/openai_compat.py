@@ -61,6 +61,7 @@ from .fallback import (
     served_route_of_report,
     served_route_of_result,
 )
+from .media_limits import TextTooLargeError, check_text_within_limit
 from .profiles import ProfileScope
 from .routes_v1 import (
     _FORCED_TOOL_CHOICE,
@@ -858,6 +859,8 @@ def _is_live_stream(
         and history[0].get("role") == "user"
         # Images and files go on the conversation call, which has history.
         and isinstance(history[0].get("content"), str)
+        # The prompt stream runs no output guardrail checks.
+        and not output_checks_configured()
     )
 
 
@@ -867,6 +870,14 @@ async def chat_completions(
 ) -> Any:
     """OpenAI chat completions over the library's conversation call."""
     reject_unsupported(request)
+    try:
+        # The media body limit is for images and PDFs; text keeps the
+        # general limit. Covers /openai/v1/responses, which comes here.
+        check_text_within_limit(request)
+    except TextTooLargeError as error:
+        raise OpenAIRequestError(
+            413, str(error), param="messages", code="request_too_large"
+        ) from error
     grant: RunGrant | None = getattr(http_request.state, "run_grant", None)
     if grant is not None:
         if request.model and parse_model(request.model, "completions") != (
