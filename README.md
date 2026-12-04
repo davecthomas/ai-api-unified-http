@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.40.2
+# ai-api-unified-http 1.40.3
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation

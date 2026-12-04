@@ -35,6 +35,8 @@ SECOND_KEY: str = "second-caller-key"
 PATH: str = "/v1/completions"
 PNG: bytes = b"\x89PNG\r\n\x1a\n" + b"pixels" * 64
 PNG_B64: str = base64.b64encode(PNG).decode()
+# A PDF must start as one: library 4.2.0 checks file signatures.
+PDF_B64: str = base64.b64encode(b"%PDF-1.4 fake").decode()
 
 
 @pytest.fixture(autouse=True)
@@ -195,7 +197,7 @@ class TestTheLibraryOwnsThePolicy:
                     "engine": "claude",
                     "prompt": "summarise",
                     "system_prompt": "Be brief.",
-                    "attachments": [{"mime_type": "application/pdf", "data": PNG_B64}],
+                    "attachments": [{"mime_type": "application/pdf", "data": PDF_B64}],
                 },
                 headers=_auth(),
             )
@@ -208,7 +210,7 @@ class TestTheLibraryOwnsThePolicy:
                 "role": "user",
                 "content": [
                     {"type": "text", "text": "summarise"},
-                    {"type": "media", "mime_type": "application/pdf", "data": PNG_B64},
+                    {"type": "media", "mime_type": "application/pdf", "data": PDF_B64},
                 ],
             }
         ]
@@ -233,7 +235,7 @@ class TestTheLibraryOwnsThePolicy:
                     "engine": "claude",
                     "prompt": "summarise",
                     "stream": True,
-                    "attachments": [{"mime_type": "application/pdf", "data": PNG_B64}],
+                    "attachments": [{"mime_type": "application/pdf", "data": PDF_B64}],
                 },
                 headers=_auth(),
             )
