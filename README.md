@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.37.0
+# ai-api-unified-http 1.38.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -154,6 +154,13 @@ larger one is refused with 413 before the body is read. The rate limiter
 bounds how often a caller spends and says nothing about how much any one call
 costs, so without this a single request can cost more than the rest of the
 window put together.
+
+The routes that take images and files (`/v1/completions`, `/v1/structured`,
+`/v1/conversations/turn`, `/openai/v1/chat/completions`, and
+`/openai/v1/responses`) use `HTTP_MAX_MEDIA_REQUEST_BYTES` instead, 28 MiB
+by default (from 1.38.0). That fits the library's 20 MB of inline media per
+message once base64 grows it by a third. It is never below
+`HTTP_MAX_REQUEST_BYTES`, and `HTTP_MAX_REQUEST_BYTES=0` turns both off.
 
 A request that arrives chunked declares no length, so the service reads its
 body up to the limit before the route sees it and answers 413 as soon as it
@@ -917,14 +924,16 @@ client.chat.completions.create(
   400 naming the field. `tool_choice: "required"` with one tool forces that
   tool. With several, it requires one of them on library 3.43.0 and later
   (`AI_TOOL_CHOICE_ANY`); on an earlier library it is a 400.
-- **Images and files.** A user message may carry `image_url` parts and `file`
-  parts with `file_data`, as data URLs (`data:<mime>;base64,...`). They are
-  sent on the library's prompt call, which takes them on every engine and can
-  stream them live. That call takes one user message and a system prompt, so
-  media cannot be combined with earlier turns, `tools`, `response_format`, or
-  the sampling fields; each is a 400 naming it. The service does not fetch a
-  remote image URL, and `file_id` is a 400. Which types a model accepts is the
-  library's decision: images today, so a PDF is a 400 quoting its reason.
+- **Images and files** (from 1.38.0, library 4.1.0). A user message may carry
+  `image_url` parts and `file` parts with `file_data` (and `filename`), as data
+  URLs (`data:<mime>;base64,...`). They go on the library's conversation call
+  as its provider-neutral media parts, so they work with earlier turns,
+  `tools`, `response_format`, and the sampling fields, on every engine, and a
+  fallback or the router can move them. Accepted: PNG, JPEG, GIF, and WebP
+  images, PDF, and text files (`text/*`, JSON, XML). Up to 20 MB of media per
+  message; see "Request size" for the body limit. The service does not fetch a
+  remote URL, and `file_id` is a 400. A request with media streams as one
+  piece after the turn completes.
 - **Tool loops.** The first tool call's `id` carries the turn after `~`, so
   Claude, Gemini, and Bedrock get their own turn back exactly, thinking blocks
   and thought signatures included. Send assistant messages and tool call ids
@@ -1347,10 +1356,12 @@ scales to zero cannot be relied on to sweep.
 Locally, `HTTP_ARTIFACT_DIR` is any writable directory and everything works the
 same way.
 
-### Attaching an image to a prompt
+### Attaching an image or a document to a prompt
 
-`/v1/completions` takes `attachments`, on the streaming path as well as the
-buffered one.
+`/v1/completions` takes `attachments`. Images work on the streaming path as
+well as the buffered one. A PDF or a text file (from 1.38.0) goes on the
+library's conversation call instead, buffered only for now; with `stream: true`
+it is a 400.
 
 ```bash
 curl -X POST "$BASE/v1/completions" -H "Authorization: Bearer $KEY" \
@@ -1374,19 +1385,32 @@ created it — another caller's id is a 404, exactly as fetching it directly
 would be.
 
 **Which types a model accepts is the library's decision, not this service's.**
-It validates the MIME type against what the provider path supports and refuses
-the rest; today that is images. Anything else comes back as a 400 quoting the
-library's reason. The service classifies the type and translates the refusal
-rather than keeping its own list, so support widening upstream widens this
-endpoint with no change here.
+Today that is PNG, JPEG, GIF, and WebP images, PDF, and text files (`text/*`,
+JSON, XML). Anything else comes back as a 400 quoting the library's reason, so
+support widening upstream widens this endpoint with no change here.
 
-Two size limits apply, and the smaller one is not the obvious one. The library
-caps decoded attachments at 20 MB, per item and in total. But base64 inflates
-by a third, so an attachment sent as `data` counts against
-`HTTP_MAX_REQUEST_BYTES` — 1 MiB by default — and a photograph will be refused
-with **413 before the library's cap is anywhere in sight**. Raise that setting
-for real images, or attach by `artifact_id`, which puts no weight in the body
-at all.
+The library caps media at 20 MB per message. Base64 grows it by a third, so
+these routes take bodies up to `HTTP_MAX_MEDIA_REQUEST_BYTES` (28 MiB by
+default) instead of the general 1 MiB; see "Request size". An `artifact_id`
+attachment puts no weight in the body at all.
+
+### Images and documents in a conversation turn
+
+`/v1/conversations/turn` (and `/v1/structured`'s `messages`) take the
+library's provider-neutral media parts in a user message's `content`, from
+1.38.0 (library 4.1.0):
+
+```json
+{"system_prompt": "Be brief.", "messages": [{"role": "user", "content": [
+  {"type": "text", "text": "Does this contract renew automatically?"},
+  {"type": "media", "mime_type": "application/pdf", "data": "JVBERi0x...", "filename": "contract.pdf"},
+  {"type": "media", "mime_type": "image/png", "data": "iVBORw0KGgo..."}
+]}]}
+```
+
+Every engine translates them, so the same history works with tools, a
+fallback chain, and the router. Keep sending the message unchanged on later
+turns: the provider reads the media again each turn and bills it as input.
 
 ### Speech
 

@@ -190,25 +190,9 @@ class TestBuffered:
         assert response.status == "incomplete"
         assert response.incomplete_details.reason == "max_output_tokens"
 
-    def test_input_images_reach_the_prompt_call(
+    def test_input_images_and_files_reach_the_conversation_call(
         self, sdk: openai.OpenAI, pooled: MagicMock, fake_client: MagicMock
     ) -> None:
-        from datetime import UTC, datetime
-
-        from ai_api_unified import AIPromptResult, AIRequestCostReport
-
-        fake_client.asend_prompt_with_result = AsyncMock(
-            return_value=AIPromptResult(
-                text="a cat",
-                cost=AIRequestCostReport(
-                    request_id="t",
-                    operation="x",
-                    status="ok",
-                    started_at_utc=datetime.now(UTC),
-                    elapsed_ms=1.0,
-                ),
-            )
-        )
         response = sdk.responses.create(
             model="claude",
             input=[
@@ -220,13 +204,27 @@ class TestBuffered:
                             "type": "input_image",
                             "image_url": "data:image/png;base64,iVBORw0KGgo=",
                         },
+                        {
+                            "type": "input_file",
+                            "filename": "a.pdf",
+                            "file_data": "data:application/pdf;base64,JVBERg==",
+                        },
                     ],
                 }
             ],
         )
-        assert response.output_text == "a cat"
-        params = fake_client.asend_prompt_with_result.call_args.kwargs["other_params"]
-        assert params.included_mime_types == ["image/png"]
+        assert response.output_text == "hello"
+        messages = fake_client.asend_conversation.call_args.args[1]
+        assert messages[-1]["content"] == [
+            {"type": "text", "text": "What is this?"},
+            {"type": "media", "mime_type": "image/png", "data": "iVBORw0KGgo="},
+            {
+                "type": "media",
+                "mime_type": "application/pdf",
+                "data": "JVBERg==",
+                "filename": "a.pdf",
+            },
+        ]
 
 
 class TestRefusals:

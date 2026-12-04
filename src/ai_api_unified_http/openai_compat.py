@@ -38,6 +38,7 @@ from ai_api_unified import (
     AIRequestCostReport,
     AIThinkingLevel,
     AITool,
+    media_part,
     request_cost_scope,
 )
 from ai_api_unified.ai_provider_exceptions import AiProviderConfigurationError
@@ -64,13 +65,11 @@ from .profiles import ProfileScope
 from .routes_v1 import (
     _FORCED_TOOL_CHOICE,
     _client_for,
-    _data_type_for,
     _embed_batch,
     _expand_conversation_tokens,
     _pricing_client,
     _profile_scope,
     _record_run_spend,
-    _thinking_level,
     _turn_token,
     _usd_cost,
     _vector_from,
@@ -365,22 +364,14 @@ def parse_model(model: str | None, capability: str) -> tuple[str, str | None]:
     return engine, model_name.strip() or None
 
 
-def _text_of(
-    content: str | list[dict[str, Any]] | None, where: str, allow_media: bool = False
-) -> str:
-    """Flatten message content to text.
-
-    Image and file parts are skipped when `allow_media` is set, since
-    `media_of` reads them; anywhere else only text parts are supported.
-    """
+def _text_of(content: str | list[dict[str, Any]] | None, where: str) -> str:
+    """Flatten message content to text; only text parts are supported."""
     if content is None:
         return ""
     if isinstance(content, str):
         return content
     texts: list[str] = []
     for part in content:
-        if allow_media and part.get("type") in _MEDIA_PART_TYPES:
-            continue
         if part.get("type") != "text" or not isinstance(part.get("text"), str):
             raise OpenAIRequestError(
                 400,
@@ -432,108 +423,63 @@ def _data_url(url: Any, where: str) -> tuple[bytes, str]:
         ) from error
 
 
-def media_of(messages: list[ChatMessage]) -> list[tuple[bytes, str]]:
-    """The images and files in a request's user messages, in order.
+def _user_content(
+    content: str | list[dict[str, Any]] | None, index: int
+) -> str | list[dict[str, Any]]:
+    """A user message's content in the library's shape.
+
+    Text alone becomes a string. Content carrying images or files becomes the
+    library's provider-neutral parts (text parts and `media_part`s), which
+    every engine translates, so it works with history, tools, structured
+    output, and sampling options, and on any engine or fallback.
 
     Raises:
-        OpenAIRequestError: 400 for a media part outside a user message, a
-            `file_id` (the service has no file store for it to name), or a
-            remote image URL.
+        OpenAIRequestError: 400 for a `file_id` (the service has no file
+            store for it to name), a remote URL, a malformed data URL, a type
+            the library does not take, or a part of another kind.
     """
-    media: list[tuple[bytes, str]] = []
-    for index, message in enumerate(messages):
-        if not isinstance(message.content, list):
+    where: str = f"messages[{index}].content"
+    if not isinstance(content, list) or not any(
+        part.get("type") in _MEDIA_PART_TYPES for part in content
+    ):
+        return _text_of(content, where)
+    parts: list[dict[str, Any]] = []
+    for position, part in enumerate(content):
+        at: str = f"{where}[{position}]"
+        kind: Any = part.get("type")
+        filename: str | None = None
+        if kind == "text" and isinstance(part.get("text"), str):
+            parts.append({"type": "text", "text": part["text"]})
             continue
-        for position, part in enumerate(message.content):
-            kind: Any = part.get("type")
-            if kind not in _MEDIA_PART_TYPES:
-                continue
-            where: str = f"messages[{index}].content[{position}]"
-            if message.role != "user":
-                raise OpenAIRequestError(
-                    400,
-                    f"{where}: images and files are accepted in user messages only.",
-                    param=where,
-                    code="unsupported_content",
-                )
-            if kind == "image_url":
-                media.append(_data_url((part.get("image_url") or {}).get("url"), where))
-                continue
+        if kind == "image_url":
+            data, mime_type = _data_url((part.get("image_url") or {}).get("url"), at)
+        elif kind == "file":
             file_part: dict[str, Any] = part.get("file") or {}
             if file_part.get("file_id"):
                 raise OpenAIRequestError(
                     400,
-                    f"{where}: file_id is not supported; send the file inline as "
+                    f"{at}: file_id is not supported; send the file inline as "
                     "file_data.",
-                    param=where,
+                    param=at,
                     code="unsupported_content",
                 )
-            media.append(_data_url(file_part.get("file_data"), where))
-    return media
-
-
-def _require_single_turn_for_media(
-    request: ChatCompletionRequest, history: list[dict[str, Any]]
-) -> None:
-    """Refuse a media request the library's prompt call cannot serve as asked.
-
-    Images and files travel on the prompt call, which takes one user message
-    and a system prompt. Conversation turns carry no provider-neutral image
-    part yet, so history, tools, and a response schema cannot go with them,
-    and the prompt call takes no sampling options.
-
-    Raises:
-        OpenAIRequestError: 400 naming what cannot be combined with media.
-    """
-    if len(history) != 1 or history[0].get("role") != "user":
-        reason, param = "a single user message", "messages"
-    elif request.tools:
-        reason, param = "no tools", "tools"
-    elif request.response_format is not None:
-        reason, param = "no response_format", "response_format"
-    else:
-        sampling: str | None = next(
-            (
-                field
-                for field in _SAMPLING_FIELDS
-                if getattr(request, field) is not None
-            ),
-            None,
-        )
-        if sampling is None:
-            return
-        reason, param = f"no {sampling}", sampling
-    raise OpenAIRequestError(
-        400,
-        f"Images and files are supported on a request with {reason}.",
-        param=param,
-        code="unsupported_content",
-    )
-
-
-def _media_params(
-    system_prompt: str, media: list[tuple[bytes, str]], reasoning_effort: str | None
-) -> AICompletionsPromptParamsBase:
-    """The prompt call's parameters for a request carrying images or files.
-
-    Which types a model accepts is the library's decision; a type it refuses
-    comes back as a 400 quoting its reason.
-
-    Raises:
-        OpenAIRequestError: 400 when the library refuses the attachments.
-    """
-    try:
-        return AICompletionsPromptParamsBase(
-            system_prompt=system_prompt or None,
-            included_types=[_data_type_for(mime) for _, mime in media],
-            included_data=[blob for blob, _ in media],
-            included_mime_types=[mime for _, mime in media],
-            thinking=_thinking_level(_thinking(reasoning_effort)),
-        )
-    except ValueError as error:
-        raise OpenAIRequestError(
-            400, str(error), param="messages", code="unsupported_content"
-        ) from error
+            data, mime_type = _data_url(file_part.get("file_data"), at)
+            filename = file_part.get("filename") or None
+        else:
+            raise OpenAIRequestError(
+                400,
+                f"{at}: content parts of type {kind!r} are not supported; send "
+                "text, image_url, or file parts.",
+                param=at,
+                code="unsupported_content",
+            )
+        try:
+            parts.append(media_part(data, mime_type, filename=filename))
+        except ValueError as error:
+            raise OpenAIRequestError(
+                400, f"{at}: {error}", param=at, code="unsupported_content"
+            ) from error
+    return parts
 
 
 def native_tool_call_id(tool_call_id: str) -> str:
@@ -594,10 +540,7 @@ def translate_messages(
             system_parts.append(_text_of(message.content, where))
         elif message.role == "user":
             history.append(
-                {
-                    "role": "user",
-                    "content": _text_of(message.content, where, allow_media=True),
-                }
+                {"role": "user", "content": _user_content(message.content, index)}
             )
         elif message.role == "assistant":
             if message.tool_calls:
@@ -889,6 +832,8 @@ def _is_live_stream(
         and _provider_options(request) is None
         and len(history) == 1
         and history[0].get("role") == "user"
+        # Images and files go on the conversation call, which has history.
+        and isinstance(history[0].get("content"), str)
     )
 
 
@@ -916,9 +861,6 @@ async def chat_completions(
     _apply_user(http_request, request.user)
 
     system_prompt, history = translate_messages(request.messages, engine)
-    media: list[tuple[bytes, str]] = media_of(request.messages)
-    if media:
-        _require_single_turn_for_media(request, history)
     tools: list[AITool] | None = translate_tools(request.tools)
     tool_choice: str | None
     tool_choice, tools = translate_tool_choice(request.tool_choice, tools)
@@ -946,14 +888,8 @@ async def chat_completions(
     max_tokens: int | None = request.max_completion_tokens or request.max_tokens
     include_usage: bool = bool((request.stream_options or {}).get("include_usage"))
 
-    # Images and files go on the prompt call, which can stream them live.
-    media_params: AICompletionsPromptParamsBase | None = (
-        _media_params(system_prompt, media, request.reasoning_effort) if media else None
-    )
-    if _is_live_stream(request, history, grant) or (
-        media and request.stream and grant is None and max_tokens is None
-    ):
-        params: AICompletionsPromptParamsBase | None = media_params or (
+    if _is_live_stream(request, history, grant):
+        params: AICompletionsPromptParamsBase | None = (
             AICompletionsPromptParamsBase(system_prompt=system_prompt)
             if system_prompt
             else None
@@ -979,16 +915,7 @@ async def chat_completions(
     message: dict[str, Any]
     finish: str
     result: Any
-    if media:
-        result = await client.asend_prompt_with_result(
-            history[0]["content"],
-            max_response_tokens=max_tokens,
-            other_params=media_params,
-        )
-        message = {"role": "assistant", "content": result.text}
-        # The prompt call reports no finish reason.
-        finish = "stop"
-    elif schema is not None:
+    if schema is not None:
         result = await client.asend_structured_output(
             None,
             response_schema=schema,

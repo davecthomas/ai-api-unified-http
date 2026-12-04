@@ -31,8 +31,10 @@ from ai_api_unified import (
     AiProviderCapabilityUnsupportedError,
     AIThinkingLevel,
     AITool,
+    AITurnResult,
     SupportedDataType,
     get_model_info,
+    media_part,
 )
 from ai_api_unified.middleware.observability_runtime import push_observability_tags
 from ai_api_unified.pricing import DICT_MODEL_INFO
@@ -321,6 +323,84 @@ def _prompt_params(
         # bytes, or a payload over its cap. Every one of those is the caller's
         # to fix, and would otherwise escape as a 500.
         raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+def _document_attachments(
+    caller: str, request: CompletionRequest
+) -> list[tuple[bytes, str, str | None]]:
+    """Every attachment as (bytes, type, name) when any is not an image.
+
+    Empty when the attachments are all images (or there are none), which the
+    prompt call serves as before. Decided from the declared types, so nothing
+    is read twice: an `artifact_id` names an image or video this service
+    generated, never a document.
+    """
+    attachments: list[Attachment] = request.attachments or []
+    if not any(
+        attachment.data is not None
+        and not (attachment.mime_type or "").lower().startswith("image/")
+        for attachment in attachments
+    ):
+        return []
+    return [
+        (*_attachment_bytes(caller, attachment), None) for attachment in attachments
+    ]
+
+
+async def _completion_with_documents(
+    client: Any,
+    request: CompletionRequest,
+    scope: ProfileScope | None,
+    documents: list[tuple[bytes, str, str | None]],
+) -> CompletionResponse:
+    """A completion whose attachments include a PDF or a text file.
+
+    Sent as one user message of neutral parts on the conversation call, which
+    every engine translates. Buffered only: a streamed one arrives with
+    streamed conversation turns.
+
+    Raises:
+        HTTPException: 400 for a stream, or for a type the library refuses.
+    """
+    if request.stream:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "PDF and text-file attachments are not streamed yet; send "
+                "stream false. Images stream as before."
+            ),
+        )
+    try:
+        content: list[dict[str, Any]] = [
+            {"type": "text", "text": request.prompt},
+            *(media_part(blob, mime, filename=name) for blob, mime, name in documents),
+        ]
+        turn: AITurnResult = await client.asend_conversation(
+            request.system_prompt or "",
+            [{"role": "user", "content": content}],
+            max_response_tokens=request.max_response_tokens,
+            request_timeout_seconds=request.request_timeout_seconds,
+            prompt_cache=_cache_hint(request.prompt_cache),
+            provider_options=_provider_options(None, request.thinking),
+        )
+    except ValueError as error:
+        # The library refuses a type it cannot take, or media over its cap.
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    route: ServedRoute = served_route_of_result(
+        client, request.engine, request.model, turn
+    )
+    return CompletionResponse(
+        text=turn.text or "",
+        engine=route.engine,
+        model=route.model,
+        served_by_fallback=route.served_by_fallback,
+        **{
+            "usage": _usage(turn.usage),
+            "usd_cost": _usd_cost(_pricing_client(client, route, scope), turn.usage),
+            **_guardrail_fields(turn),
+            **outcome_fields(turn),
+        },
+    )
 
 
 def _rate_str(rates: Any, field: str) -> str | None:
@@ -851,6 +931,14 @@ async def completions(
         http_request, request.engine, model=request.model
     )
     client = _client_for(scope, request.engine, request.model, request.fallback)
+
+    # A PDF or a text file goes on the conversation call, which takes them as
+    # the library's neutral media parts; the prompt call takes images only.
+    documents: list[tuple[bytes, str, str | None]] = _document_attachments(
+        _caller_of(http_request), request
+    )
+    if documents:
+        return await _completion_with_documents(client, request, scope, documents)
 
     # Both call paths take the same parameters object, so attachments work on
     # a stream exactly as they do on a buffered call.

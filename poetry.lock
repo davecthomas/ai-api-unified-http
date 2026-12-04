@@ -2,18 +2,18 @@
 
 [[package]]
 name = "ai-api-unified"
-version = "3.45.0"
+version = "4.1.0"
 description = "Unified access layer for AI completions (LLM), embedding (semantic), image, video, and voice services"
 optional = false
 python-versions = "<3.14,>=3.11"
 groups = ["main"]
 files = [
-    {file = "ai_api_unified-3.45.0-py3-none-any.whl", hash = "sha256:5e65689e9d346d5e2478b4d4107a2f788d94e6f9c17efcaf078c9ec9eda3b2dd"},
-    {file = "ai_api_unified-3.45.0.tar.gz", hash = "sha256:375d38a380946e3a13bc8730e1234d11bb0936e2aae9cd5809633e77f5ac53a9"},
+    {file = "ai_api_unified-4.1.0-py3-none-any.whl", hash = "sha256:41f32917c9154dd6f699ab197abd9d74da15db09ff6003712d3e30bfa1eeebd9"},
+    {file = "ai_api_unified-4.1.0.tar.gz", hash = "sha256:5f17fdc19f01db3ab3fcafc3539c4e75ce9fc6cf8fc7c18f4db412aed2c6a5a3"},
 ]
 
 [package.dependencies]
-anthropic = {version = ">=0.116.0,<3.0.0", optional = true, markers = "extra == \"anthropic\""}
+anthropic = {version = ">=2.0.0,<3.0.0", optional = true, markers = "extra == \"anthropic\""}
 azure-identity = {version = ">=1.20.0,<2.0.0", optional = true, markers = "extra == \"azure-openai\""}
 boto3 = {version = ">=1.34.0,<2.0.0", optional = true, markers = "extra == \"bedrock\""}
 google-cloud-speech = {version = ">=2.25.0,<3.0.0", optional = true, markers = "extra == \"google-gemini\""}
@@ -31,7 +31,7 @@ spacy = {version = ">=3.4.4,<3.7.0 || >3.7.0,<4.0.0", optional = true, markers =
 usaddress = {version = ">=0.5.16,<0.6.0", optional = true, markers = "extra == \"middleware-pii-redaction\""}
 
 [package.extras]
-anthropic = ["anthropic (>=0.116.0,<3.0.0)"]
+anthropic = ["anthropic (>=2.0.0,<3.0.0)"]
 azure-openai = ["azure-identity (>=1.20.0,<2.0.0)", "openai (>=2.0.0,<4.0.0)"]
 azure-tts = ["audioop-lts (>=0.2.0) ; python_version >= \"3.13\"", "azure-cognitiveservices-speech (>=1.37.0,<2.0.0)", "pydub (>=0.25.1,<0.26.0)"]
 bedrock = ["boto3 (>=1.34.0,<2.0.0)"]
@@ -4022,4 +4022,4 @@ dev = ["black", "fakeredis", "httpx", "pytest", "ruff"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<3.14"
-content-hash = "835fbe631fcc86be4b621216cb9e4170c7753404ef7247764846e4ae5ccd2a38"
+content-hash = "252b6c0c10a008891c72bbb8714b0a389aca5795152c254f3ef1ff95ea047108"
