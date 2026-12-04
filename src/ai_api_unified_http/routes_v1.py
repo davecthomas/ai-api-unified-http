@@ -115,6 +115,7 @@ from .schemas import (
     SpeechResponse,
     StructuredRequest,
     StructuredResponse,
+    TemperatureResolution,
     TokenCountRequest,
     TokenCountResponse,
     TokenRates,
@@ -464,6 +465,21 @@ def _guardrail_fields(result: Any) -> dict[str, Any]:
     return {"guardrail_flags": [str(flag) for flag in flags] if flags else []}
 
 
+def _temperature_field(result: Any) -> dict[str, Any]:
+    """The response's `temperature`: what the request's became, if it set one."""
+    resolution: Any = getattr(result, "temperature", None)
+    if resolution is None or not hasattr(resolution, "requested"):
+        # A call that set no temperature, or a test double.
+        return {}
+    return {
+        "temperature": TemperatureResolution(
+            requested=resolution.requested,
+            applied=resolution.applied,
+            reason=resolution.reason,
+        )
+    }
+
+
 def _usd_cost(client: Any, usage: Any) -> str | None:
     """Price measured usage, or return None when the model has no rates.
 
@@ -528,20 +544,25 @@ def _thinking_level(level: str | None) -> AIThinkingLevel | None:
 
 
 def _provider_options(
-    retry_policy: str | None, thinking: str | None = None
+    retry_policy: str | None,
+    thinking: str | None = None,
+    include_thinking: bool = False,
 ) -> dict[str, Any] | None:
     """Build the per-call provider options a request asked for.
 
-    Both keys are reserved by the library: every engine reads them for that
-    call, and neither is forwarded to the provider. `thinking_level` is the
+    Every key is reserved by the library: every engine reads them for that
+    call, and none is forwarded to the provider. `thinking_level` is the
     conversation and structured calls' form of the per-call level that a
-    text prompt carries on its params object.
+    text prompt carries on its params object; `include_thinking` asks for
+    the model's reasoning text where the provider returns it only on request.
     """
     options: dict[str, Any] = {}
     if retry_policy is not None:
         options["retry_policy"] = retry_policy
     if thinking is not None:
         options["thinking_level"] = thinking
+    if include_thinking:
+        options["include_thinking"] = True
     return options or None
 
 
@@ -1036,12 +1057,14 @@ async def structured(
         request_timeout_seconds=request.request_timeout_seconds,
         prompt_cache=_cache_hint(request.prompt_cache),
         provider_options=_provider_options(request.retry_policy, request.thinking),
+        **_optional(temperature=request.temperature),
     )
     route: ServedRoute = served_route_of_result(
         client, request.engine, request.model, result
     )
     return StructuredResponse(
         data=result.data,
+        **_temperature_field(result),
         finish_reason=result.finish_reason.value,
         **{
             "usage": _usage(result.usage),
@@ -1126,7 +1149,10 @@ async def conversation_turn(
             max_response_tokens=request.max_response_tokens,
             request_timeout_seconds=request.request_timeout_seconds,
             prompt_cache=_cache_hint(request.prompt_cache),
-            provider_options=_provider_options(request.retry_policy, request.thinking),
+            provider_options=_provider_options(
+                request.retry_policy, request.thinking, request.include_thinking
+            ),
+            **_optional(temperature=request.temperature),
         )
     except ValueError as error:
         # Some models refuse any forced tool choice, and the library says so
@@ -1151,6 +1177,12 @@ async def conversation_turn(
             for call in turn.tool_calls
         ],
         finish_reason=turn.finish_reason.value,
+        # Returned only when asked for: some engines fill it unasked, and it
+        # can repeat the system prompt.
+        thinking_text=(
+            getattr(turn, "thinking_text", None) if request.include_thinking else None
+        ),
+        **_temperature_field(turn),
         **{
             "usage": _usage(turn.usage),
             **cost_fields,

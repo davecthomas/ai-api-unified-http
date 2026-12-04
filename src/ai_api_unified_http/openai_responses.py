@@ -281,6 +281,12 @@ def to_chat_request(body: ResponsesRequest) -> ChatCompletionRequest:
             # Always: the usage chunk carries the outcome the last event needs.
             stream_options={"include_usage": True} if body.stream else None,
             user=body.user or body.safety_identifier,
+            # A reasoning summary is Responses' opt-in for reasoning text.
+            **(
+                {"include_reasoning": True}
+                if (body.reasoning or {}).get("summary") not in (None, "none")
+                else {}
+            ),
         )
     except ValidationError as error:
         # An input item the chat shape cannot hold, such as an unknown role.
@@ -379,6 +385,16 @@ def from_chat_body(chat: dict[str, Any]) -> dict[str, Any]:
     choice: dict[str, Any] = (chat.get("choices") or [{}])[0]
     message: dict[str, Any] = choice.get("message") or {}
     output: list[dict[str, Any]] = []
+    reasoning: Any = message.get("reasoning_content")
+    if isinstance(reasoning, str) and reasoning:
+        # Present only when the request asked for a reasoning summary.
+        output.append(
+            {
+                "type": "reasoning",
+                "id": f"rs_{uuid.uuid4().hex}",
+                "summary": [{"type": "summary_text", "text": reasoning}],
+            }
+        )
     if message.get("content") or not message.get("tool_calls"):
         output.append(_message_item(message.get("content") or ""))
     output.extend(_function_call_item(call) for call in message.get("tool_calls") or [])

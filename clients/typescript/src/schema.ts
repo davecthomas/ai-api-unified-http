@@ -1386,6 +1386,12 @@ export interface components {
              * @default true
              */
             fallback: boolean;
+            /**
+             * Include Thinking
+             * @description Return the model's reasoning for the turn in `thinking_text`, summarized on some providers. Off by default: reasoning can repeat the system prompt, and no guardrail or redaction reads it. Newer Claude models, Gemini, and the OpenAI Responses API produce it only when asked; an OpenAI Responses summary needs a verified OpenAI organization.
+             * @default false
+             */
+            include_thinking: boolean;
             /** Max Response Tokens */
             max_response_tokens?: number | null;
             /**
@@ -1414,6 +1420,11 @@ export interface components {
             retry_policy?: ("default" | "none") | null;
             /** System Prompt */
             system_prompt: string;
+            /**
+             * Temperature
+             * @description Sampling temperature, 0 to 2. Each engine sends it through its own field and caps it at its maximum (1.0 on Bedrock). Models that take only their default drop it: Claude on the current Anthropic API, OpenAI reasoning models, and Claude on Bedrock while it thinks. The response's `temperature` records what was sent and why.
+             */
+            temperature?: number | null;
             /**
              * Thinking
              * @description How much the model thinks before answering, as one provider-neutral level the library maps onto each provider's own control (Anthropic effort, OpenAI reasoning_effort, Gemini thinking_level or budget). Omit it for the deployment's level, completions.thinking in models.json, which is 'medium' unless changed: thinking is on by default, and it adds output tokens, latency, and cost. 'off' turns it off where the model allows. A model that cannot honor a level exactly applies the nearest one it supports.
@@ -1485,6 +1496,8 @@ export interface components {
              * @default false
              */
             served_by_fallback: boolean;
+            /** @description What the request's temperature became; null when it set none. */
+            temperature?: components["schemas"]["TemperatureResolution"] | null;
             /** Text */
             text?: string | null;
             /**
@@ -1492,6 +1505,11 @@ export interface components {
              * @description The thinking level the model ran with, after the nearest-level rule. Null when the model has no thinking control.
              */
             thinking?: string | null;
+            /**
+             * Thinking Text
+             * @description The model's reasoning for the turn, when the request set include_thinking and the provider returned some; else null.
+             */
+            thinking_text?: string | null;
             /** Tool Calls */
             tool_calls?: components["schemas"]["ToolCall"][];
             usage: components["schemas"]["TokenUsage"];
@@ -2346,6 +2364,11 @@ export interface components {
             /** System Prompt */
             system_prompt?: string | null;
             /**
+             * Temperature
+             * @description Sampling temperature, 0 to 2. Each engine sends it through its own field and caps it at its maximum (1.0 on Bedrock). Models that take only their default drop it: Claude on the current Anthropic API, OpenAI reasoning models, and Claude on Bedrock while it thinks. The response's `temperature` records what was sent and why.
+             */
+            temperature?: number | null;
+            /**
              * Thinking
              * @description How much the model thinks before answering, as one provider-neutral level the library maps onto each provider's own control (Anthropic effort, OpenAI reasoning_effort, Gemini thinking_level or budget). Omit it for the deployment's level, completions.thinking in models.json, which is 'medium' unless changed: thinking is on by default, and it adds output tokens, latency, and cost. 'off' turns it off where the model allows. A model that cannot honor a level exactly applies the nearest one it supports.
              */
@@ -2408,6 +2431,8 @@ export interface components {
              * @default false
              */
             served_by_fallback: boolean;
+            /** @description What the request's temperature became; null when it set none. */
+            temperature?: components["schemas"]["TemperatureResolution"] | null;
             /**
              * Thinking
              * @description The thinking level the model ran with, after the nearest-level rule. Null when the model has no thinking control.
@@ -2429,6 +2454,24 @@ export interface components {
              * @description Everything this request cost in USD, as a decimal string: the answering call, the router's classifier call, and any attempts that failed before it. `usd_cost` is the answering call alone. Null when any call in the request was unpriced.
              */
             usd_total?: string | null;
+        };
+        /**
+         * TemperatureResolution
+         * @description What a call asked for as temperature and what the engine sent.
+         */
+        TemperatureResolution: {
+            /**
+             * Applied
+             * @description The value sent; null when it was dropped.
+             */
+            applied?: number | null;
+            /**
+             * Reason
+             * @description Why they differ: model_rejects_temperature, thinking_on, clamped_to_provider_max, provider_option, api_version_rejects_temperature, or no_temperature_control.
+             */
+            reason?: string | null;
+            /** Requested */
+            requested: number;
         };
         /** TokenCountRequest */
         TokenCountRequest: {

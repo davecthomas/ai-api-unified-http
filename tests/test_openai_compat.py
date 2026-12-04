@@ -128,7 +128,9 @@ class TestChat:
         args, kwargs = fake_client.asend_conversation.call_args
         assert args == ("Be brief.", [{"role": "user", "content": "hi"}])
         assert kwargs["max_response_tokens"] == 50
-        assert kwargs["provider_options"] == {"temperature": 0.2}
+        # The library's own argument, not a raw provider option (4.0.0).
+        assert kwargs["temperature"] == 0.2
+        assert kwargs["provider_options"] is None
 
     def test_tool_loop_round_trips_the_turn(
         self, sdk: openai.OpenAI, pooled: MagicMock, fake_client: MagicMock
@@ -369,7 +371,7 @@ class TestMedia:
         call = fake_client.asend_conversation.call_args
         assert call.args[1][-1]["content"][1] == PNG_PART
         assert call.kwargs["tools"][0].name == TOOLS[0]["function"]["name"]
-        assert call.kwargs["provider_options"]["temperature"] == 0.2
+        assert call.kwargs["temperature"] == 0.2
 
     def test_media_reaches_structured_output(
         self, sdk: openai.OpenAI, pooled: MagicMock, fake_client: MagicMock

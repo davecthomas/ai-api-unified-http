@@ -114,7 +114,10 @@ _UNSUPPORTED_FIELDS: Final[tuple[str, ...]] = (
     "web_search_options",
 )
 # Sampling fields forwarded as provider options to engines that take them.
-_SAMPLING_FIELDS: Final[tuple[str, ...]] = ("temperature", "top_p", "stop", "seed")
+# `temperature` is not among them: it is the library's own argument, which
+# each engine sends through its own field or drops where the model takes
+# only its default (library 4.0.0).
+_SAMPLING_FIELDS: Final[tuple[str, ...]] = ("top_p", "stop", "seed")
 _FINISH_REASONS: Final[dict[str, str]] = {
     "complete": "stop",
     "length": "length",
@@ -307,7 +310,7 @@ class ChatCompletionRequest(BaseModel):
     max_completion_tokens: int | None = Field(default=None, ge=1)
     response_format: dict[str, Any] | None = None
     reasoning_effort: str | None = None
-    temperature: float | None = None
+    temperature: float | None = Field(default=None, ge=0, le=2)
     top_p: float | None = None
     stop: str | list[str] | None = None
     seed: int | None = None
@@ -678,7 +681,25 @@ def _provider_options(request: ChatCompletionRequest) -> dict[str, Any] | None:
     thinking: str | None = _thinking(request.reasoning_effort)
     if thinking is not None:
         options["thinking_level"] = thinking
+    if _include_reasoning(request):
+        options["include_thinking"] = True
     return options or None
+
+
+def _include_reasoning(request: ChatCompletionRequest) -> bool:
+    """Whether the request asked for the model's reasoning text.
+
+    `include_reasoning` is not an OpenAI field. It is the extension other
+    OpenAI-compatible gateways use, sent from an OpenAI SDK with
+    `extra_body={"include_reasoning": True}`; the text comes back as the
+    message's `reasoning_content`.
+    """
+    return bool((request.model_extra or {}).get("include_reasoning"))
+
+
+def _temperature_kwargs(request: ChatCompletionRequest) -> dict[str, Any]:
+    """The library's temperature argument, when the request set one."""
+    return {} if request.temperature is None else {"temperature": request.temperature}
 
 
 def _response_schema(response_format: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -830,6 +851,8 @@ def _is_live_stream(
         and request.max_tokens is None
         and request.max_completion_tokens is None
         and _provider_options(request) is None
+        # The prompt stream takes no temperature; the conversation call does.
+        and request.temperature is None
         and len(history) == 1
         and history[0].get("role") == "user"
         # Images and files go on the conversation call, which has history.
@@ -923,6 +946,7 @@ async def chat_completions(
             messages=history,
             **({"max_response_tokens": max_tokens} if max_tokens else {}),
             provider_options=_provider_options(request),
+            **_temperature_kwargs(request),
         )
         message = {
             "role": "assistant",
@@ -940,6 +964,7 @@ async def chat_completions(
                 tool_choice=tool_choice,
                 max_response_tokens=max_tokens,
                 provider_options=_provider_options(request),
+                **_temperature_kwargs(request),
             )
         except ValueError as error:
             if tool_choice is None or _FORCED_TOOL_CHOICE not in str(error):
@@ -955,6 +980,11 @@ async def chat_completions(
         message = {"role": "assistant", "content": result.text}
         if tool_calls:
             message["tool_calls"] = tool_calls
+        # The field OpenAI-compatible servers (DeepSeek, vLLM) use, returned
+        # only when the request opted in with include_reasoning.
+        reasoning: Any = getattr(result, "thinking_text", None)
+        if _include_reasoning(request) and isinstance(reasoning, str) and reasoning:
+            message["reasoning_content"] = reasoning
         finish = _finish_reason(result.finish_reason.value)
 
     route: ServedRoute = served_route_of_result(client, engine, model, result)
@@ -979,6 +1009,10 @@ async def chat_completions(
     outcome: dict[str, Any] = _outcome(
         route, {**outcome_fields(result), "usd_cost": usd_cost}
     )
+    resolution: Any = getattr(result, "temperature", None)
+    if resolution is not None and hasattr(resolution, "model_dump"):
+        # What the request's temperature became on this engine.
+        outcome["temperature"] = resolution.model_dump()
     if request.stream:
         return StreamingResponse(
             _buffered_stream(

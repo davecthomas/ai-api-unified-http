@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.38.0
+# ai-api-unified-http 1.39.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -917,8 +917,17 @@ client.chat.completions.create(
 - **Mapped fields.** System and developer messages become the system prompt.
   Function tools, `tool_choice`, `max_completion_tokens` (or `max_tokens`),
   `response_format` (`json_schema`, `json_object`), and `reasoning_effort` are
-  mapped. `temperature`, `top_p`, `stop`, and `seed` are passed to the engine
-  as provider options.
+  mapped. `temperature` (0 to 2) goes to the library's own argument from
+  1.39.0: each engine sends it through its own field or drops it where the
+  model takes only its default (Claude on the current Anthropic API, OpenAI
+  reasoning models), and `ai_api_unified.temperature` says which. `top_p`,
+  `stop`, and `seed` are passed to the engine as provider options.
+- **Reasoning text** (from 1.39.0). Send `include_reasoning: true` (from an
+  OpenAI SDK, `extra_body={"include_reasoning": True}`) and the message
+  carries the model's reasoning as `reasoning_content`, where the provider
+  returns it. On `/openai/v1/responses`, `reasoning: {"summary": "auto"}`
+  returns it as a `reasoning` output item. Off by default: reasoning can
+  repeat the system prompt, and no guardrail or redaction reads it.
 - **Refused fields.** `n` above 1, `logprobs`, `top_logprobs`, `logit_bias`,
   `audio`, `modalities`, `prediction`, and `parallel_tool_calls: false` are a
   400 naming the field. `tool_choice: "required"` with one tool forces that
@@ -1411,6 +1420,26 @@ library's provider-neutral media parts in a user message's `content`, from
 Every engine translates them, so the same history works with tools, a
 fallback chain, and the router. Keep sending the message unchanged on later
 turns: the provider reads the media again each turn and bills it as input.
+
+### Temperature and reasoning text
+
+From 1.39.0 (library 4.0.0), `/v1/conversations/turn` and `/v1/structured`
+take `temperature` (0 to 2). Each engine sends it through its own field and
+caps it at its maximum (1.0 on Bedrock). Models that take only their default
+drop it: Claude on the current Anthropic API, OpenAI reasoning models, and
+Claude on Bedrock while it thinks. The response's `temperature` says what
+happened:
+
+```json
+"temperature": {"requested": 0.3, "applied": null, "reason": "api_version_rejects_temperature"}
+```
+
+`/v1/conversations/turn` also takes `include_thinking: true`, which returns
+the model's reasoning for the turn as `thinking_text` (summarized on some
+providers). It is off by default, and the service does not return reasoning
+an engine produced unasked: it can repeat the system prompt, and no guardrail
+or redaction reads it. An OpenAI Responses summary needs a verified OpenAI
+organization.
 
 ### Speech
 
