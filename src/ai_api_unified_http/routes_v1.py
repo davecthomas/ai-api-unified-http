@@ -145,7 +145,12 @@ from .tool_results import (
     shape_tool_results,
     validate_tool_results,
 )
-from .turn_streaming import SSE_KEEPALIVE, output_checks_configured, with_keepalive
+from .turn_streaming import (
+    SSE_KEEPALIVE,
+    output_checks_configured,
+    peek_first_event,
+    with_keepalive,
+)
 from .user_tokens import UserToken
 
 logger: logging.Logger = logging.getLogger(__name__)
@@ -398,10 +403,17 @@ async def _completion_with_documents(
         "provider_options": _provider_options(None, request.thinking),
     }
     if request.stream and not output_checks_configured():
+        try:
+            # An error before the first event is answered as a buffered one.
+            events: AsyncIterator[Any] = await peek_first_event(
+                client.asend_conversation_streaming(
+                    request.system_prompt or "", messages, **call_kwargs
+                )
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
         return StreamingResponse(
-            _streamed_document_completion(
-                client, request, scope, messages, call_kwargs
-            ),
+            _streamed_document_completion(client, request, scope, events),
             media_type=SSE_MEDIA_TYPE,
             headers=SSE_HEADERS,
         )
@@ -431,16 +443,12 @@ async def _streamed_document_completion(
     client: Any,
     request: CompletionRequest,
     scope: ProfileScope | None,
-    messages: list[dict[str, Any]],
-    call_kwargs: dict[str, Any],
+    events: AsyncIterator[Any],
 ) -> AsyncIterator[str]:
     """A document completion as SSE: `chunk` pieces, then `done` with the
     buffered response's body, or one `error` event."""
     chunk_count: int = 0
     try:
-        events: AsyncIterator[Any] = client.asend_conversation_streaming(
-            request.system_prompt or "", messages, **call_kwargs
-        )
         async for event in with_keepalive(events):
             if event is None:
                 yield SSE_KEEPALIVE
@@ -452,6 +460,8 @@ async def _streamed_document_completion(
                     client, request, scope, event.turn
                 )
                 yield format_sse(EVENT_DONE, response.model_dump(mode="json"))
+    except AiGuardrailBlockedError as blocked:
+        yield _guardrail_error_event(blocked, request.engine, chunk_count)
     except Exception as error:  # noqa: BLE001 - the status line is already sent
         yield format_sse(
             EVENT_ERROR,
@@ -462,6 +472,26 @@ async def _streamed_document_completion(
                 "chunks_delivered": chunk_count,
             },
         )
+
+
+def _guardrail_error_event(
+    blocked: AiGuardrailBlockedError, engine: str | None, chunk_count: int
+) -> str:
+    """A guardrail block after the status line went out, as one `error`
+    event carrying the fields the buffered 422 does."""
+    return format_sse(
+        EVENT_ERROR,
+        {
+            "error": "guardrail_blocked",
+            "detail": guardrail_block_detail(blocked),
+            "guardrail_check": blocked.check,
+            "guardrail_direction": blocked.direction,
+            "guardrail_source": blocked.source,
+            "guardrail_tool_call_ids": list(blocked.tool_call_ids),
+            "engine": engine,
+            "chunks_delivered": chunk_count,
+        },
+    )
 
 
 def _document_completion_response(
@@ -1259,10 +1289,20 @@ async def conversation_turn(
     # guardrail checks, so those requests take the buffered path below and
     # arrive as one piece.
     if request.stream and grant is None and not output_checks_configured():
+        try:
+            # An error before the first event (a refused request, a blocked
+            # input) is raised here and answered as the buffered call's.
+            events: AsyncIterator[Any] = await peek_first_event(
+                client.asend_conversation_streaming(
+                    request.system_prompt, messages, **call_kwargs
+                )
+            )
+        except ValueError as error:
+            if request.tool_choice is None or _FORCED_TOOL_CHOICE not in str(error):
+                raise
+            raise HTTPException(status_code=400, detail=str(error)) from error
         return StreamingResponse(
-            _streamed_turn(
-                client, scope, engine, model, request, messages, call_kwargs
-            ),
+            _streamed_turn(client, scope, engine, model, request, events),
             media_type=SSE_MEDIA_TYPE,
             headers=SSE_HEADERS,
         )
@@ -1319,8 +1359,7 @@ async def _streamed_turn(
     engine: str,
     model: str | None,
     request: ConversationTurnRequest,
-    messages: list[dict[str, Any]],
-    call_kwargs: dict[str, Any],
+    events: AsyncIterator[Any],
 ) -> AsyncIterator[str]:
     """One turn as SSE: `chunk` text pieces (and `thinking` pieces when
     asked for), then `done` with the same body a buffered turn returns.
@@ -1332,9 +1371,6 @@ async def _streamed_turn(
     """
     chunk_count: int = 0
     try:
-        events: AsyncIterator[Any] = client.asend_conversation_streaming(
-            request.system_prompt, messages, **call_kwargs
-        )
         async for event in with_keepalive(events):
             if event is None:
                 yield SSE_KEEPALIVE
@@ -1356,19 +1392,7 @@ async def _streamed_turn(
                 )
                 yield format_sse(EVENT_DONE, response.model_dump(mode="json"))
     except AiGuardrailBlockedError as blocked:
-        yield format_sse(
-            EVENT_ERROR,
-            {
-                "error": "guardrail_blocked",
-                "detail": guardrail_block_detail(blocked),
-                "guardrail_check": blocked.check,
-                "guardrail_direction": blocked.direction,
-                "guardrail_source": blocked.source,
-                "guardrail_tool_call_ids": list(blocked.tool_call_ids),
-                "engine": engine,
-                "chunks_delivered": chunk_count,
-            },
-        )
+        yield _guardrail_error_event(blocked, engine, chunk_count)
     except Exception as error:  # noqa: BLE001 - the status line is already sent
         logger.warning(
             "streamed turn failed after %s chunks: %s",

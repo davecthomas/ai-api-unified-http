@@ -456,6 +456,64 @@ async def from_chat_stream(chunks: AsyncIterator[Any]) -> AsyncIterator[str]:
     usage: dict[str, Any] | None = None
     outcome: dict[str, Any] | None = None
     started: bool = False
+    reasoning_id: str | None = None
+    reasoning_parts: list[str] = []
+
+    def open_reasoning() -> list[str]:
+        """Start the reasoning item a `reasoning_content` delta belongs to."""
+        nonlocal reasoning_id, reasoning_parts
+        if reasoning_id is not None:
+            return []
+        reasoning_id = f"rs_{uuid.uuid4().hex}"
+        reasoning_parts = []
+        return [
+            emit(
+                "response.output_item.added",
+                output_index=len(output),
+                item={"type": "reasoning", "id": reasoning_id, "summary": []},
+            ),
+            emit(
+                "response.reasoning_summary_part.added",
+                item_id=reasoning_id,
+                output_index=len(output),
+                summary_index=0,
+                part={"type": "summary_text", "text": ""},
+            ),
+        ]
+
+    def close_reasoning() -> list[str]:
+        """Finish the open reasoning item, as buffered Responses returns it."""
+        nonlocal reasoning_id
+        if reasoning_id is None:
+            return []
+        index: int = len(output)
+        text: str = "".join(reasoning_parts)
+        part: dict[str, Any] = {"type": "summary_text", "text": text}
+        item: dict[str, Any] = {
+            "type": "reasoning",
+            "id": reasoning_id,
+            "summary": [part],
+        }
+        frames: list[str] = [
+            emit(
+                "response.reasoning_summary_text.done",
+                item_id=reasoning_id,
+                output_index=index,
+                summary_index=0,
+                text=text,
+            ),
+            emit(
+                "response.reasoning_summary_part.done",
+                item_id=reasoning_id,
+                output_index=index,
+                summary_index=0,
+                part=part,
+            ),
+            emit("response.output_item.done", output_index=index, item=item),
+        ]
+        output.append(item)
+        reasoning_id = None
+        return frames
 
     def close_message() -> list[str]:
         nonlocal message
@@ -498,7 +556,7 @@ async def from_chat_stream(chunks: AsyncIterator[Any]) -> AsyncIterator[str]:
                 continue
             data: str = frame.removeprefix("data: ").strip()
             if data == "[DONE]":
-                for line in close_message():
+                for line in [*close_reasoning(), *close_message()]:
                     yield line
                 yield emit(
                     "response.completed",
@@ -542,8 +600,23 @@ async def from_chat_stream(chunks: AsyncIterator[Any]) -> AsyncIterator[str]:
             for choice in chunk.get("choices") or []:
                 delta: dict[str, Any] = choice.get("delta") or {}
                 finish = choice.get("finish_reason") or finish
+                reasoning: Any = delta.get("reasoning_content")
+                if reasoning:
+                    # Present only when the request asked for a summary.
+                    for line in open_reasoning():
+                        yield line
+                    reasoning_parts.append(reasoning)
+                    yield emit(
+                        "response.reasoning_summary_text.delta",
+                        item_id=reasoning_id,
+                        output_index=len(output),
+                        summary_index=0,
+                        delta=reasoning,
+                    )
                 content: Any = delta.get("content")
                 if content:
+                    for line in close_reasoning():
+                        yield line
                     if message is None:
                         message = _message_item("", status="in_progress")
                         text_parts = []
@@ -568,7 +641,7 @@ async def from_chat_stream(chunks: AsyncIterator[Any]) -> AsyncIterator[str]:
                         delta=content,
                     )
                 for call in delta.get("tool_calls") or []:
-                    for line in close_message():
+                    for line in [*close_reasoning(), *close_message()]:
                         yield line
                     item: dict[str, Any] = _function_call_item(call)
                     index = len(output)

@@ -88,7 +88,12 @@ from .tool_results import (
     shape_tool_results,
     validate_tool_results,
 )
-from .turn_streaming import SSE_KEEPALIVE, output_checks_configured, with_keepalive
+from .turn_streaming import (
+    SSE_KEEPALIVE,
+    output_checks_configured,
+    peek_first_event,
+    with_keepalive,
+)
 
 PREFIX: Final[str] = "/openai/v1"
 CHAT_COMPLETIONS_PATH: Final[str] = f"{PREFIX}/chat/completions"
@@ -696,7 +701,9 @@ def _include_reasoning(request: ChatCompletionRequest) -> bool:
     `extra_body={"include_reasoning": True}`; the text comes back as the
     message's `reasoning_content`.
     """
-    return bool((request.model_extra or {}).get("include_reasoning"))
+    # Only a real true: "false" or 1 must not return reasoning, which can
+    # repeat the system prompt.
+    return (request.model_extra or {}).get("include_reasoning") is True
 
 
 def _temperature_kwargs(request: ChatCompletionRequest) -> dict[str, Any]:
@@ -957,8 +964,11 @@ async def chat_completions(
         and schema is None
         and not output_checks_configured()
     ):
-        return StreamingResponse(
-            _turn_stream(
+        try:
+            # An error before the first event (a refused tool_choice, media
+            # the model cannot take, a blocked input) is raised here and
+            # answered as the buffered call's 4xx, not as a 200 stream.
+            events: AsyncIterator[Any] = await peek_first_event(
                 client.asend_conversation_streaming(
                     system_prompt,
                     history,
@@ -967,7 +977,17 @@ async def chat_completions(
                     max_response_tokens=max_tokens,
                     provider_options=_provider_options(request),
                     **_temperature_kwargs(request),
-                ),
+                )
+            )
+        except ValueError as error:
+            if tool_choice is None or _FORCED_TOOL_CHOICE not in str(error):
+                raise
+            raise OpenAIRequestError(
+                400, str(error), param="tool_choice", code="unsupported_parameter"
+            ) from error
+        return StreamingResponse(
+            _turn_stream(
+                events,
                 client=client,
                 scope=scope,
                 engine=engine,
@@ -1164,6 +1184,14 @@ async def _buffered_stream(
     The outcome rides on the stream's last chunk: the usage chunk when the
     caller asked for one, else the finish chunk.
     """
+    if message.get("reasoning_content"):
+        # Present only when the request set include_reasoning.
+        yield _chunk(
+            completion_id,
+            created,
+            model_id,
+            {"role": "assistant", "reasoning_content": message["reasoning_content"]},
+        )
     yield _chunk(
         completion_id,
         created,
@@ -1286,6 +1314,10 @@ def _turn_end_chunks(
             )
         )
     route: ServedRoute = served_route_of_result(client, engine, model, turn)
+    if route.routed:
+        # A routed request asked for no model; its closing chunks name the
+        # one that answered, as the buffered response does.
+        model_id = _model_id(route.engine, route.model)
     usd_cost: str | None = _usd_cost(_pricing_client(client, route, scope), turn.usage)
     outcome: dict[str, Any] = _outcome(
         route, {**outcome_fields(turn), "usd_cost": usd_cost}

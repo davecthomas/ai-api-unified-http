@@ -8,6 +8,7 @@ limit is for images and PDFs, not text.
 """
 
 import base64
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import openai
@@ -243,3 +244,200 @@ class TestTextKeepsTheGeneralLimit:
 
         monkeypatch.setenv(request_limits.MAX_REQUEST_BYTES_ENV, "0")
         check_text_within_limit({"prompt": "x" * (3 * MIB)})
+
+
+# ── Second round: items 9, 14, 19, 20, 21 ──────────────────────────────────
+
+
+def _sdk() -> openai.OpenAI:
+    return openai.OpenAI(
+        base_url="http://testserver/openai/v1",
+        api_key=TEST_API_KEY,
+        http_client=TestClient(create_app()),
+        max_retries=0,
+    )
+
+
+REASONED = AITurnResult(
+    text="answer",
+    finish_reason=AIFinishReason.COMPLETE,
+    raw_content=[{"type": "text", "text": "answer"}],
+    usage=USAGE,
+    thinking_text="my reasoning",
+)
+
+
+class TestStreamErrorsKeepTheirStatus:
+    def test_a_refused_tool_choice_on_a_stream_is_a_400(
+        self, pooled: None, fake_client: MagicMock
+    ) -> None:
+        fake_client.asend_conversation = AsyncMock(
+            side_effect=ValueError(
+                f"claude-opus-5-5 {routes_v1._FORCED_TOOL_CHOICE} instead."
+            )
+        )
+        with pytest.raises(openai.BadRequestError) as raised:
+            list(
+                _sdk().chat.completions.create(
+                    model="claude",
+                    messages=[{"role": "user", "content": "hi"}],
+                    tools=[
+                        {
+                            "type": "function",
+                            "function": {"name": "f", "parameters": {"type": "object"}},
+                        }
+                    ],
+                    tool_choice={"type": "function", "function": {"name": "f"}},
+                    stream=True,
+                )
+            )
+        assert raised.value.code == "unsupported_parameter"
+
+    def test_a_blocked_input_on_a_stream_is_a_422(
+        self, pooled: None, fake_client: MagicMock
+    ) -> None:
+        from ai_api_unified import AiGuardrailBlockedError
+
+        fake_client.asend_conversation = AsyncMock(
+            side_effect=AiGuardrailBlockedError(
+                "blocked", check="prompt_injection", direction="input", backend="rules"
+            )
+        )
+        with pytest.raises(openai.APIStatusError) as raised:
+            list(
+                _sdk().chat.completions.create(
+                    model="claude",
+                    messages=[{"role": "user", "content": "hi"}],
+                    temperature=0.2,
+                    stream=True,
+                )
+            )
+        assert raised.value.status_code == 422
+
+    def test_a_slow_first_event_still_streams(
+        self, pooled: None, fake_client: MagicMock
+    ) -> None:
+        import asyncio
+
+        from ai_api_unified import AIConversationStreamEvent
+
+        from ai_api_unified_http import turn_streaming
+
+        async def _slow(*args: Any, **kwargs: Any) -> Any:
+            await asyncio.sleep(0.05)
+            yield AIConversationStreamEvent(text="late")
+            yield AIConversationStreamEvent(turn=TURN)
+
+        async def _fast_peek(events: Any) -> Any:
+            return await turn_streaming.peek_first_event(events, seconds=0.001)
+
+        fake_client.asend_conversation_streaming = _slow
+        with patch.object(openai_compat, "peek_first_event", _fast_peek):
+            text = "".join(
+                c.choices[0].delta.content or ""
+                for c in _sdk().chat.completions.create(
+                    model="claude",
+                    messages=[{"role": "user", "content": "hi"}],
+                    temperature=0.2,
+                    stream=True,
+                )
+                if c.choices
+            )
+        assert text == "late"
+
+
+class TestReasoning:
+    def test_include_reasoning_must_be_true(
+        self, pooled: None, fake_client: MagicMock
+    ) -> None:
+        fake_client.asend_conversation = AsyncMock(return_value=REASONED)
+        response = _sdk().chat.completions.create(
+            model="claude",
+            messages=[{"role": "user", "content": "hi"}],
+            extra_body={"include_reasoning": "false"},
+        )
+        assert "reasoning_content" not in (
+            response.choices[0].message.model_extra or {}
+        )
+
+    def test_a_buffered_stream_carries_reasoning(
+        self, pooled: None, fake_client: MagicMock, output_checked: None
+    ) -> None:
+        fake_client.asend_conversation = AsyncMock(return_value=REASONED)
+        chunks = list(
+            _sdk().chat.completions.create(
+                model="claude",
+                messages=[{"role": "user", "content": "hi"}],
+                temperature=0.2,
+                stream=True,
+                extra_body={"include_reasoning": True},
+            )
+        )
+        reasoning = [
+            (c.choices[0].delta.model_extra or {}).get("reasoning_content")
+            for c in chunks
+            if c.choices
+        ]
+        assert "my reasoning" in reasoning
+
+    def test_a_streamed_responses_summary_is_a_reasoning_item(
+        self, pooled: None, fake_client: MagicMock
+    ) -> None:
+        fake_client.asend_conversation = AsyncMock(return_value=REASONED)
+        events = list(
+            _sdk().responses.create(
+                model="claude", input="hi", reasoning={"summary": "auto"}, stream=True
+            )
+        )
+        kinds = [event.type for event in events]
+        assert "response.reasoning_summary_text.delta" in kinds
+        completed = events[-1].response
+        assert completed.output[0].type == "reasoning"
+        assert completed.output[0].summary[0].text == "my reasoning"
+        assert completed.output_text == "answer"
+
+
+class TestRoutedStreamNamesItsModel:
+    def test_the_closing_chunks_name_the_routed_model(
+        self, pooled: None, fake_client: MagicMock
+    ) -> None:
+        from ai_api_unified_http.fallback import ServedRoute
+
+        routed = ServedRoute("claude", "claude-haiku-5-5", routed=True)
+        with patch.object(openai_compat, "served_route_of_result", return_value=routed):
+            chunks = list(
+                _sdk().chat.completions.create(
+                    model="auto",
+                    messages=[{"role": "user", "content": "hi"}],
+                    temperature=0.2,
+                    stream=True,
+                )
+            )
+        assert chunks[-1].model == "claude:claude-haiku-5-5"
+
+
+class TestDocumentStreamGuardrail:
+    def test_a_block_after_output_carries_the_guardrail_fields(
+        self, client: TestClient, pooled: None, fake_client: MagicMock
+    ) -> None:
+        from ai_api_unified import AIConversationStreamEvent, AiGuardrailBlockedError
+
+        async def _blocked(*args: Any, **kwargs: Any) -> Any:
+            yield AIConversationStreamEvent(text="part")
+            raise AiGuardrailBlockedError(
+                "blocked", check="custom_rule", direction="input", backend="rules"
+            )
+
+        fake_client.asend_conversation_streaming = _blocked
+        pdf: str = base64.b64encode(b"%PDF-1.4 x").decode()
+        response = client.post(
+            "/v1/completions",
+            json={
+                "engine": "claude",
+                "prompt": "summarize",
+                "stream": True,
+                "attachments": [{"mime_type": "application/pdf", "data": pdf}],
+            },
+        )
+        assert '"error": "guardrail_blocked"' in response.text.replace('":"', '": "')
+        assert "custom_rule" in response.text

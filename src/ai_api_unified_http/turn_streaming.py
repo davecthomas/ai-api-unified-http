@@ -37,6 +37,13 @@ HEARTBEAT_SECONDS: Final[float] = 15.0
 # An SSE comment: clients ignore it, proxies see traffic.
 SSE_KEEPALIVE: Final[str] = ": keepalive\n\n"
 
+# How long a route waits for a stream's first event before it commits to a
+# 200: an error before any output (a refused request, a blocked input) then
+# gets the same 4xx the buffered call would. Claude's first piece arrives
+# well within it; an engine that sends its turn whole starts streaming once
+# it passes, and an error after that travels in-band.
+PEEK_SECONDS: Final[float] = 10.0
+
 _OUTPUT_DIRECTIONS: Final[frozenset[str]] = frozenset(
     {DIRECTION_INPUT_OUTPUT, DIRECTION_OUTPUT_ONLY}
 )
@@ -61,6 +68,68 @@ def output_checks_configured() -> bool:
         and getattr(check, "direction", None) in _OUTPUT_DIRECTIONS
         for check in checks
     )
+
+
+async def peek_first_event(
+    events: AsyncIterator[Any], seconds: float = PEEK_SECONDS
+) -> AsyncIterator[Any]:
+    """The stream, after waiting up to `seconds` for its first event.
+
+    Call it in the route, before returning the StreamingResponse: an
+    exception the stream raises before its first event is raised here, so
+    the route maps it as the buffered call would. The returned stream
+    yields every event, the first included; if the first had not arrived in
+    time, its read continues inside the returned stream.
+
+    Raises:
+        Whatever the stream raised before its first event.
+    """
+    iterator: AsyncIterator[Any] = events.__aiter__()
+    task: asyncio.Future[Any] = asyncio.ensure_future(iterator.__anext__())
+    try:
+        done, _ = await asyncio.wait({task}, timeout=seconds)
+    except BaseException:
+        # The client went away while the route waited.
+        task.cancel()
+        raise
+    if done:
+        try:
+            first: Any = task.result()
+        except StopAsyncIteration:
+            return _no_events()
+        return _resumed(iterator, first=first)
+    return _resumed(iterator, pending=task)
+
+
+async def _no_events() -> AsyncIterator[Any]:
+    """An empty stream."""
+    return
+    yield
+
+
+async def _resumed(
+    iterator: AsyncIterator[Any],
+    *,
+    first: Any = None,
+    pending: asyncio.Future[Any] | None = None,
+) -> AsyncIterator[Any]:
+    """The stream with its first event (or its pending first read) restored."""
+    try:
+        if pending is not None:
+            try:
+                first = await pending
+            except StopAsyncIteration:
+                return
+        yield first
+        async for event in iterator:
+            yield event
+    finally:
+        if pending is not None and not pending.done():
+            pending.cancel()
+        aclose: Any = getattr(iterator, "aclose", None)
+        if aclose is not None:
+            with contextlib.suppress(Exception):
+                await aclose()
 
 
 async def with_keepalive(
