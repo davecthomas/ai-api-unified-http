@@ -727,3 +727,66 @@ class TestBilledTotal:
         assert sandbox.post(TURN, json=TURN_BODY).status_code == 200
         spent = issuer.get(f"{GRANTS}/{grant['run_id']}").json()["spent_usd"]
         assert Decimal(spent) == Decimal("0.010")
+
+
+class TestARealEngineFailureIsCharged:
+    def test_a_cut_off_claude_tool_call_counts_against_the_limit(
+        self,
+        app: FastAPI,
+        issuer: TestClient,
+        pooled: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # No configured-model probe: it would call Anthropic.
+        monkeypatch.setenv("AI_MODEL_CHECK", "off")
+        # A real Claude engine with a mocked SDK: the provider bills the
+        # turn, then the library refuses it as cut off mid tool call.
+        from ai_api_unified import AIFactory
+
+        def _block(**fields: Any) -> Any:
+            block = MagicMock(spec=list(fields))
+            for name, value in fields.items():
+                setattr(block, name, value)
+            return block
+
+        response = MagicMock(
+            content=[
+                _block(type="text", text="Saving."),
+                _block(type="tool_use", id="t1", name="save", input={"a": "p"}),
+            ],
+            stop_reason="max_tokens",
+            usage=MagicMock(
+                input_tokens=40000, output_tokens=12000, cache_read_input_tokens=None
+            ),
+        )
+        engine: Any = AIFactory.get_ai_completions_client(
+            completions_engine="claude",
+            model_name="claude-sonnet-4-5",
+            api_keys={"anthropic": "sk-test"},
+            credential_id="t",
+        )
+        sdk = MagicMock()
+        sdk.messages.create = AsyncMock(return_value=response)
+        sdk.with_options.return_value = sdk
+        engine._async_client = sdk
+        pooled.return_value = engine
+        grant = _grant(issuer, spend_limit_usd="0.20")
+        sandbox = _client(app, grant["grant_key"])
+        body: dict[str, Any] = {
+            **TURN_BODY,
+            "tools": [
+                {
+                    "name": "save",
+                    "description": "d",
+                    "input_schema": {
+                        "type": "object",
+                        "properties": {"a": {"type": "string"}},
+                    },
+                }
+            ],
+        }
+        codes: list[int] = [sandbox.post(TURN, json=body).status_code for _ in range(3)]
+        spent = Decimal(issuer.get(f"{GRANTS}/{grant['run_id']}").json()["spent_usd"])
+        assert spent > 0
+        # Charged turns reach the limit, and the run is then refused.
+        assert codes[0] == 502 and 402 in codes
