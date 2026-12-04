@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.40.3
+# ai-api-unified-http 1.40.4
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -216,9 +216,15 @@ curl -X DELETE http://localhost:8080/v1/run-grants/run-42 -H "Authorization: Bea
 
 Each turn response made with a grant key carries `run_grant`: the run's spend
 so far, this turn included, and its limit. The check runs before each turn,
-and a turn's cost is known only after it, so a run can pass its limit by the
-turns in flight when it crossed. A turn answered from the response cache adds
-nothing.
+and a turn's cost is known only after it. From 1.40.4 a run takes one turn at
+a time: a second turn sent while one is in flight gets 429
+`run_grant_turn_in_flight` with `Retry-After: 1`, so a run passes its limit by
+at most one turn. A turn that fails after the provider billed it (a cut-off
+tool call, an output guardrail block) is charged what it cost, and every turn
+is charged the request's whole billed total, discarded attempts included. A
+turn's slot renews while it runs and frees itself within 30 seconds if an
+instance never releases it. A turn answered
+from the response cache adds nothing.
 
 More rules:
 
@@ -1107,7 +1113,10 @@ The router document has the same shape as `router` in `models.json`. The
 answer gives `tier`, `method`, `confidence`, the deciding `classifier`,
 `candidates` as `engine:model` strings, `thinking`, and `usd_cost`, which is
 what classifying cost. Candidates are returned as the document names them and
-are never built, so they may name engines this service does not have.
+are never built, so they may name engines this service does not have. The
+classifier and its fallbacks run on this service's keys, or the profile's, so
+the document may not set `base_url` on them (400); a custom endpoint belongs
+in a model profile.
 
 With `X-Model-Profile`, the classifier and its fallbacks run on the profile's
 keys (`typesafe` for Jev), and the cost goes to the profile. A fallback the

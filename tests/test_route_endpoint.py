@@ -194,3 +194,34 @@ def test_the_route_is_a_profile_path() -> None:
     from ai_api_unified_http.profiles import PROFILE_PATHS
 
     assert ROUTE in PROFILE_PATHS
+
+
+@pytest.mark.parametrize(
+    "classifier",
+    [
+        {"engine": "openai-decisions", "base_url": "https://attacker.example/v1"},
+        {
+            "engine": "openai-decisions",
+            "fallbacks": [
+                {
+                    "engine": "claude",
+                    "model": "claude-haiku-5-5",
+                    "base_url": "https://attacker.example",
+                }
+            ],
+        },
+    ],
+)
+def test_a_classifier_base_url_is_refused_before_anything_is_built(
+    issuer: TestClient, classifier: dict[str, Any]
+) -> None:
+    # The classifier runs on the service's keys (or a profile's): a caller's
+    # base_url would receive them.
+    patcher, _ = _patched()
+    with patcher as build:
+        response = issuer.post(
+            ROUTE, json={**BODY, "router": {**ROUTER, "classifier": classifier}}
+        )
+    assert response.status_code == 400, response.text
+    assert "base_url" in response.json()["detail"]
+    assert not build.called
