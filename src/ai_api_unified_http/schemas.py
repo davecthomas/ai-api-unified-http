@@ -183,6 +183,39 @@ REQUEST_TIMEOUT_DESCRIPTION: Final[str] = (
 
 ThinkingLevel = Literal["off", "minimal", "low", "medium", "high", "max"]
 
+TEMPERATURE_DESCRIPTION: Final[str] = (
+    "Sampling temperature, 0 to 2. Each engine sends it through its own field "
+    "and caps it at its maximum (1.0 on Bedrock). Models that take only their "
+    "default drop it: Claude on the current Anthropic API, OpenAI reasoning "
+    "models, and Claude on Bedrock while it thinks. The response's "
+    "`temperature` records what was sent and why."
+)
+INCLUDE_THINKING_DESCRIPTION: Final[str] = (
+    "Return the model's reasoning for the turn in `thinking_text`, summarized "
+    "on some providers. Off by default: reasoning can repeat the system "
+    "prompt, and no guardrail or redaction reads it. Newer Claude models, "
+    "Gemini, and the OpenAI Responses API produce it only when asked; an "
+    "OpenAI Responses summary needs a verified OpenAI organization."
+)
+
+
+class TemperatureResolution(BaseModel):
+    """What a call asked for as temperature and what the engine sent."""
+
+    requested: float
+    applied: float | None = Field(
+        default=None, description="The value sent; null when it was dropped."
+    )
+    reason: str | None = Field(
+        default=None,
+        description=(
+            "Why they differ: model_rejects_temperature, thinking_on, "
+            "clamped_to_provider_max, provider_option, "
+            "api_version_rejects_temperature, or no_temperature_control."
+        ),
+    )
+
+
 THINKING_DESCRIPTION: Final[str] = (
     "How much the model thinks before answering, as one provider-neutral "
     "level the library maps onto each provider's own control (Anthropic "
@@ -241,6 +274,9 @@ class StructuredRequest(EngineSelection):
     system_prompt: str | None = Field(default=None, max_length=MAX_SYSTEM_PROMPT_CHARS)
     response_schema: dict[str, Any] = Field(
         description="JSON schema the completion must validate against."
+    )
+    temperature: float | None = Field(
+        default=None, ge=0, le=2, description=TEMPERATURE_DESCRIPTION
     )
     max_response_tokens: int | None = None
     request_timeout_seconds: float | None = Field(
@@ -387,6 +423,10 @@ class StructuredResponse(CallOutcome):
     data: dict[str, Any] | None = Field(
         default=None,
         description="Parsed object, or null when finish_reason is not 'complete'.",
+    )
+    temperature: TemperatureResolution | None = Field(
+        default=None,
+        description="What the request's temperature became; null when it set none.",
     )
     finish_reason: str = Field(
         description="One of: complete, length, tool_use, refusal."
@@ -672,6 +712,17 @@ class ConversationTurnResponse(CallOutcome):
     finish_reason: str = Field(
         description="One of: complete, length, tool_use, refusal."
     )
+    thinking_text: str | None = Field(
+        default=None,
+        description=(
+            "The model's reasoning for the turn, when the request set "
+            "include_thinking and the provider returned some; else null."
+        ),
+    )
+    temperature: TemperatureResolution | None = Field(
+        default=None,
+        description="What the request's temperature became; null when it set none.",
+    )
     usage: TokenUsage
     usd_cost: str | None = Field(default=None, description=USD_COST_DESCRIPTION)
     cache_hit: bool = Field(default=False, description=CACHE_HIT_DESCRIPTION)
@@ -754,6 +805,12 @@ class ConversationTurnRequest(EngineSelection):
             "refuse any forced choice, and a request setting one on those "
             "models is answered with 400 before it reaches the provider."
         ),
+    )
+    temperature: float | None = Field(
+        default=None, ge=0, le=2, description=TEMPERATURE_DESCRIPTION
+    )
+    include_thinking: bool = Field(
+        default=False, description=INCLUDE_THINKING_DESCRIPTION
     )
     max_response_tokens: int | None = None
     request_timeout_seconds: float | None = Field(
