@@ -20,6 +20,7 @@ from ai_api_unified import (
     AITurnResult,
 )
 from fastapi.testclient import TestClient
+from turn_stream_fake import wire_turn_stream
 
 from ai_api_unified_http.app import create_app
 
@@ -83,7 +84,7 @@ def fake_client() -> MagicMock:
             ],
         }
     )
-    return client
+    return wire_turn_stream(client)
 
 
 @pytest.fixture

@@ -83,6 +83,8 @@ async def iterate_in_one_context(iterator: Iterator[_T]) -> AsyncIterator[_T]:
 EVENT_CHUNK: Final[str] = "chunk"
 EVENT_DONE: Final[str] = "done"
 EVENT_ERROR: Final[str] = "error"
+# A piece of the model's reasoning on a streamed turn that asked for it.
+EVENT_THINKING: Final[str] = "thinking"
 
 SSE_MEDIA_TYPE: Final[str] = "text/event-stream"
 

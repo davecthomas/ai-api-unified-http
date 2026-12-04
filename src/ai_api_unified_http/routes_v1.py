@@ -14,7 +14,7 @@ import base64
 import binascii
 import logging
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from decimal import Decimal
 from functools import partial
 from typing import Any
@@ -127,8 +127,15 @@ from .schemas import (
     VoiceInfo,
 )
 from .streaming import (
+    EVENT_CHUNK,
+    EVENT_DONE,
+    EVENT_ERROR,
+    EVENT_THINKING,
     SSE_HEADERS,
     SSE_MEDIA_TYPE,
+    AiGuardrailBlockedError,
+    format_sse,
+    guardrail_block_detail,
     sse_from_sync_iterator,
     sse_job_progress,
 )
@@ -137,6 +144,7 @@ from .tool_results import (
     shape_tool_results,
     validate_tool_results,
 )
+from .turn_streaming import SSE_KEEPALIVE, output_checks_configured, with_keepalive
 from .user_tokens import UserToken
 
 logger: logging.Logger = logging.getLogger(__name__)
@@ -353,40 +361,103 @@ async def _completion_with_documents(
     request: CompletionRequest,
     scope: ProfileScope | None,
     documents: list[tuple[bytes, str, str | None]],
-) -> CompletionResponse:
+) -> CompletionResponse | StreamingResponse:
     """A completion whose attachments include a PDF or a text file.
 
     Sent as one user message of neutral parts on the conversation call, which
-    every engine translates. Buffered only: a streamed one arrives with
-    streamed conversation turns.
+    every engine translates. A stream uses the conversation stream, with the
+    same `chunk` and `done` events as the completions stream; a deployment
+    whose guardrails check output sends them in one piece, checked.
 
     Raises:
-        HTTPException: 400 for a stream, or for a type the library refuses.
+        HTTPException: 400 for a type the library refuses.
     """
-    if request.stream:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "PDF and text-file attachments are not streamed yet; send "
-                "stream false. Images stream as before."
-            ),
-        )
     try:
         content: list[dict[str, Any]] = [
             {"type": "text", "text": request.prompt},
             *(media_part(blob, mime, filename=name) for blob, mime, name in documents),
         ]
-        turn: AITurnResult = await client.asend_conversation(
-            request.system_prompt or "",
-            [{"role": "user", "content": content}],
-            max_response_tokens=request.max_response_tokens,
-            request_timeout_seconds=request.request_timeout_seconds,
-            prompt_cache=_cache_hint(request.prompt_cache),
-            provider_options=_provider_options(None, request.thinking),
-        )
     except ValueError as error:
         # The library refuses a type it cannot take, or media over its cap.
         raise HTTPException(status_code=400, detail=str(error)) from error
+    messages: list[dict[str, Any]] = [{"role": "user", "content": content}]
+    call_kwargs: dict[str, Any] = {
+        "max_response_tokens": request.max_response_tokens,
+        "request_timeout_seconds": request.request_timeout_seconds,
+        "prompt_cache": _cache_hint(request.prompt_cache),
+        "provider_options": _provider_options(None, request.thinking),
+    }
+    if request.stream and not output_checks_configured():
+        return StreamingResponse(
+            _streamed_document_completion(
+                client, request, scope, messages, call_kwargs
+            ),
+            media_type=SSE_MEDIA_TYPE,
+            headers=SSE_HEADERS,
+        )
+    try:
+        turn: AITurnResult = await client.asend_conversation(
+            request.system_prompt or "", messages, **call_kwargs
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    response: CompletionResponse = _document_completion_response(
+        client, request, scope, turn
+    )
+    if request.stream:
+
+        async def _one_piece() -> AsyncIterator[str]:
+            if response.text:
+                yield format_sse(EVENT_CHUNK, {"text": response.text})
+            yield format_sse(EVENT_DONE, response.model_dump(mode="json"))
+
+        return StreamingResponse(
+            _one_piece(), media_type=SSE_MEDIA_TYPE, headers=SSE_HEADERS
+        )
+    return response
+
+
+async def _streamed_document_completion(
+    client: Any,
+    request: CompletionRequest,
+    scope: ProfileScope | None,
+    messages: list[dict[str, Any]],
+    call_kwargs: dict[str, Any],
+) -> AsyncIterator[str]:
+    """A document completion as SSE: `chunk` pieces, then `done` with the
+    buffered response's body, or one `error` event."""
+    chunk_count: int = 0
+    try:
+        events: AsyncIterator[Any] = client.asend_conversation_streaming(
+            request.system_prompt or "", messages, **call_kwargs
+        )
+        async for event in with_keepalive(events):
+            if event is None:
+                yield SSE_KEEPALIVE
+            elif event.text:
+                chunk_count += 1
+                yield format_sse(EVENT_CHUNK, {"text": event.text})
+            elif event.turn is not None:
+                response: CompletionResponse = _document_completion_response(
+                    client, request, scope, event.turn
+                )
+                yield format_sse(EVENT_DONE, response.model_dump(mode="json"))
+    except Exception as error:  # noqa: BLE001 - the status line is already sent
+        yield format_sse(
+            EVENT_ERROR,
+            {
+                "error": "stream_failed",
+                "detail": f"The completion failed: {type(error).__name__}.",
+                "engine": request.engine,
+                "chunks_delivered": chunk_count,
+            },
+        )
+
+
+def _document_completion_response(
+    client: Any, request: CompletionRequest, scope: ProfileScope | None, turn: Any
+) -> CompletionResponse:
+    """The completions response for a turn that carried documents."""
     route: ServedRoute = served_route_of_result(
         client, request.engine, request.model, turn
     )
@@ -1140,19 +1211,31 @@ async def conversation_turn(
     client = _client_for(scope, engine, model, request.fallback)
     # Neutral tool results take the shape of the engine that serves the turn.
     messages = shape_tool_results(client, messages)
+    call_kwargs: dict[str, Any] = {
+        "tools": _tools(request.tools),
+        "tool_choice": request.tool_choice,
+        "max_response_tokens": request.max_response_tokens,
+        "request_timeout_seconds": request.request_timeout_seconds,
+        "prompt_cache": _cache_hint(request.prompt_cache),
+        "provider_options": _provider_options(
+            request.retry_policy, request.thinking, request.include_thinking
+        ),
+        **_optional(temperature=request.temperature),
+    }
+    # A grant's spend is recorded per turn, and a stream skips output
+    # guardrail checks, so those requests take the buffered path below and
+    # arrive as one piece.
+    if request.stream and grant is None and not output_checks_configured():
+        return StreamingResponse(
+            _streamed_turn(
+                client, scope, engine, model, request, messages, call_kwargs
+            ),
+            media_type=SSE_MEDIA_TYPE,
+            headers=SSE_HEADERS,
+        )
     try:
         turn = await client.asend_conversation(
-            request.system_prompt,
-            messages,
-            tools=_tools(request.tools),
-            tool_choice=request.tool_choice,
-            max_response_tokens=request.max_response_tokens,
-            request_timeout_seconds=request.request_timeout_seconds,
-            prompt_cache=_cache_hint(request.prompt_cache),
-            provider_options=_provider_options(
-                request.retry_policy, request.thinking, request.include_thinking
-            ),
-            **_optional(temperature=request.temperature),
+            request.system_prompt, messages, **call_kwargs
         )
     except ValueError as error:
         # Some models refuse any forced tool choice, and the library says so
@@ -1163,13 +1246,122 @@ async def conversation_turn(
             raise
         raise HTTPException(status_code=400, detail=str(error)) from error
     route: ServedRoute = served_route_of_result(client, engine, model, turn)
-    cost_fields: dict[str, Any] = {
-        "usd_cost": _usd_cost(_pricing_client(client, route, scope), turn.usage),
-        **_cache_fields(turn),
-    }
+    cost_fields: dict[str, Any] = _turn_cost_fields(client, route, scope, turn)
     run_spend: RunGrantSpend | None = None
     if grant is not None and store is not None:
         run_spend = await _record_run_spend(store, grant, cost_fields["usd_cost"])
+    response: ConversationTurnResponse = _turn_response(
+        client, route, request, turn, cost_fields, run_spend
+    )
+    if request.stream:
+        # Asked to stream but served buffered: the same events, in one piece.
+        return StreamingResponse(
+            _one_piece_turn(response),
+            media_type=SSE_MEDIA_TYPE,
+            headers=SSE_HEADERS,
+        )
+    return response
+
+
+def _turn_cost_fields(
+    client: Any, route: ServedRoute, scope: ProfileScope | None, turn: Any
+) -> dict[str, Any]:
+    """A turn's `usd_cost` and cache fields."""
+    return {
+        "usd_cost": _usd_cost(_pricing_client(client, route, scope), turn.usage),
+        **_cache_fields(turn),
+    }
+
+
+async def _one_piece_turn(response: ConversationTurnResponse) -> AsyncIterator[str]:
+    """A finished turn as the stream's events: its text, then `done`."""
+    if response.text:
+        yield format_sse(EVENT_CHUNK, {"text": response.text})
+    yield format_sse(EVENT_DONE, response.model_dump(mode="json"))
+
+
+async def _streamed_turn(
+    client: Any,
+    scope: ProfileScope | None,
+    engine: str,
+    model: str | None,
+    request: ConversationTurnRequest,
+    messages: list[dict[str, Any]],
+    call_kwargs: dict[str, Any],
+) -> AsyncIterator[str]:
+    """One turn as SSE: `chunk` text pieces (and `thinking` pieces when
+    asked for), then `done` with the same body a buffered turn returns.
+
+    The status line is already sent when the turn fails, so a failure
+    travels as one `error` event, as on the completions stream. A silent
+    stretch sends an SSE keepalive comment; a client disconnect closes the
+    provider stream.
+    """
+    chunk_count: int = 0
+    try:
+        events: AsyncIterator[Any] = client.asend_conversation_streaming(
+            request.system_prompt, messages, **call_kwargs
+        )
+        async for event in with_keepalive(events):
+            if event is None:
+                yield SSE_KEEPALIVE
+                continue
+            if event.text:
+                chunk_count += 1
+                yield format_sse(EVENT_CHUNK, {"text": event.text})
+            elif event.thinking and request.include_thinking:
+                yield format_sse(EVENT_THINKING, {"text": event.thinking})
+            elif event.turn is not None:
+                turn: Any = event.turn
+                route: ServedRoute = served_route_of_result(client, engine, model, turn)
+                response: ConversationTurnResponse = _turn_response(
+                    client,
+                    route,
+                    request,
+                    turn,
+                    _turn_cost_fields(client, route, scope, turn),
+                )
+                yield format_sse(EVENT_DONE, response.model_dump(mode="json"))
+    except AiGuardrailBlockedError as blocked:
+        yield format_sse(
+            EVENT_ERROR,
+            {
+                "error": "guardrail_blocked",
+                "detail": guardrail_block_detail(blocked),
+                "guardrail_check": blocked.check,
+                "guardrail_direction": blocked.direction,
+                "guardrail_source": blocked.source,
+                "guardrail_tool_call_ids": list(blocked.tool_call_ids),
+                "engine": engine,
+                "chunks_delivered": chunk_count,
+            },
+        )
+    except Exception as error:  # noqa: BLE001 - the status line is already sent
+        logger.warning(
+            "streamed turn failed after %s chunks: %s",
+            chunk_count,
+            type(error).__name__,
+        )
+        yield format_sse(
+            EVENT_ERROR,
+            {
+                "error": "stream_failed",
+                "detail": f"The turn failed: {type(error).__name__}.",
+                "engine": engine,
+                "chunks_delivered": chunk_count,
+            },
+        )
+
+
+def _turn_response(
+    client: Any,
+    route: ServedRoute,
+    request: ConversationTurnRequest,
+    turn: Any,
+    cost_fields: dict[str, Any],
+    run_spend: RunGrantSpend | None = None,
+) -> ConversationTurnResponse:
+    """The turn route's response for a finished turn, buffered or streamed."""
     return ConversationTurnResponse(
         text=turn.text,
         tool_calls=[

@@ -491,6 +491,11 @@ async def from_chat_stream(chunks: AsyncIterator[Any]) -> AsyncIterator[str]:
         buffer += raw.decode() if isinstance(raw, bytes) else raw
         while "\n\n" in buffer:
             frame, buffer = buffer.split("\n\n", 1)
+            if frame.startswith(":"):
+                # An SSE keepalive comment: passed on, so this client's
+                # connection stays alive too.
+                yield frame + "\n\n"
+                continue
             data: str = frame.removeprefix("data: ").strip()
             if data == "[DONE]":
                 for line in close_message():

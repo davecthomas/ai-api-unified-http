@@ -214,9 +214,18 @@ class TestTheLibraryOwnsThePolicy:
         ]
         fake_client.asend_prompt_with_result.assert_not_awaited()
 
-    def test_a_streamed_pdf_is_refused_for_now(
+    def test_a_streamed_pdf_streams_on_the_conversation_call(
         self, client: TestClient, fake_client: MagicMock, store
     ) -> None:
+        from ai_api_unified import AIFinishReason, AITurnResult
+        from turn_stream_fake import wire_turn_stream
+
+        fake_client.asend_conversation = AsyncMock(
+            return_value=AITurnResult(
+                text="it renews yearly", finish_reason=AIFinishReason.COMPLETE
+            )
+        )
+        wire_turn_stream(fake_client)
         with _pooled(fake_client):
             response = client.post(
                 PATH,
@@ -228,8 +237,11 @@ class TestTheLibraryOwnsThePolicy:
                 },
                 headers=_auth(),
             )
-        assert response.status_code == 400
-        assert "stream false" in response.json()["detail"]
+        assert response.status_code == 200
+        body: str = response.text
+        assert 'event: chunk\ndata: {"text":"it renews yearly"}' in body
+        assert "event: done" in body
+        fake_client.send_prompt_streaming.assert_not_called()
 
     def test_an_unclassifiable_mime_type_is_400(
         self, client: TestClient, fake_client: MagicMock, store

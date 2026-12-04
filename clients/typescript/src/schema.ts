@@ -1418,6 +1418,12 @@ export interface components {
              * @description 'none' sends one attempt per model instead of the provider's own retry schedule (the Anthropic and OpenAI SDKs retry a 429, a 5xx, or a timeout twice). Pair it with a short request_timeout_seconds on a deployment whose completions.fallback_on includes 'timeout', so a hung model fails over in seconds rather than after three full deadlines. Omit it for the deployment's completions.retry_policy.
              */
             retry_policy?: ("default" | "none") | null;
+            /**
+             * Stream
+             * @description Stream the turn over SSE: `chunk` events with text pieces (`thinking` pieces too with include_thinking), then one `done` event carrying the same body a buffered turn returns, or one `error` event. Only Claude streams natively; other engines send the turn as one piece when it is done, with SSE keepalive comments while it runs. A grant key, or a deployment whose guardrails check output, gets the same events in one piece.
+             * @default false
+             */
+            stream: boolean;
             /** System Prompt */
             system_prompt: string;
             /**

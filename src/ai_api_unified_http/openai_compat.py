@@ -87,6 +87,7 @@ from .tool_results import (
     shape_tool_results,
     validate_tool_results,
 )
+from .turn_streaming import SSE_KEEPALIVE, output_checks_configured, with_keepalive
 
 PREFIX: Final[str] = "/openai/v1"
 CHAT_COMPLETIONS_PATH: Final[str] = f"{PREFIX}/chat/completions"
@@ -935,6 +936,38 @@ async def chat_completions(
         )
 
     history = shape_tool_results(client, history)
+    # Streamed on the conversation call: history, tools, media, and sampling
+    # included. A grant's spend is recorded per turn and a stream skips output
+    # guardrail checks, so those run buffered and are sent as chunks below,
+    # as is structured output, which has no stream.
+    if (
+        request.stream
+        and grant is None
+        and schema is None
+        and not output_checks_configured()
+    ):
+        return StreamingResponse(
+            _turn_stream(
+                client.asend_conversation_streaming(
+                    system_prompt,
+                    history,
+                    tools=tools,
+                    tool_choice=tool_choice,
+                    max_response_tokens=max_tokens,
+                    provider_options=_provider_options(request),
+                    **_temperature_kwargs(request),
+                ),
+                client=client,
+                scope=scope,
+                engine=engine,
+                model=model,
+                model_id=request.model or _model_id(engine, model),
+                include_usage=include_usage,
+                include_reasoning=_include_reasoning(request),
+            ),
+            media_type=SSE_MEDIA_TYPE,
+            headers=SSE_HEADERS,
+        )
     message: dict[str, Any]
     finish: str
     result: Any
@@ -1151,6 +1184,127 @@ async def _buffered_stream(
             completion_id, created, model_id, None, usage=usage, outcome=outcome
         )
     yield _DONE
+
+
+async def _turn_stream(
+    events: AsyncIterator[Any],
+    *,
+    client: Any,
+    scope: ProfileScope | None,
+    engine: str,
+    model: str | None,
+    model_id: str,
+    include_usage: bool,
+    include_reasoning: bool,
+) -> AsyncIterator[str]:
+    """A streamed conversation turn as OpenAI stream chunks.
+
+    Text deltas as they arrive (`reasoning_content` deltas too when the
+    request asked), then the turn's tool calls whole, the finish chunk, and
+    the usage chunk carrying the outcome, then `[DONE]`: the shape the
+    buffered stream sends, so the Responses route converts both the same
+    way. A silent stretch sends an SSE keepalive comment. A failure goes
+    in-band as one error frame, naming the exception type only.
+    """
+    completion_id: str = _completion_id()
+    created: int = int(time.time())
+    yield _chunk(completion_id, created, model_id, {"role": "assistant", "content": ""})
+    try:
+        async for event in with_keepalive(events):
+            if event is None:
+                yield SSE_KEEPALIVE
+                continue
+            if event.text:
+                yield _chunk(completion_id, created, model_id, {"content": event.text})
+            elif event.thinking and include_reasoning:
+                yield _chunk(
+                    completion_id,
+                    created,
+                    model_id,
+                    {"reasoning_content": event.thinking},
+                )
+            elif event.turn is not None:
+                for frame in _turn_end_chunks(
+                    event.turn,
+                    client=client,
+                    scope=scope,
+                    engine=engine,
+                    model=model,
+                    ids=(completion_id, created, model_id),
+                    include_usage=include_usage,
+                ):
+                    yield frame
+    except Exception as error:  # noqa: BLE001 - the status line is already sent
+        logger.warning("openai-compatible turn stream failed: %s", type(error).__name__)
+        yield "data: " + json.dumps(
+            openai_error_body(502, f"The stream failed: {type(error).__name__}.")
+        ) + "\n\n"
+        return
+    yield _DONE
+
+
+def _turn_end_chunks(
+    turn: Any,
+    *,
+    client: Any,
+    scope: ProfileScope | None,
+    engine: str,
+    model: str | None,
+    ids: tuple[str, int, str],
+    include_usage: bool,
+) -> list[str]:
+    """The chunks that close a streamed turn: its tool calls, the finish
+    chunk, and the usage chunk, with the outcome on the last of them."""
+    completion_id, created, model_id = ids
+    frames: list[str] = []
+    tool_calls: list[dict[str, Any]] = (
+        openai_tool_calls(turn, _turn_token(client, turn)) if turn.tool_calls else []
+    )
+    if tool_calls:
+        frames.append(
+            _chunk(
+                completion_id,
+                created,
+                model_id,
+                {
+                    "tool_calls": [
+                        {"index": position, **call}
+                        for position, call in enumerate(tool_calls)
+                    ]
+                },
+            )
+        )
+    route: ServedRoute = served_route_of_result(client, engine, model, turn)
+    usd_cost: str | None = _usd_cost(_pricing_client(client, route, scope), turn.usage)
+    outcome: dict[str, Any] = _outcome(
+        route, {**outcome_fields(turn), "usd_cost": usd_cost}
+    )
+    resolution: Any = getattr(turn, "temperature", None)
+    if resolution is not None and hasattr(resolution, "model_dump"):
+        outcome["temperature"] = resolution.model_dump()
+    finish: str = _finish_reason(turn.finish_reason.value)
+    frames.append(
+        _chunk(
+            completion_id,
+            created,
+            model_id,
+            {},
+            finish,
+            outcome=None if include_usage else outcome,
+        )
+    )
+    if include_usage:
+        frames.append(
+            _chunk(
+                completion_id,
+                created,
+                model_id,
+                None,
+                usage=openai_usage(turn.usage),
+                outcome=outcome,
+            )
+        )
+    return frames
 
 
 async def _live_stream(
