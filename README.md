@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.40.0
+# ai-api-unified-http 1.40.1
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -161,6 +161,13 @@ The routes that take images and files (`/v1/completions`, `/v1/structured`,
 by default (from 1.38.0). That fits the library's 20 MB of inline media per
 message once base64 grows it by a third. It is never below
 `HTTP_MAX_REQUEST_BYTES`, and `HTTP_MAX_REQUEST_BYTES=0` turns both off.
+
+The larger limit is for images and PDFs only (from 1.40.1). Everything else
+in the request, text files included since they reach the model as text, is
+held to `HTTP_MAX_REQUEST_BYTES`, and more is a 413. A body sent chunked,
+without `Content-Length`, is also held to `HTTP_MAX_REQUEST_BYTES`, because
+it has to be read before authentication can refuse it; a media upload over
+that declares its length, which HTTP clients do for a JSON body.
 
 A request that arrives chunked declares no length, so the service reads its
 body up to the limit before the route sees it and answers 413 as soon as it

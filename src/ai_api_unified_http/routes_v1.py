@@ -76,6 +76,7 @@ from .fallback import (
     served_route_of_result,
 )
 from .jobs import run_video_job
+from .media_limits import TextTooLargeError, check_text_within_limit
 from .profiles import ProfileScope, issuer_of, resolve_profile
 from .run_grants import (
     RunGrant,
@@ -332,6 +333,15 @@ def _prompt_params(
         # bytes, or a payload over its cap. Every one of those is the caller's
         # to fix, and would otherwise escape as a 500.
         raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+def require_text_within_limit(request: Any) -> None:
+    """413 when a media route's request carries more text than the general
+    body limit allows; see media_limits.py."""
+    try:
+        check_text_within_limit(request)
+    except TextTooLargeError as error:
+        raise HTTPException(status_code=413, detail=str(error)) from error
 
 
 def _document_attachments(
@@ -1019,6 +1029,7 @@ async def completions(
         CompletionResponse | StreamingResponse: The completion text, or an SSE
             stream when `stream` is true.
     """
+    require_text_within_limit(request)
     scope: ProfileScope | None = await _profile_scope(
         http_request, request.engine, model=request.model
     )
@@ -1038,7 +1049,9 @@ async def completions(
         _caller_of(http_request), request
     )
 
-    if request.stream:
+    # The prompt stream runs no output guardrail checks, so a deployment that
+    # checks output serves a stream request buffered, checked, below.
+    if request.stream and not output_checks_configured():
         _reject_unsupported_streaming_fields(request)
         chunks: Iterator[str] = client.send_prompt_streaming(
             request.prompt, other_params=params
@@ -1070,7 +1083,7 @@ async def completions(
     route: ServedRoute = served_route_of_result(
         client, request.engine, request.model, result
     )
-    return CompletionResponse(
+    response: CompletionResponse = CompletionResponse(
         text=result.text,
         engine=route.engine,
         model=route.model,
@@ -1082,6 +1095,24 @@ async def completions(
             **_guardrail_fields(result),
             **outcome_fields(result),
         },
+    )
+    if request.stream:
+        # Asked to stream, served buffered so the output was checked.
+        return StreamingResponse(
+            _one_piece_completion(response),
+            media_type=SSE_MEDIA_TYPE,
+            headers=SSE_HEADERS,
+        )
+    return response
+
+
+async def _one_piece_completion(response: CompletionResponse) -> AsyncIterator[str]:
+    """A finished completion as the stream's events: its text, then `done`."""
+    if response.text:
+        yield format_sse(EVENT_CHUNK, {"text": response.text})
+    yield format_sse(
+        EVENT_DONE,
+        {**response.model_dump(mode="json"), "chunks": int(bool(response.text))},
     )
 
 
@@ -1109,6 +1140,7 @@ async def structured(
         StructuredResponse: Parsed data with the finish reason and usage. Data
             is null on any finish reason other than `complete`.
     """
+    require_text_within_limit(request)
     if request.prompt is None and not request.messages:
         raise HTTPException(
             status_code=400,
@@ -1181,6 +1213,7 @@ async def conversation_turn(
         ConversationTurnResponse: The assistant turn, any tool calls the caller
             must execute, and the token to echo back next turn.
     """
+    require_text_within_limit(request)
     grant: RunGrant | None = getattr(http_request.state, "run_grant", None)
     engine: str | None = grant.engine if grant is not None else request.engine
     model: str | None = grant.model if grant is not None else request.model

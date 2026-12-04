@@ -134,7 +134,13 @@ class RequestSizeLimitMiddleware:
             return
 
         # No declared length: read the body before the route does, stopping
-        # as soon as it passes the limit.
+        # as soon as it passes the limit. This runs before authentication,
+        # so the held bytes cost the service memory whoever sent them: a
+        # chunked body gets the general limit even on a media route. A media
+        # upload over it declares Content-Length, which every HTTP client
+        # sends for a JSON body.
+        if limit > max_request_bytes():
+            limit, setting = max_request_bytes(), MAX_REQUEST_BYTES_ENV
         messages: list[Message] = []
         received: int = 0
         while True:
