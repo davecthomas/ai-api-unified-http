@@ -812,6 +812,18 @@ class ConversationTurnRequest(EngineSelection):
     include_thinking: bool = Field(
         default=False, description=INCLUDE_THINKING_DESCRIPTION
     )
+    stream: bool = Field(
+        default=False,
+        description=(
+            "Stream the turn over SSE: `chunk` events with text pieces "
+            "(`thinking` pieces too with include_thinking), then one `done` "
+            "event carrying the same body a buffered turn returns, or one "
+            "`error` event. Only Claude streams natively; other engines send "
+            "the turn as one piece when it is done, with SSE keepalive "
+            "comments while it runs. A grant key, or a deployment whose "
+            "guardrails check output, gets the same events in one piece."
+        ),
+    )
     max_response_tokens: int | None = None
     request_timeout_seconds: float | None = Field(
         default=None, gt=0, description=REQUEST_TIMEOUT_DESCRIPTION

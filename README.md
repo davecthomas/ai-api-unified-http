@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.39.0
+# ai-api-unified-http 1.40.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -941,18 +941,24 @@ client.chat.completions.create(
   fallback or the router can move them. Accepted: PNG, JPEG, GIF, and WebP
   images, PDF, and text files (`text/*`, JSON, XML). Up to 20 MB of media per
   message; see "Request size" for the body limit. The service does not fetch a
-  remote URL, and `file_id` is a 400. A request with media streams as one
-  piece after the turn completes.
+  remote URL, and `file_id` is a 400.
 - **Tool loops.** The first tool call's `id` carries the turn after `~`, so
   Claude, Gemini, and Bedrock get their own turn back exactly, thinking blocks
   and thought signatures included. Send assistant messages and tool call ids
   back unchanged. An assistant tool call this service did not return is
   accepted only on the `openai` engine.
 - **Streaming.** `stream: true` returns OpenAI's chunk stream, ending with
-  `data: [DONE]`; `stream_options.include_usage` adds the usage chunk. A
-  request with one user message and no tools, token limit, or sampling
-  options streams live. Any other request runs first and is then sent as
-  chunks.
+  `data: [DONE]`; `stream_options.include_usage` adds the usage chunk, which
+  carries the outcome. From 1.40.0 every request streams on the library's
+  conversation stream, history, tools, media, and sampling included: text
+  deltas as they arrive (`reasoning_content` deltas with
+  `include_reasoning`), then tool calls whole. Only Claude streams natively;
+  other engines send the turn as one piece when it is done, with SSE
+  keepalive comments (`: keepalive`) every 15 seconds meanwhile. A client
+  that disconnects closes the provider stream. Three cases run first and
+  are then sent as chunks: a grant key (its spend is recorded per turn), a
+  deployment whose guardrails check output (a stream would skip the check),
+  and `response_format` (structured output has no stream).
 - **Cost and routing.** A chat response carries an `ai_api_unified` object
   beside OpenAI's fields: the `engine` and `model` that answered,
   `served_by_fallback`, `route_tier`, `route_method`, `thinking`, `usd_cost`,
@@ -1004,8 +1010,8 @@ grant keys, user tokens, images, fallbacks, guardrails, and the
 - **Streaming.** `stream: true` sends Responses events: `response.created`,
   output item and content part events, `response.output_text.delta`,
   function call argument events, and `response.completed` carrying the whole
-  response with its usage and outcome. A request the chat route streams live
-  streams live here; any other request runs first and its events follow. A
+  response with its usage and outcome. It follows the chat route's stream,
+  keepalive comments included, so what streams there streams here. A
   failure mid-stream ends with `error` and `response.failed`.
 - **Errors** name the Responses field: `input`, `max_output_tokens`,
   `text.format`, `reasoning.effort`.
@@ -1369,8 +1375,8 @@ same way.
 
 `/v1/completions` takes `attachments`. Images work on the streaming path as
 well as the buffered one. A PDF or a text file (from 1.38.0) goes on the
-library's conversation call instead, buffered only for now; with `stream: true`
-it is a 400.
+library's conversation call instead, and from 1.40.0 streams with the same
+`chunk` and `done` events.
 
 ```bash
 curl -X POST "$BASE/v1/completions" -H "Authorization: Bearer $KEY" \
@@ -1420,6 +1426,31 @@ library's provider-neutral media parts in a user message's `content`, from
 Every engine translates them, so the same history works with tools, a
 fallback chain, and the router. Keep sending the message unchanged on later
 turns: the provider reads the media again each turn and bills it as input.
+
+### Streaming a conversation turn
+
+From 1.40.0, `/v1/conversations/turn` takes `stream: true` and answers over
+SSE: `chunk` events with text pieces (and `thinking` pieces with
+`include_thinking`), then one `done` event carrying the same body a buffered
+turn returns (tool calls, `conversation_token`, usage, `usd_cost`), or one
+`error` event.
+
+```text
+event: chunk
+data: {"text": "The contract renews"}
+
+event: done
+data: {"text": "The contract renews yearly.", "tool_calls": [], "finish_reason": "complete", ...}
+```
+
+- Only Claude streams natively. Other engines send the turn as one piece
+  when it is done, and the stream carries SSE keepalive comments
+  (`: keepalive`) every 15 seconds meanwhile, so an idle-timeout proxy does
+  not drop a long turn.
+- A client that disconnects closes the provider stream at once.
+- A grant key (its spend is recorded per turn) and a deployment whose
+  guardrails check output (a stream skips that check) get the same events,
+  in one piece, after the turn has run.
 
 ### Temperature and reasoning text
 

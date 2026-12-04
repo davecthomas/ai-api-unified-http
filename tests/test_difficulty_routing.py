@@ -31,6 +31,7 @@ from ai_api_unified import (
 from ai_api_unified.middleware.request_cost import AIRequestCostLineItem
 from ai_api_unified.thinking import AIThinkingResolution
 from fastapi.testclient import TestClient
+from turn_stream_fake import wire_turn_stream
 
 from ai_api_unified_http import clients
 from ai_api_unified_http.app import create_app
@@ -120,7 +121,7 @@ def router_client() -> MagicMock:
             cost=_report(),
         )
     )
-    return client
+    return wire_turn_stream(client)
 
 
 @pytest.fixture
@@ -133,7 +134,7 @@ def priced_client() -> MagicMock:
             text="hi", finish_reason=AIFinishReason.COMPLETE, usage=USAGE
         )
     )
-    return client
+    return wire_turn_stream(client)
 
 
 @pytest.fixture
