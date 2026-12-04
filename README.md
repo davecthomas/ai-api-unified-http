@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.40.1
+# ai-api-unified-http 1.40.2
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -966,6 +966,14 @@ client.chat.completions.create(
   are then sent as chunks: a grant key (its spend is recorded per turn), a
   deployment whose guardrails check output (a stream would skip the check),
   and `response_format` (structured output has no stream).
+  From 1.40.2 the route waits up to 10 seconds for the stream's first event
+  before it answers. An error before any output (a refused `tool_choice`,
+  media the model cannot take, a blocked input) is then the same 4xx the
+  buffered call returns; an error after output still ends the stream with
+  one error frame. A streamed response carries no `X-AI-Cost-USD` header,
+  since its cost is known only at the end: read `ai_api_unified.usd_cost` on
+  the last chunk. A routed request's closing chunks name the model that
+  answered.
 - **Cost and routing.** A chat response carries an `ai_api_unified` object
   beside OpenAI's fields: the `engine` and `model` that answered,
   `served_by_fallback`, `route_tier`, `route_method`, `thinking`, `usd_cost`,

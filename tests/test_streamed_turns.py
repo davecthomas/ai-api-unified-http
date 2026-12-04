@@ -115,11 +115,50 @@ class TestNativeTurn:
         assert ("thinking", {"text": "greet"}) in events
         assert events[-1][1]["thinking_text"] == "greet"
 
-    def test_a_failure_is_one_error_event(
+    def test_a_failure_before_any_output_is_an_http_error(
         self, client: TestClient, pooled: None, fake_client: MagicMock
     ) -> None:
+        # Raised while the route waits for the first event, so it is
+        # answered as the buffered call's failure, not as a 200 stream.
         fake_client.asend_conversation = AsyncMock(side_effect=RuntimeError("boom"))
+        response = client.post("/v1/conversations/turn", json=TURN_BODY)
+        assert response.status_code >= 500
+        assert not response.headers["content-type"].startswith("text/event-stream")
+
+    def test_a_refused_tool_choice_before_any_output_is_a_400(
+        self, client: TestClient, pooled: None, fake_client: MagicMock
+    ) -> None:
+        fake_client.asend_conversation = AsyncMock(
+            side_effect=ValueError(
+                f"claude-opus-5-5 {routes_v1._FORCED_TOOL_CHOICE} instead."
+            )
+        )
+        response = client.post(
+            "/v1/conversations/turn",
+            json={
+                **TURN_BODY,
+                "tool_choice": "lookup",
+                "tools": [
+                    {
+                        "name": "lookup",
+                        "description": "d",
+                        "input_schema": {"type": "object"},
+                    }
+                ],
+            },
+        )
+        assert response.status_code == 400
+
+    def test_a_failure_after_output_is_one_error_event(
+        self, client: TestClient, pooled: None, fake_client: MagicMock
+    ) -> None:
+        async def _fails_midway(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+            yield AIConversationStreamEvent(text="hello")
+            raise RuntimeError("boom")
+
+        fake_client.asend_conversation_streaming = _fails_midway
         events = _events(client.post("/v1/conversations/turn", json=TURN_BODY).text)
+        assert events[0] == ("chunk", {"text": "hello"})
         assert events[-1][0] == "error"
         assert events[-1][1]["error"] == "stream_failed"
         # The type only, never the message, which can quote the prompt.
@@ -234,6 +273,10 @@ def _fast_keepalive(events: AsyncIterator[Any]) -> AsyncIterator[Any]:
     return turn_streaming.with_keepalive(events, heartbeat_seconds=0.01)
 
 
+async def _fast_peek(events: AsyncIterator[Any]) -> AsyncIterator[Any]:
+    return await turn_streaming.peek_first_event(events, seconds=0.001)
+
+
 class TestKeepaliveAndDisconnect:
     def test_a_silent_stream_gets_keepalives(
         self, client: TestClient, pooled: None, fake_client: MagicMock
@@ -243,7 +286,10 @@ class TestKeepaliveAndDisconnect:
             yield AIConversationStreamEvent(turn=TURN)
 
         fake_client.asend_conversation_streaming = _slow
-        with patch.object(routes_v1, "with_keepalive", _fast_keepalive):
+        with (
+            patch.object(routes_v1, "with_keepalive", _fast_keepalive),
+            patch.object(routes_v1, "peek_first_event", _fast_peek),
+        ):
             events = _events(client.post("/v1/conversations/turn", json=TURN_BODY).text)
         assert events[0] == (":", ": keepalive")
         assert events[-1][0] == "done"
