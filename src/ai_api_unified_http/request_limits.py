@@ -34,27 +34,61 @@ MAX_REQUEST_BYTES_ENV: Final[str] = "HTTP_MAX_REQUEST_BYTES"
 # interesting way to spend someone else's provider budget.
 DEFAULT_MAX_REQUEST_BYTES: Final[int] = 1_048_576
 
+# Largest accepted body on the routes that take images, PDFs, and files.
+MAX_MEDIA_REQUEST_BYTES_ENV: Final[str] = "HTTP_MAX_MEDIA_REQUEST_BYTES"
+# 28 MiB: the library takes up to 20 MB of media inline per message, which
+# base64 grows by a third (about 26.7 MiB), plus the JSON around it.
+DEFAULT_MAX_MEDIA_REQUEST_BYTES: Final[int] = 28 * 1_048_576
+# The routes whose bodies may carry media, so they get the media limit.
+MEDIA_PATHS: Final[frozenset[str]] = frozenset(
+    {
+        "/v1/completions",
+        "/v1/structured",
+        "/v1/conversations/turn",
+        "/openai/v1/chat/completions",
+        "/openai/v1/responses",
+    }
+)
+
 _METHODS_WITH_BODIES: Final[frozenset[str]] = frozenset({"POST", "PUT", "PATCH"})
 
 logger: Final[logging.Logger] = logging.getLogger(__name__)
 
 
-def max_request_bytes() -> int:
-    """Return the configured body ceiling in bytes, or 0 when disabled."""
-    raw: str = os.environ.get(
-        MAX_REQUEST_BYTES_ENV, str(DEFAULT_MAX_REQUEST_BYTES)
-    ).strip()
+def _env_bytes(name: str, default: int) -> int:
+    """A byte count from the environment, or the default when unset or bad."""
+    raw: str = os.environ.get(name, str(default)).strip()
     try:
         value: int = int(raw)
     except ValueError:
         logger.warning(
-            "%s=%r is not an integer; falling back to %s",
-            MAX_REQUEST_BYTES_ENV,
-            raw,
-            DEFAULT_MAX_REQUEST_BYTES,
+            "%s=%r is not an integer; falling back to %s", name, raw, default
         )
-        return DEFAULT_MAX_REQUEST_BYTES
+        return default
     return max(value, 0)
+
+
+def max_request_bytes() -> int:
+    """Return the configured body ceiling in bytes, or 0 when disabled."""
+    return _env_bytes(MAX_REQUEST_BYTES_ENV, DEFAULT_MAX_REQUEST_BYTES)
+
+
+def max_media_request_bytes() -> int:
+    """Return the body ceiling for media routes, never below the general one."""
+    general: int = max_request_bytes()
+    media: int = _env_bytes(
+        MAX_MEDIA_REQUEST_BYTES_ENV, DEFAULT_MAX_MEDIA_REQUEST_BYTES
+    )
+    if general == 0:
+        return 0
+    return max(media, general)
+
+
+def limit_for(path: str) -> tuple[int, str]:
+    """The body ceiling for one path, and the setting that raises it."""
+    if path in MEDIA_PATHS:
+        return max_media_request_bytes(), MAX_MEDIA_REQUEST_BYTES_ENV
+    return max_request_bytes(), MAX_REQUEST_BYTES_ENV
 
 
 class RequestSizeLimitMiddleware:
@@ -69,7 +103,11 @@ class RequestSizeLimitMiddleware:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Check the declared or counted length, then pass the request along."""
-        limit: int = max_request_bytes()
+        limit: int
+        setting: str
+        limit, setting = (
+            limit_for(scope.get("path", "")) if scope["type"] == "http" else (0, "")
+        )
         if (
             scope["type"] != "http"
             or limit == 0
@@ -90,7 +128,7 @@ class RequestSizeLimitMiddleware:
                 )(scope, receive, send)
                 return
             if declared > limit:
-                await _too_large(scope, declared, limit)(scope, receive, send)
+                await _too_large(scope, declared, limit, setting)(scope, receive, send)
                 return
             await self.app(scope, receive, send)
             return
@@ -106,7 +144,7 @@ class RequestSizeLimitMiddleware:
                 break
             received += len(message.get("body", b""))
             if received > limit:
-                await _too_large(scope, received, limit, bool_counted=True)(
+                await _too_large(scope, received, limit, setting, bool_counted=True)(
                     scope, receive, send
                 )
                 return
@@ -124,7 +162,7 @@ class RequestSizeLimitMiddleware:
 
 
 def _too_large(
-    scope: Scope, size: int, limit: int, bool_counted: bool = False
+    scope: Scope, size: int, limit: int, setting: str, bool_counted: bool = False
 ) -> JSONResponse:
     """Log and build the 413 for a body over the limit."""
     logger.warning(
@@ -142,7 +180,7 @@ def _too_large(
         (
             f"Request body is {described} bytes, over the limit of "
             f"{limit}. Split the work across calls, or raise "
-            f"{MAX_REQUEST_BYTES_ENV} on the deployment."
+            f"{setting} on the deployment."
         ),
     )
 

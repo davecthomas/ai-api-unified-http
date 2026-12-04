@@ -262,6 +262,58 @@ class TestRequestSize:
         assert client.get("/health").status_code == 200
 
 
+class TestMediaRequestSize:
+    """Routes that take images and files get a larger ceiling than the rest."""
+
+    def test_a_media_route_takes_a_body_over_the_general_limit(
+        self, monkeypatch: pytest.MonkeyPatch, client: TestClient
+    ) -> None:
+        monkeypatch.setenv(request_limits.MAX_REQUEST_BYTES_ENV, "500")
+        response = client.post(
+            "/v1/conversations/turn",
+            json={"system_prompt": "s", "messages": [], "pad": "A" * 5_000},
+            headers={"Authorization": f"Bearer {GOOD_KEY}"},
+        )
+        assert response.status_code != 413
+        # The same body on a route without media is refused.
+        response = client.post(
+            PATH,
+            json={"engine": "claude", "prompt": "A" * 5_000},
+            headers={"Authorization": f"Bearer {GOOD_KEY}"},
+        )
+        assert response.status_code == 413
+
+    def test_a_media_route_refuses_past_its_own_limit_and_names_it(
+        self, monkeypatch: pytest.MonkeyPatch, client: TestClient
+    ) -> None:
+        monkeypatch.setenv(request_limits.MAX_REQUEST_BYTES_ENV, "500")
+        monkeypatch.setenv(request_limits.MAX_MEDIA_REQUEST_BYTES_ENV, "2000")
+        response = client.post(
+            "/openai/v1/chat/completions",
+            json={"model": "claude", "messages": [], "pad": "A" * 5_000},
+        )
+        assert response.status_code == 413
+        # In OpenAI's error shape on the OpenAI-compatible routes.
+        assert (
+            request_limits.MAX_MEDIA_REQUEST_BYTES_ENV
+            in response.json()["error"]["message"]
+        )
+
+    def test_the_media_limit_never_falls_below_the_general_one(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(request_limits.MAX_REQUEST_BYTES_ENV, "50000000")
+        monkeypatch.setenv(request_limits.MAX_MEDIA_REQUEST_BYTES_ENV, "1000")
+        assert request_limits.max_media_request_bytes() == 50_000_000
+        # Zero for the general limit turns the guard off everywhere.
+        monkeypatch.setenv(request_limits.MAX_REQUEST_BYTES_ENV, "0")
+        assert request_limits.max_media_request_bytes() == 0
+        assert request_limits.limit_for("/v1/completions")[0] == 0
+
+    def test_the_default_media_limit_fits_twenty_megabytes_of_base64(self) -> None:
+        assert request_limits.DEFAULT_MAX_MEDIA_REQUEST_BYTES > 20 * 1024 * 1024 * 4 / 3
+
+
 def _chunked(body: bytes, size: int = 100):
     """Yield the body in pieces, so the client sends it with no length."""
     for start in range(0, len(body), size):

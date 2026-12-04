@@ -176,23 +176,60 @@ class TestAttachmentsReachTheProvider:
 class TestTheLibraryOwnsThePolicy:
     """Which types are acceptable is the library's call, not a list here."""
 
-    def test_a_pdf_is_refused_with_the_librarys_own_reason(
+    def test_a_pdf_goes_on_the_conversation_call(
         self, client: TestClient, fake_client: MagicMock, store
     ) -> None:
-        # The library allows images only today. The service must surface that
-        # as the caller's 400 rather than letting a ValueError become a 500.
+        # The prompt call takes images only; a PDF (or a text file) goes as
+        # one user message of the library's neutral media parts.
+        from ai_api_unified import AIFinishReason, AITurnResult
+
+        fake_client.asend_conversation = AsyncMock(
+            return_value=AITurnResult(
+                text="it renews yearly", finish_reason=AIFinishReason.COMPLETE
+            )
+        )
         with _pooled(fake_client):
             response = client.post(
                 PATH,
                 json={
                     "engine": "claude",
                     "prompt": "summarise",
+                    "system_prompt": "Be brief.",
+                    "attachments": [{"mime_type": "application/pdf", "data": PNG_B64}],
+                },
+                headers=_auth(),
+            )
+        assert response.status_code == 200, response.text
+        assert response.json()["text"] == "it renews yearly"
+        system, messages = fake_client.asend_conversation.await_args.args
+        assert system == "Be brief."
+        assert messages == [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "summarise"},
+                    {"type": "media", "mime_type": "application/pdf", "data": PNG_B64},
+                ],
+            }
+        ]
+        fake_client.asend_prompt_with_result.assert_not_awaited()
+
+    def test_a_streamed_pdf_is_refused_for_now(
+        self, client: TestClient, fake_client: MagicMock, store
+    ) -> None:
+        with _pooled(fake_client):
+            response = client.post(
+                PATH,
+                json={
+                    "engine": "claude",
+                    "prompt": "summarise",
+                    "stream": True,
                     "attachments": [{"mime_type": "application/pdf", "data": PNG_B64}],
                 },
                 headers=_auth(),
             )
         assert response.status_code == 400
-        fake_client.asend_prompt_with_result.assert_not_awaited()
+        assert "stream false" in response.json()["detail"]
 
     def test_an_unclassifiable_mime_type_is_400(
         self, client: TestClient, fake_client: MagicMock, store
@@ -209,8 +246,9 @@ class TestTheLibraryOwnsThePolicy:
                 },
                 headers=_auth(),
             )
+        # The library's own reason, naming the type and what it takes.
         assert response.status_code == 400
-        assert "mime_type" in response.json()["detail"]
+        assert "application/x-widget" in response.json()["detail"]
 
     def test_the_service_holds_no_allowlist_of_its_own(self) -> None:
         # If this ever grows into a copy of the library's policy, the two will

@@ -47,7 +47,11 @@ from .otel_setup import (
     warn_on_unstructured_library_logs,
 )
 from .rate_limit import RateLimitMiddleware, rate_limit, window_seconds
-from .request_limits import RequestSizeLimitMiddleware, max_request_bytes
+from .request_limits import (
+    RequestSizeLimitMiddleware,
+    max_media_request_bytes,
+    max_request_bytes,
+)
 from .routes_admin import router as admin_router
 from .routes_costs import router as costs_router
 from .routes_profiles import router as profiles_router
@@ -174,7 +178,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     body_limit: int = max_request_bytes()
     if body_limit:
-        logging.getLogger(__name__).info("max request body: %s bytes", body_limit)
+        logging.getLogger(__name__).info(
+            "max request body: %s bytes, %s on routes that take media",
+            body_limit,
+            max_media_request_bytes(),
+        )
     else:
         logging.getLogger(__name__).warning(
             "request size limiting is DISABLED; one call can carry any payload"
