@@ -533,3 +533,72 @@ class TestOpenAICompatibleGrantKey:
             headers={"X-Caller-Id": "forged"},
         )
         assert seen["caller_id"] == "runs:team-7"
+
+
+class TestSpendHoldsUnderFailureAndConcurrency:
+    def test_a_billed_failure_counts_against_the_limit(
+        self,
+        app: FastAPI,
+        issuer: TestClient,
+        fake_client: MagicMock,
+        pooled: MagicMock,
+    ) -> None:
+        from types import SimpleNamespace
+
+        from ai_api_unified import AiProviderRequestError
+
+        async def billed_then_failed(*args: Any, **kwargs: Any) -> Any:
+            # The library meters the call, then raises with the report on
+            # the exception, as for a Claude turn cut off mid tool call.
+            error = AiProviderRequestError("tool call input is incomplete")
+            error.cost = SimpleNamespace(total_usd=Decimal("0.003"))
+            raise error
+
+        fake_client.asend_conversation = AsyncMock(side_effect=billed_then_failed)
+        grant = _grant(issuer, spend_limit_usd="0.005")
+        sandbox = _client(app, grant["grant_key"])
+        assert sandbox.post(TURN, json=TURN_BODY).status_code == 502
+        assert sandbox.post(TURN, json=TURN_BODY).status_code == 502
+        # $0.006 charged: the third turn is refused without a provider call.
+        assert sandbox.post(TURN, json=TURN_BODY).status_code == 402
+        assert fake_client.asend_conversation.await_count == 2
+        spent = issuer.get(f"{GRANTS}/{grant['run_id']}").json()["spent_usd"]
+        assert Decimal(spent) == Decimal("0.006")
+
+    def test_a_run_takes_one_turn_at_a_time(
+        self,
+        app: FastAPI,
+        issuer: TestClient,
+        fake_client: MagicMock,
+        pooled: MagicMock,
+    ) -> None:
+        import httpx
+
+        answered = fake_client.asend_conversation.side_effect
+
+        async def slow(*args: Any, **kwargs: Any) -> Any:
+            await asyncio.sleep(0.2)
+            return await answered(*args, **kwargs)
+
+        fake_client.asend_conversation = AsyncMock(side_effect=slow)
+        grant = _grant(issuer, spend_limit_usd=str(TURN_COST))
+
+        async def burst() -> list[int]:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://t",
+                headers={"Authorization": f"Bearer {grant['grant_key']}"},
+            ) as client:
+                responses = await asyncio.gather(
+                    *[client.post(TURN, json=TURN_BODY) for _ in range(10)]
+                )
+            return [response.status_code for response in responses]
+
+        codes: list[int] = asyncio.run(burst())
+        assert codes.count(200) == 1
+        assert codes.count(429) == 9
+        spent = issuer.get(f"{GRANTS}/{grant['run_id']}").json()["spent_usd"]
+        assert Decimal(spent) == TURN_COST
+        # The slot is free again once the turn ends; the limit now refuses.
+        sandbox = _client(app, grant["grant_key"])
+        assert sandbox.post(TURN, json=TURN_BODY).status_code == 402

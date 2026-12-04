@@ -65,6 +65,7 @@ from .media_limits import TextTooLargeError, check_text_within_limit
 from .profiles import ProfileScope
 from .routes_v1 import (
     _FORCED_TOOL_CHOICE,
+    _charged_on_failure,
     _client_for,
     _embed_batch,
     _expand_conversation_tokens,
@@ -1003,14 +1004,18 @@ async def chat_completions(
     finish: str
     result: Any
     if schema is not None:
-        result = await client.asend_structured_output(
-            None,
-            response_schema=schema,
-            system_prompt=system_prompt or None,
-            messages=history,
-            **({"max_response_tokens": max_tokens} if max_tokens else {}),
-            provider_options=_provider_options(request),
-            **_temperature_kwargs(request),
+        result = await _charged_on_failure(
+            client.asend_structured_output(
+                None,
+                response_schema=schema,
+                system_prompt=system_prompt or None,
+                messages=history,
+                **({"max_response_tokens": max_tokens} if max_tokens else {}),
+                provider_options=_provider_options(request),
+                **_temperature_kwargs(request),
+            ),
+            store,
+            grant,
         )
         message = {
             "role": "assistant",
@@ -1021,14 +1026,18 @@ async def chat_completions(
         finish = _finish_reason(result.finish_reason.value)
     else:
         try:
-            result = await client.asend_conversation(
-                system_prompt,
-                history,
-                tools=tools,
-                tool_choice=tool_choice,
-                max_response_tokens=max_tokens,
-                provider_options=_provider_options(request),
-                **_temperature_kwargs(request),
+            result = await _charged_on_failure(
+                client.asend_conversation(
+                    system_prompt,
+                    history,
+                    tools=tools,
+                    tool_choice=tool_choice,
+                    max_response_tokens=max_tokens,
+                    provider_options=_provider_options(request),
+                    **_temperature_kwargs(request),
+                ),
+                store,
+                grant,
             )
         except ValueError as error:
             if tool_choice is None or _FORCED_TOOL_CHOICE not in str(error):

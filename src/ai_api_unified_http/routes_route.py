@@ -33,13 +33,32 @@ logger: Final[logging.Logger] = logging.getLogger(__name__)
 
 
 def _router_config(document: dict[str, Any]) -> AIRouterConfig:
-    """The validated router document, or a 400 naming what is wrong."""
+    """The validated router document, or a 400 naming what is wrong.
+
+    The classifier and its fallbacks are built on this service's keys or a
+    profile's, so the document may not point them at another host: a
+    caller's base_url would receive those keys.
+    """
     try:
-        return AIRouterConfig.model_validate(document)
+        config: AIRouterConfig = AIRouterConfig.model_validate(document)
     except (ValidationError, ValueError) as error:
         raise HTTPException(
             status_code=400, detail=f"The router document is invalid: {error}"
         ) from error
+    classifier: Any = config.classifier
+    if classifier is not None and (
+        classifier.base_url
+        or any(fallback.base_url for fallback in classifier.fallbacks)
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "The router document may not set base_url on the classifier "
+                "or its fallbacks: they run on this service's keys or the "
+                "profile's. Configure a custom endpoint in a model profile."
+            ),
+        )
+    return config
 
 
 def _build(config: AIRouterConfig, scope: ProfileScope | None) -> AiRouteClassifier:

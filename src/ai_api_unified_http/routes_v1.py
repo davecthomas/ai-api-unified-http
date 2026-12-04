@@ -14,7 +14,7 @@ import base64
 import binascii
 import logging
 from collections import Counter
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Iterator
 from decimal import Decimal
 from functools import partial
 from typing import Any
@@ -1307,8 +1307,10 @@ async def conversation_turn(
             headers=SSE_HEADERS,
         )
     try:
-        turn = await client.asend_conversation(
-            request.system_prompt, messages, **call_kwargs
+        turn = await _charged_on_failure(
+            client.asend_conversation(request.system_prompt, messages, **call_kwargs),
+            store,
+            grant,
         )
     except ValueError as error:
         # Some models refuse any forced tool choice, and the library says so
@@ -1448,6 +1450,22 @@ def _turn_response(
         served_by_fallback=route.served_by_fallback,
         run_grant=run_spend,
     )
+
+
+async def _charged_on_failure(
+    call: Awaitable[Any], store: RunGrantStore | None, grant: RunGrant | None
+) -> Any:
+    """Await a grant turn's provider call; if it raises, charge the run first.
+
+    A turn that fails after the provider billed it (a truncated tool call,
+    an output guardrail block) still costs the run what the library metered.
+    """
+    try:
+        return await call
+    except BaseException as error:
+        if store is not None and grant is not None:
+            await store.charge_failed_turn(grant, error)
+        raise
 
 
 async def _record_run_spend(

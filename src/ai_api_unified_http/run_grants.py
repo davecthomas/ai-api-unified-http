@@ -35,8 +35,10 @@ issued by one must be readable by the others. The store is optional: without
 
 Spend is counted in whole picodollars (10^-12 USD) with `INCRBY`, so the
 running total is exact. A turn's cost is known only after the provider
-answers, so the check happens before each turn: a run can pass its limit by
-the cost of the turns already in flight when it crossed, never by more.
+answers, so the check happens before each turn. A run has one turn in flight
+at a time (a second gets 429), so it passes its limit by at most one turn. A
+turn that fails after the provider billed it is charged what the library
+metered for it, so failures count against the limit too.
 """
 
 import hashlib
@@ -73,6 +75,9 @@ GRANT_KEY_PATHS: Final[frozenset[str]] = frozenset(
 )
 
 MAX_TTL_SECONDS: Final[int] = 24 * 60 * 60
+# Longest a run's turn slot is held. A turn ends well before this; the expiry
+# only frees a slot a crashed instance never released.
+TURN_SLOT_SECONDS: Final[int] = 15 * 60
 _REDIS_TIMEOUT_SECONDS: Final[float] = 2.0
 _PICODOLLARS_PER_USD: Final[int] = 10**12
 
@@ -246,6 +251,58 @@ class RunGrantStore:
 
     def _spend(self, run_id: str) -> str:
         return f"{self._prefix}grant-spend:{run_id}"
+
+    def _turn(self, run_id: str) -> str:
+        return f"{self._prefix}grant-turn:{run_id}"
+
+    @_store_call
+    async def begin_turn(self, grant: RunGrant) -> str | None:
+        """Take the run's one turn slot.
+
+        Every turn in flight passes the spend check before any of them has
+        been charged, so concurrent turns could overshoot the limit many
+        times over. With one slot, a run passes its limit by at most one turn.
+
+        Returns:
+            str | None: A token for end_turn, or None when a turn is already
+                in flight.
+        """
+        token: str = secrets.token_urlsafe(16)
+        seconds: int = max(
+            1, min(TURN_SLOT_SECONDS, grant.expires_at - int(time.time()))
+        )
+        taken: Any = await self._redis.set(
+            self._turn(grant.run_id), token, nx=True, ex=seconds
+        )
+        return token if taken else None
+
+    @_store_call
+    async def end_turn(self, grant: RunGrant, token: str) -> None:
+        """Free the run's turn slot, if this turn still holds it."""
+        raw: str | bytes | None = await self._redis.get(self._turn(grant.run_id))
+        held: str | None = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+        if held == token:
+            await self._redis.delete(self._turn(grant.run_id))
+
+    async def charge_failed_turn(self, grant: RunGrant, error: BaseException) -> None:
+        """Add what the library metered for a turn that raised.
+
+        The library attaches the request's cost report to the exception
+        (`error.cost`). A turn that fails after the provider billed it, such
+        as a truncated tool call or an output guardrail block, would
+        otherwise cost the run nothing, and the next turn would pass the
+        limit check again.
+        """
+        report: Any = getattr(error, "cost", None)
+        total: Any = getattr(report, "total_usd", None)
+        if total is None or Decimal(str(total)) <= 0:
+            return
+        try:
+            await self.add_spend(grant, usd_to_picodollars(Decimal(str(total))))
+        except RunGrantStoreUnavailableError:
+            logger.error(
+                "run %s: could not charge a failed turn's $%s", grant.run_id, total
+            )
 
     @_store_call
     async def ping(self) -> None:
