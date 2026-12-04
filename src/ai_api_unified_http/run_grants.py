@@ -56,7 +56,7 @@ from functools import wraps
 from typing import Any, Final, ParamSpec, TypeVar
 
 from redis.asyncio import Redis
-from redis.exceptions import RedisError
+from redis.exceptions import RedisError, WatchError
 
 REDIS_URL_ENV: Final[str] = "HTTP_REDIS_URL"
 REDIS_PREFIX_ENV: Final[str] = "HTTP_REDIS_PREFIX"
@@ -75,9 +75,12 @@ GRANT_KEY_PATHS: Final[frozenset[str]] = frozenset(
 )
 
 MAX_TTL_SECONDS: Final[int] = 24 * 60 * 60
-# Longest a run's turn slot is held. A turn ends well before this; the expiry
-# only frees a slot a crashed instance never released.
-TURN_SLOT_SECONDS: Final[int] = 15 * 60
+# How long a run's turn slot lives unless renewed. The instance serving the
+# turn renews it every TURN_RENEW_SECONDS, so a long turn keeps it, and a slot
+# an instance never released (it crashed, or Redis failed at the release)
+# frees itself within this.
+TURN_SLOT_SECONDS: Final[int] = 30
+TURN_RENEW_SECONDS: Final[float] = 10.0
 _REDIS_TIMEOUT_SECONDS: Final[float] = 2.0
 _PICODOLLARS_PER_USD: Final[int] = 10**12
 
@@ -268,21 +271,49 @@ class RunGrantStore:
                 in flight.
         """
         token: str = secrets.token_urlsafe(16)
-        seconds: int = max(
-            1, min(TURN_SLOT_SECONDS, grant.expires_at - int(time.time()))
-        )
         taken: Any = await self._redis.set(
-            self._turn(grant.run_id), token, nx=True, ex=seconds
+            self._turn(grant.run_id), token, nx=True, ex=TURN_SLOT_SECONDS
         )
         return token if taken else None
 
     @_store_call
+    async def renew_turn(self, grant: RunGrant, token: str) -> bool:
+        """Extend the slot while the turn runs; False if it is no longer held."""
+        return await self._if_held(grant, token, renew=True)
+
+    @_store_call
     async def end_turn(self, grant: RunGrant, token: str) -> None:
         """Free the run's turn slot, if this turn still holds it."""
-        raw: str | bytes | None = await self._redis.get(self._turn(grant.run_id))
-        held: str | None = raw.decode("utf-8") if isinstance(raw, bytes) else raw
-        if held == token:
-            await self._redis.delete(self._turn(grant.run_id))
+        await self._if_held(grant, token, renew=False)
+
+    async def _if_held(self, grant: RunGrant, token: str, *, renew: bool) -> bool:
+        """Renew or delete the slot only while it holds this turn's token.
+
+        Atomic (WATCH, then a transaction), so a turn whose slot expired and
+        was taken by another turn never renews or frees that turn's slot.
+        """
+        key: str = self._turn(grant.run_id)
+        async with self._redis.pipeline(transaction=True) as pipe:
+            while True:
+                try:
+                    await pipe.watch(key)
+                    raw: str | bytes | None = await pipe.get(key)
+                    held: str | None = (
+                        raw.decode("utf-8") if isinstance(raw, bytes) else raw
+                    )
+                    if held != token:
+                        await pipe.unwatch()
+                        return False
+                    pipe.multi()
+                    if renew:
+                        pipe.expire(key, TURN_SLOT_SECONDS)
+                    else:
+                        pipe.delete(key)
+                    await pipe.execute()
+                    return True
+                except WatchError:
+                    # The slot changed between the read and the write; look again.
+                    continue
 
     async def charge_failed_turn(self, grant: RunGrant, error: BaseException) -> None:
         """Add what the library metered for a turn that raised.

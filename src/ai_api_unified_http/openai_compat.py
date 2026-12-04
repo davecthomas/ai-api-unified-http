@@ -65,6 +65,7 @@ from .media_limits import TextTooLargeError, check_text_within_limit
 from .profiles import ProfileScope
 from .routes_v1 import (
     _FORCED_TOOL_CHOICE,
+    _billed_usd,
     _charged_on_failure,
     _client_for,
     _embed_batch,
@@ -1067,7 +1068,7 @@ async def chat_completions(
     if bool(getattr(result, "cache_hit", False)):
         usd_cost = "0"
     if grant is not None and store is not None:
-        await _record_run_spend(store, grant, usd_cost)
+        await _record_run_spend(store, grant, _billed_usd(result, usd_cost))
 
     completion_id: str = _completion_id()
     created: int = int(time.time())

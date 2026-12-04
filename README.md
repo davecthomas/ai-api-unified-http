@@ -220,7 +220,10 @@ and a turn's cost is known only after it. From 1.40.4 a run takes one turn at
 a time: a second turn sent while one is in flight gets 429
 `run_grant_turn_in_flight` with `Retry-After: 1`, so a run passes its limit by
 at most one turn. A turn that fails after the provider billed it (a cut-off
-tool call, an output guardrail block) is charged what it cost. A turn answered
+tool call, an output guardrail block) is charged what it cost, and every turn
+is charged the request's whole billed total, discarded attempts included. A
+turn's slot renews while it runs and frees itself within 30 seconds if an
+instance never releases it. A turn answered
 from the response cache adds nothing.
 
 More rules:

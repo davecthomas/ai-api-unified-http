@@ -602,3 +602,128 @@ class TestSpendHoldsUnderFailureAndConcurrency:
         # The slot is free again once the turn ends; the limit now refuses.
         sandbox = _client(app, grant["grant_key"])
         assert sandbox.post(TURN, json=TURN_BODY).status_code == 402
+
+
+class TestTurnSlot:
+    def test_a_long_turn_keeps_its_slot(
+        self,
+        app: FastAPI,
+        issuer: TestClient,
+        fake_client: MagicMock,
+        pooled: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import httpx
+
+        from ai_api_unified_http import auth
+
+        # A 1.5 s turn outlives a 1 s slot unless the slot is renewed.
+        monkeypatch.setattr(run_grants, "TURN_SLOT_SECONDS", 1)
+        monkeypatch.setattr(auth, "TURN_RENEW_SECONDS", 0.3)
+        answered = fake_client.asend_conversation.side_effect
+
+        async def slow(*args: Any, **kwargs: Any) -> Any:
+            await asyncio.sleep(1.5)
+            return await answered(*args, **kwargs)
+
+        fake_client.asend_conversation = AsyncMock(side_effect=slow)
+        grant = _grant(issuer, spend_limit_usd=str(TURN_COST))
+
+        async def overlapped() -> list[int]:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://t",
+                headers={"Authorization": f"Bearer {grant['grant_key']}"},
+            ) as client:
+
+                async def late() -> Any:
+                    await asyncio.sleep(1.1)
+                    return await client.post(TURN, json=TURN_BODY)
+
+                responses = await asyncio.gather(
+                    client.post(TURN, json=TURN_BODY), late()
+                )
+            return [response.status_code for response in responses]
+
+        assert asyncio.run(overlapped()) == [200, 429]
+
+    def test_a_failed_release_frees_itself(
+        self,
+        app: FastAPI,
+        issuer: TestClient,
+        store: RunGrantStore,
+        pooled: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import time
+
+        monkeypatch.setattr(run_grants, "TURN_SLOT_SECONDS", 1)
+
+        async def unreachable(*args: Any, **kwargs: Any) -> None:
+            raise run_grants.RunGrantStoreUnavailableError("down")
+
+        grant = _grant(issuer)
+        sandbox = _client(app, grant["grant_key"])
+        with patch.object(store, "end_turn", side_effect=unreachable):
+            assert sandbox.post(TURN, json=TURN_BODY).status_code == 200
+        assert sandbox.post(TURN, json=TURN_BODY).status_code == 429
+        time.sleep(1.2)
+        assert sandbox.post(TURN, json=TURN_BODY).status_code == 200
+
+    def test_a_turn_never_frees_another_turns_slot(self, store: RunGrantStore) -> None:
+        grant = run_grants.RunGrant(
+            run_id="r",
+            issuer="runs",
+            engine="claude",
+            model="m",
+            spend_limit_usd=Decimal(1),
+            expires_at=int(time_now()) + 600,
+        )
+
+        async def scenario() -> tuple[bool, bool]:
+            first: str | None = await store.begin_turn(grant)
+            assert first is not None
+            # The first slot expired and another turn took it.
+            await store.redis.delete(store._turn("r"))
+            second: str | None = await store.begin_turn(grant)
+            await store.end_turn(grant, first)
+            renewed: bool = await store.renew_turn(grant, first)
+            held: str | None = await store.redis.get(store._turn("r"))
+            return held == second, renewed
+
+        still_held, renewed = asyncio.run(scenario())
+        assert still_held and renewed is False
+
+
+def time_now() -> float:
+    import time
+
+    return time.time()
+
+
+class TestBilledTotal:
+    def test_a_turn_is_charged_the_requests_billed_total(
+        self,
+        app: FastAPI,
+        issuer: TestClient,
+        fake_client: MagicMock,
+        pooled: MagicMock,
+    ) -> None:
+        from types import SimpleNamespace
+
+        answered = fake_client.asend_conversation.side_effect
+
+        async def with_discarded_attempt(*args: Any, **kwargs: Any) -> Any:
+            turn = await answered(*args, **kwargs)
+            # A billed attempt the library discarded plus the served one.
+            object.__setattr__(
+                turn, "cost", SimpleNamespace(total_usd=Decimal("0.010"))
+            )
+            return turn
+
+        fake_client.asend_conversation = AsyncMock(side_effect=with_discarded_attempt)
+        grant = _grant(issuer)
+        sandbox = _client(app, grant["grant_key"])
+        assert sandbox.post(TURN, json=TURN_BODY).status_code == 200
+        spent = issuer.get(f"{GRANTS}/{grant['run_id']}").json()["spent_usd"]
+        assert Decimal(spent) == Decimal("0.010")

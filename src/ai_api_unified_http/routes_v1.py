@@ -1324,7 +1324,9 @@ async def conversation_turn(
     cost_fields: dict[str, Any] = _turn_cost_fields(client, route, scope, turn)
     run_spend: RunGrantSpend | None = None
     if grant is not None and store is not None:
-        run_spend = await _record_run_spend(store, grant, cost_fields["usd_cost"])
+        run_spend = await _record_run_spend(
+            store, grant, _billed_usd(turn, cost_fields["usd_cost"])
+        )
     response: ConversationTurnResponse = _turn_response(
         client, route, request, turn, cost_fields, run_spend
     )
@@ -1450,6 +1452,23 @@ def _turn_response(
         served_by_fallback=route.served_by_fallback,
         run_grant=run_spend,
     )
+
+
+def _billed_usd(result: Any, usd_cost: str | None) -> str | None:
+    """What a turn cost the run: the library's request total when higher.
+
+    usd_cost prices only the model that answered. The library's total also
+    counts attempts it billed and discarded (a fallback after invalid
+    output) and the router's classifier, all of which the run paid for.
+    """
+    if bool(getattr(result, "cache_hit", False)):
+        return usd_cost
+    total: Any = getattr(getattr(result, "cost", None), "total_usd", None)
+    if total is None:
+        return usd_cost
+    if usd_cost is None or Decimal(str(total)) > Decimal(usd_cost):
+        return str(total)
+    return usd_cost
 
 
 async def _charged_on_failure(

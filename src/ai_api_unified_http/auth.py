@@ -30,6 +30,7 @@ its signature, acts for one end user of the API key that minted it, and opens
 only the endpoints of its capabilities.
 """
 
+import asyncio
 import contextlib
 import hmac
 import logging
@@ -53,6 +54,7 @@ from .rate_limit import (
 from .routes_costs import COST_SUMMARY_PATH
 from .run_grants import (
     GRANT_KEY_PATHS,
+    TURN_RENEW_SECONDS,
     RunGrant,
     RunGrantStore,
     RunGrantStoreUnavailableError,
@@ -331,11 +333,35 @@ async def _dispatch_grant_key(
         return JSONResponse(
             status_code=429, content=body.model_dump(), headers={"Retry-After": "1"}
         )
+    renewing: asyncio.Task[None] = asyncio.create_task(
+        _renew_turn_slot(store, grant, token)
+    )
     try:
         return await call_next(request)
     finally:
-        with contextlib.suppress(RunGrantStoreUnavailableError):
-            await store.end_turn(grant, token)
+        renewing.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await renewing
+        # A missed release is not a lockout: the slot expires within
+        # TURN_SLOT_SECONDS once nothing renews it.
+        for _ in range(2):
+            try:
+                await store.end_turn(grant, token)
+                break
+            except RunGrantStoreUnavailableError:
+                continue
+
+
+async def _renew_turn_slot(store: RunGrantStore, grant: RunGrant, token: str) -> None:
+    """Keep the run's turn slot while this turn runs, however long it takes."""
+    while True:
+        await asyncio.sleep(TURN_RENEW_SECONDS)
+        try:
+            if not await store.renew_turn(grant, token):
+                return
+        except RunGrantStoreUnavailableError:
+            # The next renewal tries again; the slot outlives one miss.
+            continue
 
 
 async def _dispatch_user_token(
