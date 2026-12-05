@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.40.5
+# ai-api-unified-http 1.41.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -324,8 +324,9 @@ settings other than `credential_ref`, `completions.retry_policy` and
   `POST /v1/completions`, `/v1/structured`, `/v1/conversations/turn`, and,
   from 1.27.0, `/v1/embeddings`, `/v1/tokens/count`, `/v1/images`,
   `/v1/videos`, `/v1/speech`, `GET /v1/voices`, and the OpenAI-compatible
-  `/openai/v1/chat/completions` and `/openai/v1/embeddings`, and from 1.37.0
-  `POST /v1/route`. The profile's
+  `/openai/v1/chat/completions` and `/openai/v1/embeddings`, from 1.37.0
+  `POST /v1/route`, and from 1.41.0 `POST /v1/transcriptions` and
+  `GET /v1/transcriptions/engines`. The profile's
   current version is used. On any other endpoint, batches included, the
   header answers 400 `model_profile_not_supported`, since the call would run
   on the service's own keys.
@@ -890,6 +891,8 @@ standard runners on public repositories.
 | GET | `/v1/artifacts/{id}/content` | Stream the bytes, resumably |
 | GET | `/v1/voices` | Voices, formats, and what this engine supports |
 | POST | `/v1/speech` | Synthesize speech; returns a reference, not bytes |
+| GET | `/v1/transcriptions/engines` | Engines that transcribe, and which this caller has keys for |
+| POST | `/v1/transcriptions` | Speech to text, falling back across engines |
 | GET | `/v1/admin/cache` | Response cache counters and entries (admin key) |
 | DELETE | `/v1/admin/cache` | Clear the response cache (admin key) |
 | GET | `/health`, `/healthz` | Liveness and versions |
@@ -1533,6 +1536,36 @@ without it both endpoints answer 503 naming the setting. The shipped file sets
 `openai`, so a deployment serves voice out of the box; synthesis needs
 `OPENAI_API_KEY`, which the deploy already mounts. The deprecated
 `AI_VOICE_ENGINE` key still overrides the file.
+
+### Speech to text
+
+`POST /v1/transcriptions` turns a recording into text. It tries `openai`,
+then `google` (or the order in `engines`), and moves to the next engine when
+one rejects its key, is rate limited, is out of quota, or is down. Under a
+model profile, each engine uses the profile's key for its provider, and an
+engine the profile has no key for is skipped. With a Gemini API key the
+`google` engine transcribes through a Gemini model, so Cloud Speech-to-Text
+does not need to be enabled. Browser recordings go as they are:
+`audio/webm;codecs=opus` from Chrome and Firefox, `audio/mp4` from Safari.
+
+```bash
+curl "$BASE/v1/transcriptions/engines" -H "Authorization: Bearer $KEY" \
+  -H "X-Model-Profile: user-42"
+# -> {"engines": ["openai", "google"], "available": ["google"]}
+
+curl -X POST "$BASE/v1/transcriptions" -H "Authorization: Bearer $KEY" \
+  -H "X-Model-Profile: user-42" -H 'content-type: application/json' \
+  -d "{\"audio_base64\": \"$(base64 -i clip.webm)\", \"mime_type\": \"audio/webm;codecs=opus\", \"language\": \"en\"}"
+# -> {"text": "...", "engine": "google", "model": "gemini-3.5-flash-lite",
+#     "input_tokens": 139, "output_tokens": 11, "audio_input_tokens": 94,
+#     "attempts": []}
+```
+
+A transcript is not priced in dollars; the response carries
+`audio_seconds` or token counts where the provider reports them. Empty,
+oversized (over 19 MB), or unsupported audio answers 400 before any engine is
+called; when every engine fails, 502 names each attempt. A user token needs
+the `speech` capability.
 
 Synthesis works on the OpenAI path from library 2.24.0, which fixed the
 `AIVoiceOpenAI` defect that made it raise for every caller. The Google path

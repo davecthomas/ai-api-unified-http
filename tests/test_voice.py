@@ -370,8 +370,9 @@ class TestSurface:
         assert "/v1/voices" in paths
         assert "/v1/speech" in paths
 
-    def test_speech_to_text_is_not_claimed(self, client: TestClient) -> None:
-        # This PR is output only. The catalogue reports whether the engine can
-        # transcribe, but no endpoint offers it yet.
+    def test_speech_to_text_has_its_own_paths(self, client: TestClient) -> None:
+        # Transcription lives on /v1/transcriptions (1.41.0), across engines,
+        # not on the single configured voice engine.
         paths = client.get("/openapi.json").json()["paths"]
-        assert not [p for p in paths if "transcri" in p or "stt" in p]
+        assert "/v1/transcriptions" in paths
+        assert "/v1/transcriptions/engines" in paths

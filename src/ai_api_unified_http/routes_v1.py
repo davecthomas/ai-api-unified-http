@@ -29,13 +29,20 @@ from ai_api_unified import (
     AIPromptCacheRetention,
     AIPromptResult,
     AiProviderCapabilityUnsupportedError,
+    AISpeechToTextCandidate,
+    AiSpeechToTextFallbackError,
+    AiSpeechToTextInputError,
+    AISpeechToTextResult,
     AIThinkingLevel,
     AITool,
     AITurnResult,
     SupportedDataType,
+    aspeech_to_text_with_fallback,
     get_model_info,
+    list_speech_to_text_engines,
     media_part,
 )
+from ai_api_unified.ai_credentials import credential_provider_for_engine
 from ai_api_unified.middleware.observability_runtime import push_observability_tags
 from ai_api_unified.pricing import DICT_MODEL_INFO
 from fastapi import APIRouter, HTTPException, Request
@@ -122,6 +129,10 @@ from .schemas import (
     TokenRates,
     TokenUsage,
     ToolCall,
+    TranscriptionAttempt,
+    TranscriptionEnginesResponse,
+    TranscriptionRequest,
+    TranscriptionResponse,
     VideoRequest,
     VoiceCapabilities,
     VoiceCatalogResponse,
@@ -2359,4 +2370,143 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
         voice_id=getattr(voice, "voice_id", None),
         audio_format=getattr(audio_format, "key", None),
         duration_seconds=duration,
+    )
+
+
+# --- Speech to text ------------------------------------------------------------
+#
+# Transcription tries engines in order and moves on when one fails for a reason
+# another provider could fix (a rejected key, a rate limit, an outage). Under a
+# model profile each engine uses the profile's own key for its provider, and an
+# engine the profile holds no key for is left out; with no profile, the
+# service's own keys are used.
+
+
+def _transcription_engines(
+    scope: ProfileScope | None, requested: list[str] | None
+) -> list[str]:
+    """The engines to try, in order: requested or default, then by key.
+
+    Raises:
+        HTTPException: 400 for an engine that cannot transcribe.
+    """
+    supported: tuple[str, ...] = list_speech_to_text_engines()
+    engines: list[str] = []
+    for engine in requested or list(supported):
+        token: str = engine.strip().lower()
+        if token not in supported:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Engine {engine!r} cannot transcribe. Supported: "
+                    f"{', '.join(supported)}."
+                ),
+            )
+        if token not in engines:
+            engines.append(token)
+    if scope is None:
+        return engines
+    return [engine for engine in engines if _profile_key(scope, engine)]
+
+
+def _profile_key(scope: ProfileScope, engine: str) -> str | None:
+    """The profile's key for an engine's provider, or None."""
+    provider: str | None = credential_provider_for_engine(engine)
+    key: Any = scope.api_keys.get(provider) if provider else None
+    return key if isinstance(key, str) and key.strip() else None
+
+
+@router.get(
+    "/transcriptions/engines",
+    responses={401: {"model": ErrorResponse}},
+    summary="Engines that can transcribe, and which this caller has keys for",
+)
+async def transcription_engines(
+    http_request: Request,
+) -> TranscriptionEnginesResponse:
+    """Report which engines can turn speech into text for this caller.
+
+    Returns:
+        TranscriptionEnginesResponse: Every supported engine, and the ones
+            this caller can use. Under a profile, that is the ones it holds a
+            key for; with none, every supported engine, since the service's
+            own keys are not checked here.
+    """
+    scope: ProfileScope | None = await _profile_scope(http_request, None, "voice")
+    return TranscriptionEnginesResponse(
+        engines=list(list_speech_to_text_engines()),
+        available=_transcription_engines(scope, None),
+    )
+
+
+@router.post(
+    "/transcriptions",
+    responses={
+        400: {"model": ErrorResponse},
+        401: {"model": ErrorResponse},
+        502: {"model": ErrorResponse},
+    },
+    summary="Turn recorded speech into text, falling back across engines",
+)
+async def transcriptions(
+    http_request: Request, request: TranscriptionRequest
+) -> TranscriptionResponse:
+    """Transcribe a recording on the first engine that succeeds.
+
+    Args:
+        http_request: The incoming request, read for the caller's profile.
+        request: The recording, its MIME type, and optional language and
+            engine order.
+
+    Returns:
+        TranscriptionResponse: The text, the engine and model that produced
+            it, usage where the provider reports it, and the engines that
+            failed first.
+
+    Raises:
+        HTTPException: 400 for bad audio, an unknown engine, or a profile with
+            no key for any engine; 502 when every engine failed.
+    """
+    scope: ProfileScope | None = await _profile_scope(http_request, None, "voice")
+    engines: list[str] = _transcription_engines(scope, request.engines)
+    if not engines:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "This profile holds no key for an engine that can transcribe. "
+                f"Add a key for one of: {', '.join(list_speech_to_text_engines())}."
+            ),
+        )
+    try:
+        audio: bytes = base64.b64decode(request.audio_base64, validate=True)
+    except (binascii.Error, ValueError) as error:
+        raise HTTPException(
+            status_code=400, detail=f"audio_base64 is not valid base64: {error}"
+        ) from error
+    candidates: list[AISpeechToTextCandidate] = [
+        AISpeechToTextCandidate(
+            engine=engine,
+            api_key=_profile_key(scope, engine) if scope is not None else None,
+        )
+        for engine in engines
+    ]
+    try:
+        result: AISpeechToTextResult = await aspeech_to_text_with_fallback(
+            audio, request.mime_type, candidates, language=request.language
+        )
+    except AiSpeechToTextInputError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    except AiSpeechToTextFallbackError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+    return TranscriptionResponse(
+        text=result.text,
+        engine=result.engine,
+        model=result.model,
+        audio_seconds=result.audio_seconds,
+        audio_input_tokens=result.audio_input_tokens,
+        input_tokens=result.input_tokens,
+        output_tokens=result.output_tokens,
+        attempts=[
+            TranscriptionAttempt(**attempt.model_dump()) for attempt in result.attempts
+        ],
     )
