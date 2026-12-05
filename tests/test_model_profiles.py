@@ -25,6 +25,7 @@ from ai_api_unified import (
     AiFallbackReason,
     AIFinishReason,
     AiProviderRequestError,
+    AISpeechToTextResult,
     AITokenUsage,
     AITurnResult,
 )
@@ -1150,3 +1151,66 @@ class TestEveryCapability:
         assert body["error"] == "profile_credential_invalid"
         assert body["credential_ref"] == "user-42-aws"
         assert "AKIA0000" not in response.text
+
+
+# --- Speech to text under a profile (1.41.0) -----------------------------------
+
+
+class TestTranscriptionsUnderAProfile:
+    def test_engines_report_the_keys_the_profile_holds(
+        self, issuer: TestClient, capability_profile: None
+    ) -> None:
+        response = issuer.get(
+            "/v1/transcriptions/engines", headers={PROFILE_HEADER: "user-42"}
+        )
+        assert response.status_code == 200, response.text
+        assert response.json() == {
+            "engines": ["openai", "google"],
+            "available": ["openai"],
+        }
+
+    def test_each_engine_gets_the_profiles_key_and_others_are_left_out(
+        self, issuer: TestClient, capability_profile: None
+    ) -> None:
+        seen: dict[str, Any] = {}
+
+        async def transcribe(audio: bytes, mime: str, candidates: Any, **kw: Any):
+            seen["candidates"] = list(candidates)
+            return AISpeechToTextResult(text="hi", engine="openai", model="m")
+
+        with patch(
+            "ai_api_unified_http.routes_v1.aspeech_to_text_with_fallback",
+            side_effect=transcribe,
+        ):
+            response = issuer.post(
+                "/v1/transcriptions",
+                json={
+                    "audio_base64": base64.b64encode(b"audio").decode(),
+                    "mime_type": "audio/webm",
+                },
+                headers={PROFILE_HEADER: "user-42"},
+            )
+        assert response.status_code == 200, response.text
+        assert [(c.engine, c.api_key) for c in seen["candidates"]] == [
+            ("openai", USER_OPENAI_KEY)
+        ]
+        _assert_no_secret(response.text)
+
+    def test_a_profile_with_no_usable_key_is_refused_before_any_call(
+        self, issuer: TestClient, capability_profile: None
+    ) -> None:
+        with patch(
+            "ai_api_unified_http.routes_v1.aspeech_to_text_with_fallback"
+        ) as transcribe:
+            response = issuer.post(
+                "/v1/transcriptions",
+                json={
+                    "audio_base64": base64.b64encode(b"audio").decode(),
+                    "mime_type": "audio/webm",
+                    "engines": ["google"],
+                },
+                headers={PROFILE_HEADER: "user-42"},
+            )
+        assert response.status_code == 400
+        assert "no key" in response.json()["detail"]
+        assert not transcribe.called

@@ -78,7 +78,13 @@ CAPABILITY_ROUTES: Final[dict[str, frozenset[tuple[str, str]]]] = {
         {("POST", "/v1/videos"), ("GET", "/v1/videos/"), ("GET", "/v1/artifacts/")}
     ),
     "speech": frozenset(
-        {("POST", "/v1/speech"), ("GET", "/v1/voices"), ("GET", "/v1/artifacts/")}
+        {
+            ("POST", "/v1/speech"),
+            ("GET", "/v1/voices"),
+            ("GET", "/v1/artifacts/"),
+            ("POST", "/v1/transcriptions"),
+            ("GET", "/v1/transcriptions/engines"),
+        }
     ),
 }
 _ALWAYS_OPEN: Final[frozenset[tuple[str, str]]] = frozenset(

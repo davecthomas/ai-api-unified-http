@@ -707,6 +707,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/transcriptions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Turn recorded speech into text, falling back across engines
+         * @description Transcribe a recording on the first engine that succeeds.
+         *
+         *     Args:
+         *         http_request: The incoming request, read for the caller's profile.
+         *         request: The recording, its MIME type, and optional language and
+         *             engine order.
+         *
+         *     Returns:
+         *         TranscriptionResponse: The text, the engine and model that produced
+         *             it, usage where the provider reports it, and the engines that
+         *             failed first.
+         *
+         *     Raises:
+         *         HTTPException: 400 for bad audio, an unknown engine, or a profile with
+         *             no key for any engine; 502 when every engine failed.
+         */
+        post: operations["transcriptions_v1_transcriptions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/transcriptions/engines": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Engines that can transcribe, and which this caller has keys for
+         * @description Report which engines can turn speech into text for this caller.
+         *
+         *     Returns:
+         *         TranscriptionEnginesResponse: Every supported engine, and the ones
+         *             this caller can use. Under a profile, that is the ones it holds a
+         *             key for; with none, every supported engine, since the service's
+         *             own keys are not checked here.
+         */
+        get: operations["transcription_engines_v1_transcriptions_engines_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/user-tokens": {
         parameters: {
             query?: never;
@@ -2599,6 +2659,94 @@ export interface components {
             strict: boolean;
         };
         /**
+         * TranscriptionAttempt
+         * @description An engine that failed before the next one was tried.
+         */
+        TranscriptionAttempt: {
+            /** Engine */
+            engine: string;
+            /** Error Type */
+            error_type: string;
+            /** Fallback Reason */
+            fallback_reason?: string | null;
+            /** Message */
+            message: string;
+            /** Model */
+            model: string;
+            /** Status Code */
+            status_code?: number | null;
+        };
+        /**
+         * TranscriptionEnginesResponse
+         * @description Which engines can transcribe, and which this caller has keys for.
+         */
+        TranscriptionEnginesResponse: {
+            /**
+             * Available
+             * @description The engines this caller can use, in order: under a profile, the ones it holds a key for; transcription is on when this is not empty.
+             */
+            available: string[];
+            /**
+             * Engines
+             * @description Every engine that supports it, in order.
+             */
+            engines: string[];
+        };
+        /**
+         * TranscriptionRequest
+         * @description Recorded audio to turn into text.
+         *
+         *     The engines are tried in order. Under a model profile, only engines the
+         *     profile holds a key for are tried; with none, the service's own keys.
+         */
+        TranscriptionRequest: {
+            /**
+             * Audio Base64
+             * @description The recording, base64-encoded.
+             */
+            audio_base64: string;
+            /**
+             * Engines
+             * @description Engines to try, in order. Omit for the default order (`openai`, then `google`).
+             */
+            engines?: string[] | null;
+            /**
+             * Language
+             * @description Optional language hint, e.g. `en` or `en-US`.
+             */
+            language?: string | null;
+            /**
+             * Mime Type
+             * @description The recording's type as the browser reports it, e.g. `audio/webm;codecs=opus` or Safari's `audio/mp4`.
+             */
+            mime_type: string;
+        };
+        /**
+         * TranscriptionResponse
+         * @description The transcript and which engine and model produced it.
+         */
+        TranscriptionResponse: {
+            /** Attempts */
+            attempts?: components["schemas"]["TranscriptionAttempt"][];
+            /** Audio Input Tokens */
+            audio_input_tokens?: number | null;
+            /**
+             * Audio Seconds
+             * @description Audio length, when the provider reports it.
+             */
+            audio_seconds?: number | null;
+            /** Engine */
+            engine: string;
+            /** Input Tokens */
+            input_tokens?: number | null;
+            /** Model */
+            model: string;
+            /** Output Tokens */
+            output_tokens?: number | null;
+            /** Text */
+            text: string;
+        };
+        /**
          * UserTokenRequest
          * @description Mint a short-lived token for one end user, to hand to a browser.
          */
@@ -4471,6 +4619,95 @@ export interface operations {
             };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    transcriptions_v1_transcriptions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TranscriptionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TranscriptionResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    transcription_engines_v1_transcriptions_engines_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TranscriptionEnginesResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

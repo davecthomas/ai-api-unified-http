@@ -1237,6 +1237,83 @@ class SpeechResponse(BaseModel):
     )
 
 
+# Base64 of the library's 19 MB audio limit, rounded up.
+MAX_TRANSCRIPTION_BASE64_CHARS: Final[int] = 27_000_000
+
+
+class TranscriptionRequest(BaseModel):
+    """Recorded audio to turn into text.
+
+    The engines are tried in order. Under a model profile, only engines the
+    profile holds a key for are tried; with none, the service's own keys.
+    """
+
+    audio_base64: str = Field(
+        min_length=1,
+        max_length=MAX_TRANSCRIPTION_BASE64_CHARS,
+        description="The recording, base64-encoded.",
+    )
+    mime_type: str = Field(
+        max_length=200,
+        description=(
+            "The recording's type as the browser reports it, e.g. "
+            "`audio/webm;codecs=opus` or Safari's `audio/mp4`."
+        ),
+    )
+    language: str | None = Field(
+        default=None,
+        max_length=35,
+        description="Optional language hint, e.g. `en` or `en-US`.",
+    )
+    engines: list[str] | None = Field(
+        default=None,
+        max_length=4,
+        description=(
+            "Engines to try, in order. Omit for the default order "
+            "(`openai`, then `google`)."
+        ),
+    )
+
+
+class TranscriptionAttempt(BaseModel):
+    """An engine that failed before the next one was tried."""
+
+    engine: str
+    model: str
+    error_type: str
+    message: str
+    status_code: int | None = None
+    fallback_reason: str | None = None
+
+
+class TranscriptionResponse(BaseModel):
+    """The transcript and which engine and model produced it."""
+
+    text: str
+    engine: str
+    model: str
+    audio_seconds: float | None = Field(
+        default=None, description="Audio length, when the provider reports it."
+    )
+    audio_input_tokens: int | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    attempts: list[TranscriptionAttempt] = Field(default_factory=list)
+
+
+class TranscriptionEnginesResponse(BaseModel):
+    """Which engines can transcribe, and which this caller has keys for."""
+
+    engines: list[str] = Field(description="Every engine that supports it, in order.")
+    available: list[str] = Field(
+        description=(
+            "The engines this caller can use, in order: under a profile, the "
+            "ones it holds a key for; transcription is on when this is not "
+            "empty."
+        )
+    )
+
+
 class ErrorResponse(BaseModel):
     """Uniform failure body for every error the service maps from the library.
 

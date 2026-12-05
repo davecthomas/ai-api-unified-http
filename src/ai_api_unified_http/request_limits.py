@@ -45,6 +45,8 @@ MEDIA_PATHS: Final[frozenset[str]] = frozenset(
         "/v1/completions",
         "/v1/structured",
         "/v1/conversations/turn",
+        # Recorded audio, base64-encoded; the library refuses over 19 MB.
+        "/v1/transcriptions",
         "/openai/v1/chat/completions",
         "/openai/v1/responses",
     }
