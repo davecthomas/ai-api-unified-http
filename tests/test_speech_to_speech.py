@@ -24,6 +24,7 @@ import fakeredis
 import pytest
 from ai_api_unified import AiFallbackReason, AiModelDeniedError, AiProviderRequestError
 from ai_api_unified.ai_base import AIToolCall
+from ai_api_unified.ai_provider_exceptions import AiProviderDependencyUnavailableError
 from ai_api_unified.speech_to_speech import (
     SESSION_END_IDLE,
     SESSION_END_TIME_LIMIT,
@@ -466,6 +467,22 @@ class TestStart:
             error, close = _refused(ws)
         assert (error["code"], close) == (code, 1011)
         assert session_slots._local._held == {}
+
+    def test_a_build_without_the_speech_sdk_says_so(
+        self, client: TestClient, factory: MagicMock
+    ) -> None:
+        # On Python 3.11 the bedrock_speech extra installs no speech SDK.
+        factory.side_effect = AiProviderDependencyUnavailableError(
+            "Nova Sonic needs aws-sdk-bedrock-runtime, which requires Python 3.12."
+        )
+        with _connect(client, authorization=_bearer()) as ws:
+            ws.send_json({"type": "session.start"})
+            error, close = _refused(ws)
+        assert (error["code"], close) == ("provider_dependency_unavailable", 1011)
+        assert "Python 3.12" in error["message"]
+        response = client.get(CAPABILITIES_PATH, headers={"Authorization": _bearer()})
+        assert response.status_code == 503
+        assert response.json()["error"] == "provider_dependency_unavailable"
 
     def test_a_denied_model_is_refused_with_4403(
         self, client: TestClient, factory: MagicMock
