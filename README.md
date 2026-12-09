@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.44.1
+# ai-api-unified-http 1.44.2
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -638,7 +638,12 @@ every field.
   TypeSafe's Jev (`"engine": "jev"`), which reads `TYPESAFE_API_KEY` from the
   service environment like the other provider keys. `make gcp-deploy` does not
   mount that key, so a Cloud Run deploy using Jev adds it to the Makefile's
-  `SECRET_KEYS` and `--set-secrets`.
+  `SECRET_KEYS` and `--set-secrets`. From library 4.10.0 (service 1.44.2) it
+  can be Google's Gemini Decisions (`"engine": "google-gemini-decisions"`,
+  model `gemini-decision-1`), which returns calibrated probabilities. It uses
+  `GOOGLE_GEMINI_API_KEY`, which a Cloud Run deploy already mounts, even when
+  `GOOGLE_AUTH_METHOD` is `service_account`. It also works as the classifier
+  in a `/v1/route` router document.
 - **`harmful_content`** uses OpenAI's Moderation endpoint (free) when
   `OPENAI_API_KEY` is set, else the next configured backend below, else the
   classifier.

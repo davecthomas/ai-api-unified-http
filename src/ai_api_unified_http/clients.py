@@ -712,6 +712,14 @@ def _build(factory: Any, engine: str, **kwargs: Any) -> Any:
     try:
         return factory(**kwargs)
     except AiProviderConfigurationValueError as error:
+        if _requested_model(kwargs) and _provider_found_no_model(error):
+            # Library 4.10.0 types Google's own lookup of a model it does
+            # not serve as configuration. A model the request named is the
+            # caller's to fix, the 400 it was before; the deployment's own
+            # default stays its 503 below.
+            raise AiProviderRequestError(
+                str(error), status_code=404, provider_engine=engine
+            ) from error
         # Library 3.26.0: a configuration value the provider rejected while
         # the client was built (a retired model, a base URL that would send
         # keys over plaintext). The message already names the field and the
@@ -731,6 +739,29 @@ def _build(factory: Any, engine: str, **kwargs: Any) -> Any:
         raise AiProviderRequestError(
             str(error), status_code=404, provider_engine=engine
         ) from error
+
+
+def _requested_model(kwargs: dict[str, Any]) -> str | None:
+    """The model a client build was asked for by name, or None for a default."""
+    return kwargs.get("model_name") or kwargs.get("image_model")
+
+
+def _provider_found_no_model(error: BaseException) -> bool:
+    """Whether a typed build error comes from the provider's 404 for its model.
+
+    The factory re-raises the engine's error with the engine named, so the
+    provider's own error is a few causes down; its status is the first code
+    on the chain.
+    """
+    cause: BaseException | None = error.__cause__
+    for _ in range(5):
+        if cause is None:
+            return False
+        code: Any = getattr(cause, "code", None)
+        if isinstance(code, int):
+            return code == 404
+        cause = cause.__cause__
+    return False
 
 
 def _is_model_not_found(error: RuntimeError) -> bool:
