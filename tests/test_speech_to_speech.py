@@ -350,7 +350,20 @@ class TestStart:
         [
             ({"input_sample_rate_hertz": 44100}, "not 44100"),
             ({"voice_id": "nobody"}, "has no voice 'nobody'"),
-            ({"tool_choice": "missing_tool"}, "names no tool"),
+            ({"tool_choice": "missing_tool"}, "needs at least one tool"),
+            (
+                {
+                    "tool_choice": "missing_tool",
+                    "tools": [
+                        {
+                            "name": "weather",
+                            "description": "Weather.",
+                            "input_schema": {"type": "object"},
+                        }
+                    ],
+                },
+                "names no tool",
+            ),
         ],
     )
     def test_a_config_the_model_cannot_serve_is_refused_with_its_reason(
@@ -720,6 +733,20 @@ class TestEnding:
         assert code == 1000
         assert fake.sessions[0].end_reason == limit
         assert len(_request_costs(cost_rows)) == 1
+
+    def test_audio_sent_after_an_idle_end_still_reports_idle(
+        self, client: TestClient, fake: FakeSpeechClient
+    ) -> None:
+        # The provider ends the session while the client is still streaming;
+        # whichever direction notices first, the client is told why.
+        fake.script.on_audio = [ProviderLimit(SESSION_END_IDLE)]
+        with _connect(client, authorization=_bearer()) as ws:
+            _start(ws)
+            for _ in range(5):
+                ws.send_bytes(CHUNK)
+            frames, code = _ended(ws)
+        assert frames[-1]["reason"] == "idle"
+        assert code == 1000
 
     @pytest.mark.parametrize(
         ("status", "reason", "code", "close"),

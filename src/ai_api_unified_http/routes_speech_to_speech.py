@@ -756,6 +756,13 @@ class _SpeechSocket:
             ending: _Ending = _first_ending(done, events, frames)
             frames.cancel()
             clock.cancel()
+            if ending.reason == "provider_closed" and not events.done():
+                # A client frame found the session already ended by the
+                # provider. The reader, still draining, knows why: an idle
+                # end or the length cap reads better than "provider_closed".
+                await asyncio.wait({events}, timeout=DRAIN_SECONDS)
+                if events.done() and not events.cancelled():
+                    ending = events.result()
             if not events.done():
                 # Ask the provider to finish, and keep reading while it does:
                 # the last events include the final usage, which the
