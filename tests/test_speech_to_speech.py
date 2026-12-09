@@ -1426,6 +1426,26 @@ class TestLibrary47:
             _ended(ws)
         assert fake.sessions[0].config.context_overflow == "error"
 
+    def test_an_engine_the_deployment_has_no_key_for_is_a_503(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The client named a real engine; the deployment lacks its key. The
+        # real factory refuses to build it, before any network call.
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        app_client = TestClient(create_app())
+        with _connect(app_client, authorization=_bearer()) as ws:
+            error, close = _refused_after_start(ws, engine="openai-realtime")
+        assert (error["code"], close) == ("provider_not_configured", 1011)
+        assert "OPENAI_API_KEY" in error["message"]
+        response = app_client.get(
+            CAPABILITIES_PATH,
+            params={"engine": "openai-realtime"},
+            headers={"Authorization": _bearer()},
+        )
+        assert response.status_code == 503
+        assert response.json()["error"] == "provider_not_configured"
+        assert response.json()["engine"] == "openai-realtime"
+
     def test_the_new_usage_counts_reach_the_client(
         self, client: TestClient, fake: FakeSpeechClient
     ) -> None:
