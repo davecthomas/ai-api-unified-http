@@ -181,6 +181,9 @@ gcp-secrets:
 # counter is per-process, so N workers or N instances would admit N times the
 # configured limit.
 MAX_INSTANCES ?= 1
+# Cloud Run ends a WebSocket at this timeout too, so it must stay above
+# HTTP_SPEECH_TO_SPEECH_MAX_SECONDS (480 by default), or the platform cuts a
+# speech-to-speech session before the service can send session.ended.
 REQUEST_TIMEOUT ?= 900
 
 # Cloud Run bills CPU only while a request is in flight unless this is set.

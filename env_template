@@ -41,6 +41,14 @@ LOG_LEVEL=INFO
 # HTTP_RATE_LIMIT=60
 # HTTP_RATE_LIMIT_WINDOW_SECONDS=60
 
+# --- Speech to speech (WS /v1/speech-to-speech) ---
+# Sessions one API key may hold open at once, its users' tokens included;
+# 0 for no cap. Shared across instances when HTTP_REDIS_URL is set.
+# HTTP_SPEECH_TO_SPEECH_MAX_SESSIONS=20
+# The longest a session runs, in seconds; the model's own limit applies when
+# lower. Keep Cloud Run's request timeout (REQUEST_TIMEOUT) above it.
+# HTTP_SPEECH_TO_SPEECH_MAX_SECONDS=480
+
 # --- Authentication (required; the service refuses to start without it) ---
 # Every /v1 endpoint spends provider credits, and callers never hold provider
 # keys, so an unauthenticated endpoint is an open tab rather than a data leak.

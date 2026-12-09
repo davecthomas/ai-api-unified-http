@@ -51,6 +51,7 @@ EXPOSE 8080
 #
 # The timeout is generous because a streaming request occupies its worker for
 # the life of the stream; Cloud Run's own request timeout is the outer bound.
+# A speech-to-speech WebSocket is held up to HTTP_SPEECH_TO_SPEECH_MAX_SECONDS.
 CMD exec gunicorn "ai_api_unified_http.app:create_app()" \
     --bind "0.0.0.0:${PORT}" \
     --worker-class uvicorn.workers.UvicornWorker \

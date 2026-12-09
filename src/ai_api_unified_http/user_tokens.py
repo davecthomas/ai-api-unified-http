@@ -56,6 +56,11 @@ _TOKEN_VERSION: Final[int] = 1
 # for the token to use it. Mirrors fallback.AUTO_ENGINE.
 _AUTO: Final[str] = "auto"
 
+# The method a WebSocket route is listed under below. A socket's upgrade is a
+# GET, but naming it apart keeps a capability that opens a socket from also
+# reading as one that opens an HTTP GET on the same path.
+WEBSOCKET_METHOD: Final[str] = "WEBSOCKET"
+
 # What each capability opens: (method, path) pairs, where a path ending in
 # "/" opens everything under it. Listing the model catalog is always open, so
 # an OpenAI SDK can list models with the token it calls with.
@@ -84,6 +89,15 @@ CAPABILITY_ROUTES: Final[dict[str, frozenset[tuple[str, str]]]] = {
             ("GET", "/v1/artifacts/"),
             ("POST", "/v1/transcriptions"),
             ("GET", "/v1/transcriptions/engines"),
+        }
+    ),
+    # Apart from "speech": a live session runs for minutes and can call the
+    # application's tools, which a token minted for text to speech should
+    # not open.
+    "speech_to_speech": frozenset(
+        {
+            (WEBSOCKET_METHOD, "/v1/speech-to-speech"),
+            ("GET", "/v1/speech-to-speech/capabilities"),
         }
     ),
 }

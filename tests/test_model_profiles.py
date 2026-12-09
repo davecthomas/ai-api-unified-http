@@ -33,6 +33,7 @@ from ai_api_unified.ai_provider_exceptions import AiProviderConfigurationError
 from ai_api_unified.middleware import get_observability_context
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from speech_fakes import FakeSpeechClient
 
 from ai_api_unified_http import clients, profiles, schemas, secret_store
 from ai_api_unified_http.app import create_app
@@ -1214,3 +1215,97 @@ class TestTranscriptionsUnderAProfile:
         assert response.status_code == 400
         assert "no key" in response.json()["detail"]
         assert not transcribe.called
+
+
+# --- Speech to speech under a profile (1.42.0) ---------------------------------
+
+
+class TestSpeechToSpeechUnderAProfile:
+    @pytest.fixture
+    def speech_factory(self) -> Iterator[MagicMock]:
+        """The library factory; the fake records the tags each session opens under."""
+        fake = FakeSpeechClient()
+        opened: list[dict[str, str]] = []
+        build_session = fake._open_session_provider
+
+        async def open_session(config: Any) -> Any:
+            opened.append(dict(get_observability_context().tags or {}))
+            return await build_session(config)
+
+        fake._open_session_provider = open_session  # type: ignore[method-assign]
+        fake.opened_tags = opened  # type: ignore[attr-defined]
+        with patch.object(
+            clients.AIFactory,
+            "get_ai_speech_to_speech_client",
+            create=True,
+            return_value=fake,
+        ) as recorder:
+            yield recorder
+
+    def test_capabilities_build_with_the_profiles_aws_keys(
+        self,
+        issuer: TestClient,
+        capability_profile: None,
+        speech_factory: MagicMock,
+    ) -> None:
+        response = issuer.get(
+            "/v1/speech-to-speech/capabilities", headers={PROFILE_HEADER: "user-42"}
+        )
+        assert response.status_code == 200, response.text
+        kwargs = speech_factory.call_args.kwargs
+        _assert_built_with_the_profile(kwargs, "aws")
+        assert kwargs["api_keys"]["aws"].access_key_id == AWS_SECRET["access_key_id"]
+        assert AWS_SECRET["secret_access_key"] not in response.text
+
+    def test_a_session_is_billed_to_the_profile_and_its_key(
+        self, app: FastAPI, capability_profile: None, speech_factory: MagicMock
+    ) -> None:
+        with TestClient(app).websocket_connect(
+            "/v1/speech-to-speech",
+            headers={
+                "authorization": f"Bearer {ISSUER_KEY}",
+                PROFILE_HEADER: "user-42",
+            },
+        ) as ws:
+            ws.send_json({"type": "session.start"})
+            assert ws.receive_json()["type"] == "session.started"
+            ws.send_json({"type": "session.end"})
+            while ws.receive_json()["type"] != "session.ended":
+                pass
+        _assert_built_with_the_profile(speech_factory.call_args.kwargs, "aws")
+        [tags] = speech_factory.return_value.opened_tags
+        assert tags["profile_id"] == "user-42"
+        assert tags["credential_ref"] == "user-42-aws"
+
+    def test_a_user_tokens_profile_serves_its_session(
+        self,
+        app: FastAPI,
+        issuer: TestClient,
+        capability_profile: None,
+        speech_factory: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("HTTP_USER_TOKEN_SECRETS", "t" * 64)
+        minted = issuer.post(
+            "/v1/user-tokens",
+            json={
+                "user_id": "user-42",
+                "capabilities": ["speech_to_speech"],
+                "profile_id": "user-42",
+            },
+        )
+        assert minted.status_code == 200, minted.text
+        with TestClient(app).websocket_connect("/v1/speech-to-speech") as ws:
+            ws.send_json(
+                {
+                    "type": "session.start",
+                    "authorization": f"Bearer {minted.json()['token']}",
+                }
+            )
+            assert ws.receive_json()["type"] == "session.started"
+            ws.send_json({"type": "session.end"})
+            while ws.receive_json()["type"] != "session.ended":
+                pass
+        _assert_built_with_the_profile(speech_factory.call_args.kwargs, "aws")
+        [tags] = speech_factory.return_value.opened_tags
+        assert tags["profile_id"] == "user-42"

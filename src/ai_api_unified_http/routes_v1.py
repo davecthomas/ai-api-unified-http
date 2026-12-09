@@ -48,6 +48,7 @@ from ai_api_unified.pricing import DICT_MODEL_INFO
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
+from starlette.requests import HTTPConnection
 from starlette.responses import Response
 
 from .artifacts import (
@@ -716,7 +717,7 @@ def _client_for(
 
 
 async def _profile_scope(
-    http_request: Request,
+    http_request: HTTPConnection,
     engine: str | None,
     capability: str | None = None,
     model: str | None = None,
@@ -975,26 +976,25 @@ def _model_pricing(pricing: Any) -> ModelPricing | None:
         effective_date=pricing.effective_date.isoformat(),
         source=pricing.source,
         confidence=pricing.confidence,
-        token_rates=(
-            TokenRates(
-                input_per_1m=str(rates.input_per_1m),
-                output_per_1m=(
-                    str(rates.output_per_1m)
-                    if rates.output_per_1m is not None
-                    else None
-                ),
-                cached_input_per_1m=(
-                    str(rates.cached_input_per_1m)
-                    if rates.cached_input_per_1m is not None
-                    else None
-                ),
-                cache_write_5m_per_1m=_rate_str(rates, "cache_write_5m_per_1m"),
-                cache_write_1h_per_1m=_rate_str(rates, "cache_write_1h_per_1m"),
-            )
-            if rates is not None
+        token_rates=_token_rates(rates) if rates is not None else None,
+        notes=pricing.notes,
+    )
+
+
+def _token_rates(rates: Any) -> TokenRates:
+    """Convert registry token rates, keeping money values as strings."""
+    return TokenRates(
+        input_per_1m=str(rates.input_per_1m),
+        output_per_1m=(
+            str(rates.output_per_1m) if rates.output_per_1m is not None else None
+        ),
+        cached_input_per_1m=(
+            str(rates.cached_input_per_1m)
+            if rates.cached_input_per_1m is not None
             else None
         ),
-        notes=pricing.notes,
+        cache_write_5m_per_1m=_rate_str(rates, "cache_write_5m_per_1m"),
+        cache_write_1h_per_1m=_rate_str(rates, "cache_write_1h_per_1m"),
     )
 
 

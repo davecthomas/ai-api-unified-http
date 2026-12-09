@@ -21,7 +21,8 @@ classification reads it directly instead of matching on message text.
 import logging
 import re
 import uuid
-from typing import Final
+from collections.abc import Awaitable, Callable
+from typing import Final, cast
 
 from ai_api_unified import (
     AiFallbackReason,
@@ -39,6 +40,7 @@ from ai_api_unified.ai_provider_exceptions import (
 from fastapi import Request
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+from starlette.requests import HTTPConnection
 from starlette.responses import Response
 
 from .profiles import (
@@ -614,6 +616,39 @@ EXCEPTION_HANDLERS: Final[list[tuple[type[Exception], object]]] = [
     (StructuredResponseTokenLimitError, handle_structured_token_limit),
     (AiProviderError, handle_provider_error),
 ]
+
+
+async def error_for(
+    connection: HTTPConnection, exc: Exception
+) -> tuple[int, ErrorResponse] | None:
+    """The status and body the HTTP path answers for an exception.
+
+    A WebSocket route has no exception handlers: a failure there becomes an
+    error frame and a close code. Reading the classification from the
+    handlers registered above keeps one mapping for both, so a socket never
+    calls a provider failure the caller's fault when HTTP would not.
+
+    Args:
+        connection: The WebSocket (or request), whose state names the model
+            profile a credential failure belongs to.
+        exc: The failure.
+
+    Returns:
+        tuple[int, ErrorResponse] | None: The HTTP status and body, or None
+            for an exception no handler classifies.
+    """
+    # EXCEPTION_HANDLERS lists subclasses before their bases, so the first
+    # match is the handler FastAPI would pick by walking the MRO.
+    for exception_type, handler in EXCEPTION_HANDLERS:
+        if isinstance(exc, exception_type):
+            response: JSONResponse = await cast(
+                Callable[[HTTPConnection, Exception], Awaitable[JSONResponse]],
+                handler,
+            )(connection, exc)
+            return response.status_code, ErrorResponse.model_validate_json(
+                bytes(response.body)
+            )
+    return None
 
 
 class ErrorEnvelopeMiddleware(BaseHTTPMiddleware):

@@ -103,6 +103,8 @@ PROFILE_PATHS: Final[frozenset[str]] = frozenset(
         "/v1/voices",
         "/v1/transcriptions",
         "/v1/transcriptions/engines",
+        "/v1/speech-to-speech",
+        "/v1/speech-to-speech/capabilities",
         "/v1/route",
         "/openai/v1/chat/completions",
         "/openai/v1/responses",
@@ -116,6 +118,7 @@ _CAPABILITY_SECTIONS: Final[dict[str, str]] = {
     "images": "images",
     "videos": "videos",
     "voice": "voice",
+    "speech_to_speech": "speech_to_speech",
 }
 
 _PARSED_CACHE_MAX: Final[int] = 512

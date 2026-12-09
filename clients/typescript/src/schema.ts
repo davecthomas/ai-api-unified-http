@@ -649,6 +649,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/speech-to-speech/capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What the caller's speech-to-speech model supports
+         * @description Report the voices, sample rates and features a session can use.
+         *
+         *     Args:
+         *         http_request: The request, read for the caller's model profile.
+         *         model: The model a session would name, or None for the default.
+         *
+         *     Returns:
+         *         SpeechToSpeechCapabilitiesResponse: What the model supports, and
+         *             when the service ends a session on it.
+         */
+        get: operations["speech_to_speech_capabilities_v1_speech_to_speech_capabilities_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/structured": {
         parameters: {
             query?: never;
@@ -2382,6 +2410,103 @@ export interface components {
             /** Voice Id */
             voice_id?: string | null;
         };
+        /**
+         * SpeechToSpeechCapabilitiesResponse
+         * @description What the caller's speech-to-speech model supports.
+         *
+         *     Read before opening a session: a session.start that asks for a rate,
+         *     voice, or feature the model lacks is refused with close code 4400.
+         */
+        SpeechToSpeechCapabilitiesResponse: {
+            /** Context Window Length */
+            context_window_length: number;
+            /** Default Voice Id */
+            default_voice_id?: string | null;
+            /**
+             * Engine
+             * @description Engine token, e.g. `nova-sonic`.
+             */
+            engine: string;
+            /**
+             * Input Sample Rates
+             * @description Rates, in hertz, the socket accepts input PCM at.
+             */
+            input_sample_rates: number[];
+            /** Languages */
+            languages: string[];
+            /**
+             * Max Concurrent Sessions
+             * @description Sessions the provider allows one account at once per region, when it states a limit.
+             */
+            max_concurrent_sessions?: number | null;
+            /** Max Output Tokens */
+            max_output_tokens?: number | null;
+            /**
+             * Max Session Seconds
+             * @description When the service ends a session: the model's own limit, or the deployment's HTTP_SPEECH_TO_SPEECH_MAX_SECONDS when that is lower.
+             */
+            max_session_seconds: number;
+            /** Model */
+            model: string;
+            /**
+             * Output Sample Rates
+             * @description Rates, in hertz, the model can speak at.
+             */
+            output_sample_rates: number[];
+            /** @description Speech-token rates, when the model is priced. */
+            pricing?: components["schemas"]["ModelPricing"] | null;
+            /** Regions */
+            regions: string[];
+            /**
+             * Supports Async Tool Calls
+             * @description The model keeps talking while a tool runs.
+             */
+            supports_async_tool_calls: boolean;
+            /** Supports History */
+            supports_history: boolean;
+            /** Supports Interruption */
+            supports_interruption: boolean;
+            /**
+             * Supports Sampling Parameters
+             * @description session.start may set temperature and top_p.
+             */
+            supports_sampling_parameters: boolean;
+            /** Supports Text Input */
+            supports_text_input: boolean;
+            /** Supports Tool Use */
+            supports_tool_use: boolean;
+            /** Supports Transcripts */
+            supports_transcripts: boolean;
+            /** Supports Turn Detection Sensitivity */
+            supports_turn_detection_sensitivity: boolean;
+            /** @description Rates for text tokens: the system prompt, history, typed input, tool results and transcripts. Null bills them at the speech rates. */
+            text_token_rates?: components["schemas"]["TokenRates"] | null;
+            /** Voices */
+            voices: components["schemas"]["SpeechToSpeechVoice"][];
+        };
+        /**
+         * SpeechToSpeechVoice
+         * @description One voice a speech-to-speech model answers in.
+         */
+        SpeechToSpeechVoice: {
+            /** Gender */
+            gender?: string | null;
+            /** Locale */
+            locale: string;
+            /**
+             * Other Locales
+             * @description Locales the voice also speaks, besides `locale`.
+             */
+            other_locales?: string[];
+            /**
+             * Polyglot
+             * @description Speaks every language the model does.
+             * @default false
+             */
+            polyglot: boolean;
+            /** Voice Id */
+            voice_id: string;
+        };
         /** StructuredRequest */
         StructuredRequest: {
             /**
@@ -2753,9 +2878,9 @@ export interface components {
         UserTokenRequest: {
             /**
              * Capabilities
-             * @description What the token opens. 'completions' covers completions, structured output, conversation turns, token counts, and OpenAI-compatible chat; 'embeddings' both embeddings routes; 'images', 'videos', and 'speech' their routes and the artifacts they produce.
+             * @description What the token opens. 'completions' covers completions, structured output, conversation turns, token counts, and OpenAI-compatible chat; 'embeddings' both embeddings routes; 'images', 'videos', and 'speech' their routes and the artifacts they produce; 'speech_to_speech' the live speech-to-speech socket and its capabilities route.
              */
-            capabilities?: ("completions" | "embeddings" | "images" | "videos" | "speech")[];
+            capabilities?: ("completions" | "embeddings" | "images" | "videos" | "speech" | "speech_to_speech")[];
             /**
              * Models
              * @description The completions and embeddings models the token may call: '<engine>' for any of an engine's models, '<engine>:<model>' for one, 'auto' for difficulty routing. Null allows any.
@@ -4490,6 +4615,74 @@ export interface operations {
             };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    speech_to_speech_capabilities_v1_speech_to_speech_capabilities_get: {
+        parameters: {
+            query?: {
+                /** @description A model to describe; omit for the caller's default. */
+                model?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpeechToSpeechCapabilitiesResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Failed Dependency */
+            424: {
                 headers: {
                     [name: string]: unknown;
                 };

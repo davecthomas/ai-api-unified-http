@@ -3178,6 +3178,221 @@
         "title": "SpeechResponse",
         "type": "object"
       },
+      "SpeechToSpeechCapabilitiesResponse": {
+        "description": "What the caller's speech-to-speech model supports.\n\nRead before opening a session: a session.start that asks for a rate,\nvoice, or feature the model lacks is refused with close code 4400.",
+        "properties": {
+          "context_window_length": {
+            "title": "Context Window Length",
+            "type": "integer"
+          },
+          "default_voice_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Voice Id"
+          },
+          "engine": {
+            "description": "Engine token, e.g. `nova-sonic`.",
+            "title": "Engine",
+            "type": "string"
+          },
+          "input_sample_rates": {
+            "description": "Rates, in hertz, the socket accepts input PCM at.",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Input Sample Rates",
+            "type": "array"
+          },
+          "languages": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Languages",
+            "type": "array"
+          },
+          "max_concurrent_sessions": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sessions the provider allows one account at once per region, when it states a limit.",
+            "title": "Max Concurrent Sessions"
+          },
+          "max_output_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Output Tokens"
+          },
+          "max_session_seconds": {
+            "description": "When the service ends a session: the model's own limit, or the deployment's HTTP_SPEECH_TO_SPEECH_MAX_SECONDS when that is lower.",
+            "title": "Max Session Seconds",
+            "type": "integer"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "output_sample_rates": {
+            "description": "Rates, in hertz, the model can speak at.",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Output Sample Rates",
+            "type": "array"
+          },
+          "pricing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelPricing"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Speech-token rates, when the model is priced."
+          },
+          "regions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Regions",
+            "type": "array"
+          },
+          "supports_async_tool_calls": {
+            "description": "The model keeps talking while a tool runs.",
+            "title": "Supports Async Tool Calls",
+            "type": "boolean"
+          },
+          "supports_history": {
+            "title": "Supports History",
+            "type": "boolean"
+          },
+          "supports_interruption": {
+            "title": "Supports Interruption",
+            "type": "boolean"
+          },
+          "supports_sampling_parameters": {
+            "description": "session.start may set temperature and top_p.",
+            "title": "Supports Sampling Parameters",
+            "type": "boolean"
+          },
+          "supports_text_input": {
+            "title": "Supports Text Input",
+            "type": "boolean"
+          },
+          "supports_tool_use": {
+            "title": "Supports Tool Use",
+            "type": "boolean"
+          },
+          "supports_transcripts": {
+            "title": "Supports Transcripts",
+            "type": "boolean"
+          },
+          "supports_turn_detection_sensitivity": {
+            "title": "Supports Turn Detection Sensitivity",
+            "type": "boolean"
+          },
+          "text_token_rates": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TokenRates"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Rates for text tokens: the system prompt, history, typed input, tool results and transcripts. Null bills them at the speech rates."
+          },
+          "voices": {
+            "items": {
+              "$ref": "#/components/schemas/SpeechToSpeechVoice"
+            },
+            "title": "Voices",
+            "type": "array"
+          }
+        },
+        "required": [
+          "engine",
+          "model",
+          "context_window_length",
+          "input_sample_rates",
+          "output_sample_rates",
+          "voices",
+          "languages",
+          "supports_text_input",
+          "supports_tool_use",
+          "supports_async_tool_calls",
+          "supports_interruption",
+          "supports_transcripts",
+          "supports_turn_detection_sensitivity",
+          "supports_sampling_parameters",
+          "supports_history",
+          "max_session_seconds",
+          "regions"
+        ],
+        "title": "SpeechToSpeechCapabilitiesResponse",
+        "type": "object"
+      },
+      "SpeechToSpeechVoice": {
+        "description": "One voice a speech-to-speech model answers in.",
+        "properties": {
+          "gender": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gender"
+          },
+          "locale": {
+            "title": "Locale",
+            "type": "string"
+          },
+          "other_locales": {
+            "description": "Locales the voice also speaks, besides `locale`.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Other Locales",
+            "type": "array"
+          },
+          "polyglot": {
+            "default": false,
+            "description": "Speaks every language the model does.",
+            "title": "Polyglot",
+            "type": "boolean"
+          },
+          "voice_id": {
+            "title": "Voice Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "voice_id",
+          "locale"
+        ],
+        "title": "SpeechToSpeechVoice",
+        "type": "object"
+      },
       "StructuredRequest": {
         "properties": {
           "engine": {
@@ -4000,14 +4215,15 @@
         "description": "Mint a short-lived token for one end user, to hand to a browser.",
         "properties": {
           "capabilities": {
-            "description": "What the token opens. 'completions' covers completions, structured output, conversation turns, token counts, and OpenAI-compatible chat; 'embeddings' both embeddings routes; 'images', 'videos', and 'speech' their routes and the artifacts they produce.",
+            "description": "What the token opens. 'completions' covers completions, structured output, conversation turns, token counts, and OpenAI-compatible chat; 'embeddings' both embeddings routes; 'images', 'videos', and 'speech' their routes and the artifacts they produce; 'speech_to_speech' the live speech-to-speech socket and its capabilities route.",
             "items": {
               "enum": [
                 "completions",
                 "embeddings",
                 "images",
                 "videos",
-                "speech"
+                "speech",
+                "speech_to_speech"
               ],
               "type": "string"
             },
@@ -4519,7 +4735,7 @@
   "info": {
     "description": "HTTP interface to the ai-api-unified Python library. Breaking API changes bump the URI version (/v1 -> /v2); the service itself follows semantic versioning independently.",
     "title": "ai-api-unified-http",
-    "version": "1.41.0"
+    "version": "1.42.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -6532,6 +6748,96 @@
           }
         },
         "summary": "Synthesize speech and store it for streaming"
+      }
+    },
+    "/v1/speech-to-speech/capabilities": {
+      "get": {
+        "description": "Report the voices, sample rates and features a session can use.\n\nArgs:\n    http_request: The request, read for the caller's model profile.\n    model: The model a session would name, or None for the default.\n\nReturns:\n    SpeechToSpeechCapabilitiesResponse: What the model supports, and\n        when the service ends a session on it.",
+        "operationId": "speech_to_speech_capabilities_v1_speech_to_speech_capabilities_get",
+        "parameters": [
+          {
+            "description": "A model to describe; omit for the caller's default.",
+            "in": "query",
+            "name": "model",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A model to describe; omit for the caller's default.",
+              "title": "Model"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpeechToSpeechCapabilitiesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "424": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Failed Dependency"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "What the caller's speech-to-speech model supports"
       }
     },
     "/v1/structured": {

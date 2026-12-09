@@ -9,7 +9,7 @@ ai-api-unified call signatures they map onto (see docs/technical-design.md).
 """
 
 import re
-from typing import Any, Final, Literal
+from typing import Annotated, Any, Final, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -622,7 +622,9 @@ class RunGrantRevokeResponse(BaseModel):
     spent_usd: str = Field(description="What the run spent, at revocation.")
 
 
-UserTokenCapability = Literal["completions", "embeddings", "images", "videos", "speech"]
+UserTokenCapability = Literal[
+    "completions", "embeddings", "images", "videos", "speech", "speech_to_speech"
+]
 
 
 class UserTokenRequest(BaseModel):
@@ -644,7 +646,8 @@ class UserTokenRequest(BaseModel):
             "structured output, conversation turns, token counts, and "
             "OpenAI-compatible chat; 'embeddings' both embeddings routes; "
             "'images', 'videos', and 'speech' their routes and the artifacts "
-            "they produce."
+            "they produce; 'speech_to_speech' the live speech-to-speech "
+            "socket and its capabilities route."
         ),
     )
     models: list[str] | None = Field(
@@ -1312,6 +1315,224 @@ class TranscriptionEnginesResponse(BaseModel):
             "empty."
         )
     )
+
+
+# --- Speech to speech ----------------------------------------------------------
+#
+# The capabilities route is HTTP and is in /openapi.json. The socket's frames
+# are not: OpenAPI does not describe WebSockets. docs/speech-to-speech.md is
+# their contract, and these models are what the route validates and sends.
+
+# The tools one session may offer.
+MAX_SPEECH_TOOLS: Final[int] = 64
+# A bearer key or user token, as session.start carries it.
+MAX_AUTHORIZATION_CHARS: Final[int] = 4096
+
+
+class SpeechToSpeechVoice(BaseModel):
+    """One voice a speech-to-speech model answers in."""
+
+    voice_id: str
+    locale: str
+    gender: str | None = None
+    polyglot: bool = Field(
+        default=False, description="Speaks every language the model does."
+    )
+    other_locales: list[str] = Field(
+        default_factory=list,
+        description="Locales the voice also speaks, besides `locale`.",
+    )
+
+
+class SpeechToSpeechCapabilitiesResponse(BaseModel):
+    """What the caller's speech-to-speech model supports.
+
+    Read before opening a session: a session.start that asks for a rate,
+    voice, or feature the model lacks is refused with close code 4400.
+    """
+
+    engine: str = Field(description="Engine token, e.g. `nova-sonic`.")
+    model: str
+    context_window_length: int
+    max_output_tokens: int | None = None
+    input_sample_rates: list[int] = Field(
+        description="Rates, in hertz, the socket accepts input PCM at."
+    )
+    output_sample_rates: list[int] = Field(
+        description="Rates, in hertz, the model can speak at."
+    )
+    voices: list[SpeechToSpeechVoice]
+    default_voice_id: str | None = None
+    languages: list[str]
+    supports_text_input: bool
+    supports_tool_use: bool
+    supports_async_tool_calls: bool = Field(
+        description="The model keeps talking while a tool runs."
+    )
+    supports_interruption: bool
+    supports_transcripts: bool
+    supports_turn_detection_sensitivity: bool
+    supports_sampling_parameters: bool = Field(
+        description="session.start may set temperature and top_p."
+    )
+    supports_history: bool
+    max_session_seconds: int = Field(
+        description=(
+            "When the service ends a session: the model's own limit, or the "
+            "deployment's HTTP_SPEECH_TO_SPEECH_MAX_SECONDS when that is lower."
+        )
+    )
+    max_concurrent_sessions: int | None = Field(
+        default=None,
+        description=(
+            "Sessions the provider allows one account at once per region, "
+            "when it states a limit."
+        ),
+    )
+    regions: list[str]
+    pricing: ModelPricing | None = Field(
+        default=None, description="Speech-token rates, when the model is priced."
+    )
+    text_token_rates: TokenRates | None = Field(
+        default=None,
+        description=(
+            "Rates for text tokens: the system prompt, history, typed input, "
+            "tool results and transcripts. Null bills them at the speech rates."
+        ),
+    )
+
+
+class SpeechToSpeechHistoryMessage(BaseModel):
+    """One earlier exchange a session continues from."""
+
+    role: Literal["user", "assistant"]
+    text: str = Field(max_length=MAX_PROMPT_CHARS)
+
+
+class SessionStartFrame(BaseModel):
+    """The client's first frame: who it is and how the session starts."""
+
+    type: Literal["session.start"]
+    authorization: str | None = Field(
+        default=None,
+        max_length=MAX_AUTHORIZATION_CHARS,
+        repr=False,
+        description=(
+            "`Bearer <key or user token>`, for a client that cannot set the "
+            "upgrade request's Authorization header. Never both."
+        ),
+    )
+    model: str | None = Field(default=None, max_length=200)
+    system_prompt: str | None = Field(default=None, max_length=MAX_SYSTEM_PROMPT_CHARS)
+    voice_id: str | None = Field(default=None, max_length=200)
+    input_sample_rate_hertz: int = Field(default=16000, gt=0)
+    output_sample_rate_hertz: int = Field(default=24000, gt=0)
+    turn_detection_sensitivity: Literal["high", "medium", "low"] | None = None
+    max_output_tokens: int | None = Field(default=None, gt=0)
+    temperature: float | None = Field(default=None, ge=0.0, le=1.0)
+    top_p: float | None = Field(default=None, gt=0.0, le=1.0)
+    history: list[SpeechToSpeechHistoryMessage] = Field(
+        default_factory=list, max_length=MAX_CONVERSATION_MESSAGES
+    )
+    tools: list[ToolSchema] = Field(default_factory=list, max_length=MAX_SPEECH_TOOLS)
+    tool_choice: str | None = Field(default=None, max_length=200)
+
+
+class TextFrame(BaseModel):
+    """Typed user input, mid-session."""
+
+    type: Literal["text"]
+    text: str = Field(min_length=1, max_length=MAX_SPEECH_CHARS)
+
+
+class ToolResultFrame(BaseModel):
+    """The answer to one tool_call the model sent."""
+
+    type: Literal["tool_result"]
+    tool_call_id: str = Field(min_length=1, max_length=256)
+    result: dict[str, Any] | str
+    is_error: bool = False
+
+
+class SessionEndFrame(BaseModel):
+    """The client is done; the service closes the session."""
+
+    type: Literal["session.end"]
+
+
+ClientFrame = Annotated[
+    SessionStartFrame | TextFrame | ToolResultFrame | SessionEndFrame,
+    Field(discriminator="type"),
+]
+
+
+class SpeechToSpeechUsage(BaseModel):
+    """A session's token counts so far, and their cost."""
+
+    input_speech_tokens: int = 0
+    input_text_tokens: int = 0
+    output_speech_tokens: int = 0
+    output_text_tokens: int = 0
+    usd_cost: str | None = Field(
+        default=None,
+        description="Decimal USD as a string; null when the model is not priced.",
+    )
+
+
+class SessionStartedFrame(BaseModel):
+    """The session is open; send audio."""
+
+    type: Literal["session.started"] = "session.started"
+    session_id: str
+    model: str
+    engine: str
+    input_sample_rate_hertz: int
+    output_sample_rate_hertz: int
+    voice_id: str | None
+    max_session_seconds: int
+
+
+class TranscriptFrame(BaseModel):
+    """Text of what one side said; `final` False is a preview."""
+
+    type: Literal["transcript"] = "transcript"
+    role: Literal["user", "assistant"]
+    text: str
+    final: bool
+
+
+class ToolCallFrame(BaseModel):
+    """The model wants a tool run; answer with a tool_result frame."""
+
+    type: Literal["tool_call"] = "tool_call"
+    tool_call_id: str
+    name: str
+    input: dict[str, Any]
+
+
+class UsageFrame(SpeechToSpeechUsage):
+    """Running usage, after each provider report."""
+
+    type: Literal["usage"] = "usage"
+
+
+SessionEndReason = Literal["client", "max_duration", "idle", "provider_closed", "error"]
+
+
+class SessionEndedFrame(BaseModel):
+    """The session is closed; the socket closes next."""
+
+    type: Literal["session.ended"] = "session.ended"
+    reason: SessionEndReason
+    usage: SpeechToSpeechUsage
+
+
+class ErrorFrame(BaseModel):
+    """Why the session was refused or ended; the socket closes next."""
+
+    type: Literal["error"] = "error"
+    code: str
+    message: str
 
 
 class ErrorResponse(BaseModel):

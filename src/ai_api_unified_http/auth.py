@@ -41,6 +41,7 @@ from typing import Final
 from fastapi import Request
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+from starlette.requests import HTTPConnection
 from starlette.responses import Response
 
 from .paths import PUBLIC_PATHS
@@ -63,6 +64,7 @@ from .run_grants import (
 )
 from .schemas import ErrorResponse
 from .user_tokens import (
+    WEBSOCKET_METHOD,
     InvalidUserTokenError,
     UserToken,
     UserTokensNotConfiguredError,
@@ -93,6 +95,7 @@ __all__ = [
     "ApiKeyAuthMiddleware",
     "AuthNotConfiguredError",
     "auth_disabled",
+    "authenticate_websocket",
     "load_api_keys",
     "verify_auth_configured",
 ]
@@ -227,46 +230,127 @@ class ApiKeyAuthMiddleware(BaseHTTPMiddleware):
         # Also before the opt-out: the token's user, models, and capabilities
         # bind whoever holds it.
         if looks_like_user_token(presented):
-            return await _dispatch_user_token(request, call_next, presented)
+            refusal: JSONResponse | None = await _accept_user_token(
+                request, presented, request.method
+            )
+            return refusal or await call_next(request)
 
         if auth_disabled():
             return _read_profile_header(request) or await call_next(request)
 
-        if not presented:
-            return await _refuse(request, "Missing bearer token.")
+        return await _accept_api_key(request, presented) or await call_next(request)
 
-        bool_admin: bool = request.url.path.startswith(ADMIN_PATH_PREFIX)
-        if bool_admin:
-            admin_keys: dict[str, str] = load_admin_keys()
-            if not admin_keys:
-                # Off, not open: nothing can be presented that would work.
-                return _forbidden(
-                    f"Admin endpoints are not enabled; set {ADMIN_KEYS_ENV}."
-                )
-            label: str | None = _match_key(presented, admin_keys)
-            if label is None:
-                logger.warning(
-                    "rejected request to %s: unknown admin key", request.url.path
-                )
-                return await _refuse(request, "Unknown admin key.")
-        else:
-            label = None
-            if request.url.path == COST_SUMMARY_PATH:
-                # The cost summary also opens to an admin key, which sees
-                # every caller's spend instead of only its own label's.
-                label = _match_key(presented, load_admin_keys())
-                request.state.is_admin = label is not None
-            label = label or _match_key(presented, load_api_keys())
-            if label is None:
-                logger.warning("rejected request to %s: unknown key", request.url.path)
-                return await _refuse(request, "Unknown API key.")
 
-        # Downstream handlers and logs identify the caller by label; the key
-        # itself is never stored on the request or written anywhere.
-        request.state.api_key_label = label
-        # Read only once the key is known to be good, so a caller with no key
-        # learns nothing from it.
-        return _read_profile_header(request) or await call_next(request)
+async def authenticate_websocket(
+    websocket: HTTPConnection, presented: str
+) -> JSONResponse | None:
+    """Authenticate a WebSocket connection, which the middleware never sees.
+
+    Starlette's HTTP middleware passes WebSocket connections through
+    untouched, so a socket route calls this itself. It runs the checks the
+    middleware runs and sets the same state: an API key, whose upgrade
+    request may name a profile with `X-Model-Profile`, or a user token whose
+    capabilities open `WEBSOCKET <path>`. A grant key opens only conversation
+    turns, so a valid one is refused with 403.
+
+    Args:
+        websocket: The connection, before any provider call.
+        presented: The bearer key or token, from the upgrade request's
+            `Authorization` header or the connection's first frame; empty
+            when the caller sent none.
+
+    Returns:
+        JSONResponse | None: None when the caller is accepted. Otherwise the
+            response the HTTP path would have answered, whose status and body
+            the route turns into an error frame and a close code.
+    """
+    if looks_like_grant_key(presented):
+        found: RunGrant | JSONResponse = await _find_grant(websocket, presented)
+        if isinstance(found, JSONResponse):
+            return found
+        logger.warning(
+            "refused grant key for run %s on %s %s",
+            found.run_id,
+            WEBSOCKET_METHOD,
+            websocket.url.path,
+        )
+        return _forbidden(_grant_key_scope())
+    if looks_like_user_token(presented):
+        return await _accept_user_token(websocket, presented, WEBSOCKET_METHOD)
+    if auth_disabled():
+        return _read_profile_header(websocket)
+    return await _accept_api_key(websocket, presented)
+
+
+async def _accept_api_key(
+    connection: HTTPConnection, presented: str
+) -> JSONResponse | None:
+    """Match an API key or admin key and record its label, or refuse it.
+
+    Returns:
+        JSONResponse | None: The refusal, or None once
+            `connection.state.api_key_label` is set.
+    """
+    if not presented:
+        return await _refuse(connection, "Missing bearer token.")
+
+    path: str = connection.url.path
+    bool_admin: bool = path.startswith(ADMIN_PATH_PREFIX)
+    if bool_admin:
+        admin_keys: dict[str, str] = load_admin_keys()
+        if not admin_keys:
+            # Off, not open: nothing can be presented that would work.
+            return _forbidden(f"Admin endpoints are not enabled; set {ADMIN_KEYS_ENV}.")
+        label: str | None = _match_key(presented, admin_keys)
+        if label is None:
+            logger.warning("rejected request to %s: unknown admin key", path)
+            return await _refuse(connection, "Unknown admin key.")
+    else:
+        label = None
+        if path == COST_SUMMARY_PATH:
+            # The cost summary also opens to an admin key, which sees
+            # every caller's spend instead of only its own label's.
+            label = _match_key(presented, load_admin_keys())
+            connection.state.is_admin = label is not None
+        label = label or _match_key(presented, load_api_keys())
+        if label is None:
+            logger.warning("rejected request to %s: unknown key", path)
+            return await _refuse(connection, "Unknown API key.")
+
+    # Downstream handlers and logs identify the caller by label; the key
+    # itself is never stored on the request or written anywhere.
+    connection.state.api_key_label = label
+    # Read only once the key is known to be good, so a caller with no key
+    # learns nothing from it.
+    return _read_profile_header(connection)
+
+
+async def _find_grant(
+    connection: HTTPConnection, grant_key: str
+) -> RunGrant | JSONResponse:
+    """Look up a grant key's run grant, or return the refusal for it."""
+    store: RunGrantStore | None = run_grant_store(connection.app)
+    if store is None:
+        return await _refuse(
+            connection, "Run grants are not enabled on this deployment."
+        )
+    try:
+        grant: RunGrant | None = await store.find(grant_key)
+    except RunGrantStoreUnavailableError as error:
+        body = ErrorResponse(error="run_grant_store_unavailable", detail=str(error))
+        return JSONResponse(status_code=503, content=body.model_dump())
+    if grant is None:
+        logger.warning(
+            "rejected request to %s: unknown, expired or revoked grant key",
+            connection.url.path,
+        )
+        return await _refuse(connection, "Unknown, expired or revoked grant key.")
+    return grant
+
+
+def _grant_key_scope() -> str:
+    """The 403 detail for a grant key used where it does not open."""
+    return f"A grant key opens only POST {' and POST '.join(sorted(GRANT_KEY_PATHS))}."
 
 
 async def _dispatch_grant_key(
@@ -278,20 +362,13 @@ async def _dispatch_grant_key(
     events name the application that issued the grant. The route reads
     `request.state.run_grant` for the model and the spend limit.
     """
+    found: RunGrant | JSONResponse = await _find_grant(request, grant_key)
+    if isinstance(found, JSONResponse):
+        return found
+    grant: RunGrant = found
     store: RunGrantStore | None = run_grant_store(request.app)
-    if store is None:
-        return await _refuse(request, "Run grants are not enabled on this deployment.")
-    try:
-        grant: RunGrant | None = await store.find(grant_key)
-    except RunGrantStoreUnavailableError as error:
-        body = ErrorResponse(error="run_grant_store_unavailable", detail=str(error))
-        return JSONResponse(status_code=503, content=body.model_dump())
-    if grant is None:
-        logger.warning(
-            "rejected request to %s: unknown, expired or revoked grant key",
-            request.url.path,
-        )
-        return await _refuse(request, "Unknown, expired or revoked grant key.")
+    # _find_grant has already refused when grants are off.
+    assert store is not None
     if request.method != "POST" or request.url.path not in GRANT_KEY_PATHS:
         logger.warning(
             "refused grant key for run %s on %s %s",
@@ -299,9 +376,7 @@ async def _dispatch_grant_key(
             request.method,
             request.url.path,
         )
-        return _forbidden(
-            f"A grant key opens only POST {' and POST '.join(sorted(GRANT_KEY_PATHS))}."
-        )
+        return _forbidden(_grant_key_scope())
     if request.headers.get(PROFILE_HEADER) is not None:
         # A sandbox holds the grant key. Which profile a run is served under
         # is the issuer's decision, recorded in the grant, and never the
@@ -364,21 +439,31 @@ async def _renew_turn_slot(store: RunGrantStore, grant: RunGrant, token: str) ->
             continue
 
 
-async def _dispatch_user_token(
-    request: Request, call_next: RequestResponseEndpoint, presented: str
-) -> Response:
-    """Authenticate a user token and attach what it grants to the request.
+async def _accept_user_token(
+    connection: HTTPConnection, presented: str, method: str
+) -> JSONResponse | None:
+    """Verify a user token and attach what it grants, or refuse it.
 
     The issuing key's label stands in for the API key label, so the token's
     spend counts against the application. The user it names is the caller,
     which the caller context and the rate limiter read from
-    `request.state.user_token`.
+    `connection.state.user_token`.
+
+    Args:
+        connection: The request, or a WebSocket.
+        presented: The token.
+        method: The HTTP method, or WEBSOCKET_METHOD for a socket; with the
+            path, what the token's capabilities must open.
+
+    Returns:
+        JSONResponse | None: The refusal, or None once the state is set.
     """
+    path: str = connection.url.path
     try:
         token: UserToken = verify_user_token(presented)
     except (InvalidUserTokenError, UserTokensNotConfiguredError) as error:
-        logger.warning("rejected user token on %s: %s", request.url.path, error)
-        return await _refuse(request, str(error))
+        logger.warning("rejected user token on %s: %s", path, error)
+        return await _refuse(connection, str(error))
     if not auth_disabled() and token.issuer not in set(load_api_keys().values()):
         # The application's key was removed, which ends its users' tokens too.
         logger.warning(
@@ -386,41 +471,36 @@ async def _dispatch_user_token(
             token.token_id,
             token.issuer,
         )
-        return await _refuse(request, "The key that issued this token is gone.")
+        return await _refuse(connection, "The key that issued this token is gone.")
     try:
-        await check_not_revoked(run_grant_store(request.app), token)
+        await check_not_revoked(run_grant_store(connection.app), token)
     except RunGrantStoreUnavailableError as error:
         body = ErrorResponse(error="run_grant_store_unavailable", detail=str(error))
         return JSONResponse(status_code=503, content=body.model_dump())
     except InvalidUserTokenError as error:
-        return await _refuse(request, str(error))
-    if not token.opens(request.method, request.url.path):
-        logger.warning(
-            "refused user token %s on %s %s",
-            token.token_id,
-            request.method,
-            request.url.path,
-        )
+        return await _refuse(connection, str(error))
+    if not token.opens(method, path):
+        logger.warning("refused user token %s on %s %s", token.token_id, method, path)
         return _forbidden(
             f"This user token opens {', '.join(token.capabilities)}, which does "
-            f"not include {request.method} {request.url.path}."
+            f"not include {method} {path}."
         )
-    if request.headers.get(PROFILE_HEADER) is not None:
+    if connection.headers.get(PROFILE_HEADER) is not None:
         return _forbidden(
             f"{PROFILE_HEADER} cannot be sent with a user token; the token "
             "names its profile."
         )
-    request.state.api_key_label = token.issuer
-    request.state.user_token = token
-    if token.profile_id is not None and request.url.path in PROFILE_PATHS:
-        request.state.model_profile_id = token.profile_id
-    return await call_next(request)
+    connection.state.api_key_label = token.issuer
+    connection.state.user_token = token
+    if token.profile_id is not None and path in PROFILE_PATHS:
+        connection.state.model_profile_id = token.profile_id
+    return None
 
 
 _PROFILE_ID: Final[re.Pattern[str]] = re.compile(PROFILE_ID_PATTERN)
 
 
-def _read_profile_header(request: Request) -> JSONResponse | None:
+def _read_profile_header(request: HTTPConnection) -> JSONResponse | None:
     """Record the model profile an API key's request names, or refuse it.
 
     `X-Model-Profile` asks for a call to be served with one profile's keys.
@@ -458,7 +538,7 @@ def _read_profile_header(request: Request) -> JSONResponse | None:
     return None
 
 
-async def _refuse(request: Request, detail: str) -> JSONResponse:
+async def _refuse(request: HTTPConnection, detail: str) -> JSONResponse:
     """Refuse a request that presented no usable key, counting it first.
 
     `RateLimitMiddleware` runs inside this one, because it keys on the label
