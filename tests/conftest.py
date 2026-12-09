@@ -118,3 +118,37 @@ def client() -> TestClient:
 def anonymous_client() -> TestClient:
     """A client that presents no credentials."""
     return TestClient(create_app())
+
+
+@pytest.fixture
+def model_unreachable(monkeypatch: pytest.MonkeyPatch) -> type[Exception]:
+    """Library 4.8.0's AiModelUnreachableError, or a stand-in on an older one.
+
+    The stand-in has the real class's base and fields, and is installed where
+    the service looks the class up.
+    """
+    import ai_api_unified
+    from ai_api_unified.ai_provider_exceptions import AiProviderConfigurationError
+
+    real: type[Exception] | None = getattr(
+        ai_api_unified, "AiModelUnreachableError", None
+    )
+    if real is not None:
+        return real
+
+    class AiModelUnreachableError(AiProviderConfigurationError):
+        def __init__(
+            self, message: str, *, engine: str, model: str, detail: str
+        ) -> None:
+            super().__init__(message)
+            self.engine: str = engine
+            self.model: str = model
+            self.detail: str = detail
+
+    monkeypatch.setattr(
+        ai_api_unified,
+        "AiModelUnreachableError",
+        AiModelUnreachableError,
+        raising=False,
+    )
+    return AiModelUnreachableError
