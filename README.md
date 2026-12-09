@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.42.1
+# ai-api-unified-http 1.42.2
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -1616,7 +1616,8 @@ ws.onmessage = (m) => typeof m.data === "string"
 ```
 
 `GET /v1/speech-to-speech/capabilities` lists the model's voices, sample rates
-and features before a session. A browser authenticates in `session.start`
+and features before a session, and needs no provider credentials to do so.
+A browser authenticates in `session.start`
 with a user token holding the `speech_to_speech` capability, from an origin in
 `HTTP_CORS_ORIGINS`. A server can use the upgrade's `Authorization` header
 instead. Opening a session counts against the caller's rate limit.

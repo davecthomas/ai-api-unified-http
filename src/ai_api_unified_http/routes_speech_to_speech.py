@@ -56,7 +56,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from .auth import authenticate_websocket
 from .caller_context import observability_context_for
-from .clients import get_speech_to_speech_client
+from .clients import describe_speech_to_speech_client, get_speech_to_speech_client
 from .cors import CORS_ORIGINS_ENV, origin_allowed
 from .errors import error_for
 from .profiles import ProfileScope
@@ -419,14 +419,24 @@ def _text_token_rates(pricing: Any) -> TokenRates | None:
     return None
 
 
-def _speech_client(model: str | None, scope: ProfileScope | None) -> Any:
+def _speech_client(
+    model: str | None, scope: ProfileScope | None, *, describe: bool = False
+) -> Any:
     """The pooled client, with a denied model refused as 403.
+
+    Args:
+        model: The model, or None for the default.
+        scope: The caller's model profile, or None.
+        describe: True for a client that only reports capabilities, built
+            without the provider credentials a session needs.
 
     Raises:
         HTTPException: 403 when the configuration's allow/deny policy, or
             the caller's profile, refuses the model.
     """
     try:
+        if describe:
+            return describe_speech_to_speech_client(model, scope=scope)
         return get_speech_to_speech_client(model, scope=scope)
     except Exception as error:
         denied: AiModelDeniedError | None = _denial(error)
@@ -466,7 +476,7 @@ async def speech_to_speech_capabilities(
     scope: ProfileScope | None = await _profile_scope(
         http_request, None, "speech_to_speech"
     )
-    client: AIBaseSpeechToSpeech = _speech_client(model, scope)
+    client: AIBaseSpeechToSpeech = _speech_client(model, scope, describe=True)
     capabilities: AISpeechToSpeechCapabilities = client.capabilities
     return SpeechToSpeechCapabilitiesResponse(
         engine=client.PROVIDER_ENGINE_TOKEN,

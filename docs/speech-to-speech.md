@@ -27,6 +27,9 @@ for the caller's model profile when `X-Model-Profile` (or a user token's
 profile) names one. `max_session_seconds` is when the service ends a
 session: the model's limit, or `HTTP_SPEECH_TO_SPEECH_MAX_SECONDS` when that
 is lower. A model the configuration's allow/deny policy refuses answers 403.
+The answer needs no provider credentials: the voices, rates and limits are
+the library's own catalog, so it comes back even where a session could not
+open, such as a deployment without AWS credentials.
 
 ## Connecting
 

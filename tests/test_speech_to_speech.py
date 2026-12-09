@@ -992,6 +992,55 @@ class TestCapabilitiesRoute:
         assert response.status_code == 200, response.text
         assert factory.call_args.kwargs["model_name"] == "amazon.nova-2-sonic-v1:0"
 
+    def test_describes_with_the_deployments_document_and_no_model_check(
+        self, client: TestClient, factory: MagicMock
+    ) -> None:
+        # The voices and limits are the library's own; the model check would
+        # need AWS credentials, which describing a model does not.
+        response = client.get(CAPABILITIES_PATH, headers={"Authorization": _bearer()})
+        assert response.status_code == 200, response.text
+        config = factory.call_args.kwargs["config"]
+        assert config.model_check.mode == "off"
+        deployment = clients.deployment_models_config()
+        assert deployment is not None and deployment.model_check.mode == "prune"
+        assert config.speech_to_speech == deployment.speech_to_speech
+        assert (config.allow, config.deny) == (deployment.allow, deployment.deny)
+
+    def test_answers_without_aws_credentials(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Production holds no AWS credentials. The real factory builds the
+        # Nova Sonic client, which reads credentials only to open a session,
+        # so this makes no network call; the metadata lookup is off besides.
+        pytest.importorskip("aws_sdk_bedrock_runtime")
+        for name in (
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+            "AWS_SESSION_TOKEN",
+            "AWS_PROFILE",
+        ):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", "/nonexistent")
+        monkeypatch.setenv("AWS_CONFIG_FILE", "/nonexistent")
+        monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
+        response = TestClient(create_app()).get(
+            CAPABILITIES_PATH, headers={"Authorization": _bearer()}
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["model"] == "amazon.nova-2-5-sonic"
+        assert len(body["voices"]) == 16
+
+    def test_a_session_keeps_the_model_check(
+        self, client: TestClient, factory: MagicMock
+    ) -> None:
+        with client.websocket_connect(
+            SOCKET, headers={"Authorization": _bearer()}
+        ) as ws:
+            assert _start(ws)["type"] == "session.started"
+            ws.send_json({"type": "session.end"})
+        assert "config" not in factory.call_args.kwargs
+
     def test_a_denied_model_is_a_403(
         self, client: TestClient, factory: MagicMock
     ) -> None:

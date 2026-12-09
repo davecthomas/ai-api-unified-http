@@ -412,7 +412,7 @@ class TestModelList:
                 }
             )
         )
-        monkeypatch.setattr(openai_compat, "_models_config", lambda: config)
+        monkeypatch.setattr(openai_compat, "deployment_models_config", lambda: config)
         ids = self._ids(sdk)
         assert "claude:claude-haiku-5-5" in ids
         assert "claude:claude-opus-5-5" not in ids

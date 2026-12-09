@@ -56,6 +56,7 @@ from starlette.concurrency import run_in_threadpool
 from .caller_context import CALLER_ID_HEADER, namespaced_caller, sanitize_identifier
 from .clients import (
     AUTO_ENGINE,
+    deployment_models_config,
     get_completions_client,
     get_embeddings_client,
     is_auto,
@@ -1499,22 +1500,6 @@ async def embeddings(http_request: Request, request: EmbeddingsCompatRequest) ->
     )
 
 
-def _models_config() -> Any | None:
-    """The deployment's models.json, or None when it is unset or unreadable."""
-    import os
-
-    from ai_api_unified.ai_models_config import load_models_config
-
-    str_source: str = os.environ.get("AI_MODELS_CONFIG", "")
-    if not str_source.strip():
-        return None
-    try:
-        return load_models_config(str_source, os.environ.get("AI_MODELS_ENV") or None)
-    except Exception as error:  # noqa: BLE001 - listing must not fail on config
-        logger.warning("models config unreadable for listing: %s", type(error).__name__)
-        return None
-
-
 def _configured_ids(config: Any | None) -> list[str]:
     """Model ids from the deployment's models.json selections."""
     ids: list[str] = []
@@ -1580,7 +1565,7 @@ async def list_models() -> JSONResponse:
     deny lists refuse are left out."""
     from ai_api_unified.ai_provider_registry import DICT_TUPLE_AI_PROVIDER_REGISTRY
 
-    config: Any | None = _models_config()
+    config: Any | None = deployment_models_config()
     engine_ids: list[str] = [
         engine
         for capability, engine in DICT_TUPLE_AI_PROVIDER_REGISTRY

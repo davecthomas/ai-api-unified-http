@@ -20,6 +20,7 @@ every cold start behind one Gemini network call, and a duplicate build is
 harmless because clients carry no state worth preserving.
 """
 
+import logging
 import os
 import threading
 from collections import OrderedDict
@@ -33,6 +34,11 @@ from ai_api_unified import (
     AIFallbackCandidate,
     AiProviderConfigurationValueError,
     AIVoiceFactory,
+)
+from ai_api_unified.ai_models_config import (
+    AIModelCheckSelection,
+    AIModelsConfig,
+    load_models_config,
 )
 from ai_api_unified.ai_provider_exceptions import (
     AiProviderConfigurationError,
@@ -62,6 +68,8 @@ if TYPE_CHECKING:
 
 # Key is (engine, model); model is None when the caller accepts the engine
 # default, which is a distinct pool entry from any named model.
+logger: logging.Logger = logging.getLogger(__name__)
+
 PoolKey = tuple[str, str | None]
 
 # Completions add a third part: whether the client carries the configured
@@ -256,7 +264,8 @@ def _get_profile_client(
     Args:
         scope: The model profile the call runs under.
         capability: "completions", "embeddings", "images", "videos",
-            "voice", or "speech_to_speech"; part of the pool key.
+            "voice", "speech_to_speech", or "speech_to_speech_description";
+            part of the pool key.
         engine: The engine, when known before the build. None leaves the
             choice to the factory, which reads the profile's document and
             refuses an engine the profile holds no key for.
@@ -575,6 +584,79 @@ def get_speech_to_speech_client(
 
     built: Any = _build(
         AIFactory.get_ai_speech_to_speech_client, "speech_to_speech", model_name=model
+    )
+    with _pool_lock:
+        return _media_pool.setdefault(key, built)
+
+
+def deployment_models_config() -> AIModelsConfig | None:
+    """The deployment's models.json, or None when it is unset or unreadable."""
+    source: str = os.environ.get("AI_MODELS_CONFIG", "")
+    if not source.strip():
+        return None
+    try:
+        return load_models_config(source, os.environ.get("AI_MODELS_ENV") or None)
+    except Exception as error:  # noqa: BLE001 - callers fall back without it
+        logger.warning("models config unreadable: %s", type(error).__name__)
+        return None
+
+
+def _unchecked(config: AIModelsConfig) -> AIModelsConfig:
+    """The same document with the library's configured-model check off."""
+    return config.model_copy(update={"model_check": AIModelCheckSelection(mode="off")})
+
+
+def describe_speech_to_speech_client(
+    model: str | None = None, *, scope: "ProfileScope | None" = None
+) -> Any:
+    """Return a speech-to-speech client for reading what a model supports.
+
+    A model's voices, sample rates and limits are the library's own catalog,
+    so describing one needs no provider credentials. The session client
+    (`get_speech_to_speech_client`) runs the library's model check, which
+    needs them: without AWS credentials it fails, and so would describing
+    Nova Sonic. This client is built from the same document, so the same
+    engine and allow/deny policy apply, with only that check off. It opens
+    no sessions.
+
+    Args:
+        model: Model name, or None for the configured default.
+        scope: The model profile the call runs under, or None.
+
+    Returns:
+        Any: An `AIBaseSpeechToSpeech`, pooled per model and profile.
+
+    Raises:
+        As `get_speech_to_speech_client`, except for unreachable credentials.
+    """
+    if scope is not None:
+        engine: str | None = scope.engine_for("speech_to_speech", None)
+        return _get_profile_client(
+            scope,
+            "speech_to_speech_description",
+            engine,
+            model,
+            lambda: AIFactory.get_ai_speech_to_speech_client(
+                model_name=model,
+                speech_to_speech_engine=engine,
+                config=_unchecked(scope.factory_config),
+                api_keys=scope.api_keys,
+                credential_id=scope.credential_id,
+            ),
+        )
+    config: AIModelsConfig | None = deployment_models_config()
+    if config is None:
+        # Without a document there is nothing to switch the check off in.
+        return get_speech_to_speech_client(model)
+    key: PoolKey = ("speech_to_speech_description", model)
+    cached: Any = _media_pool.get(key)
+    if cached is not None:
+        return cached
+    built: Any = _build(
+        AIFactory.get_ai_speech_to_speech_client,
+        "speech_to_speech",
+        model_name=model,
+        config=_unchecked(config),
     )
     with _pool_lock:
         return _media_pool.setdefault(key, built)
