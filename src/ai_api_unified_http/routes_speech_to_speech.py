@@ -36,6 +36,8 @@ from ai_api_unified.middleware import (
 )
 from ai_api_unified.middleware.observability_runtime import push_observability_tags
 from ai_api_unified.speech_to_speech import (
+    SESSION_END_IDLE,
+    SESSION_END_TIME_LIMIT,
     AIBaseSpeechToSpeech,
     AISpeechAudioFormat,
     AISpeechHistoryMessage,
@@ -139,6 +141,15 @@ _SEND_FAILURES: Final[tuple[type[BaseException], ...]] = (
 )
 
 _CLIENT_FRAME: Final[TypeAdapter[Any]] = TypeAdapter(ClientFrame)
+
+# A provider's own limits, as the library classifies them, and the reason
+# the client is given. Its length cap is reported as the service's own is:
+# either way the session ran as long as it may. Any other clean end of the
+# provider's stream is `provider_closed`.
+_PROVIDER_LIMIT_ENDINGS: Final[dict[str, SessionEndReason]] = {
+    SESSION_END_TIME_LIMIT: "max_duration",
+    SESSION_END_IDLE: "idle",
+}
 
 # Events that carry nothing but their type, forwarded as {"type": <type>}.
 _SIGNAL_EVENTS: Final[frozenset[str]] = frozenset(
@@ -765,7 +776,9 @@ class _SpeechSocket:
                 await self._forward(event)
         except Exception as error:  # noqa: BLE001 - see _SpeechSocket
             return _Ending("error", await _refusal_for(self._ws, error))
-        return _Ending("provider_closed")
+        return _Ending(
+            _PROVIDER_LIMIT_ENDINGS.get(session.end_reason or "", "provider_closed")
+        )
 
     async def _forward(self, event: Any) -> None:
         """Send one event to the client, unless the client has gone."""

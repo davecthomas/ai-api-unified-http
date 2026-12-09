@@ -123,9 +123,15 @@ Notes on the events:
 - `usd_cost` is a decimal string, or null when the model is not priced. Text
   tokens (system prompt, history, typed input, tool results, transcripts) are
   priced at `text_token_rates` when the capabilities give them.
-- `session.ended`'s `reason` is `client` (the client sent `session.end` or
-  disconnected), `max_duration` (the session reached `max_session_seconds`),
-  `provider_closed` (the provider ended the stream), or `error`.
+- `session.ended`'s `reason` is one of:
+  - `client`: the client sent `session.end` or disconnected.
+  - `max_duration`: the session reached its length limit, whether the
+    service ended it at `max_session_seconds` or the provider at its own cap.
+  - `idle`: the provider ended it after too long without user input.
+  - `provider_closed`: the provider ended the stream for another reason.
+  - `error`: the session failed.
+
+  The first four close with 1000.
 
 ## Close codes
 
@@ -158,7 +164,13 @@ as `error`, `session.ended` with reason `error`, and the close.
 - **Duration.** `HTTP_SPEECH_TO_SPEECH_MAX_SECONDS` (default 480, Nova
   Sonic's own limit) caps a session below its model's limit. At the cap the
   service asks the model to finish, forwards its last events, and ends with
-  reason `max_duration`.
+  reason `max_duration`. If Nova reaches its own cap first, the reason is the
+  same.
+- **Idle.** Nova Sonic ends a session about 4 minutes 50 seconds after the
+  user last spoke or sent text. Silence does not count as speech: streaming
+  it keeps the playback clock running, but it does not keep the session open.
+  The session ends with reason `idle` and close code 1000. Its usage up to
+  then is reported and billed.
 - **Cloud Run.** The request timeout bounds a WebSocket too. It must exceed
   the session limit, or the platform cuts the socket before `session.ended`.
   The Makefile deploys with 900 seconds.

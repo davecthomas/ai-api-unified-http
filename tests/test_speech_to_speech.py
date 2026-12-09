@@ -25,6 +25,8 @@ import pytest
 from ai_api_unified import AiFallbackReason, AiModelDeniedError, AiProviderRequestError
 from ai_api_unified.ai_base import AIToolCall
 from ai_api_unified.speech_to_speech import (
+    SESSION_END_IDLE,
+    SESSION_END_TIME_LIMIT,
     AISpeechAudioOutputEvent,
     AISpeechInterruptedEvent,
     AISpeechToolCallEvent,
@@ -44,6 +46,7 @@ from speech_fakes import (
     FINAL_USAGE,
     MODEL,
     FakeSpeechClient,
+    ProviderLimit,
 )
 from starlette.testclient import WebSocketTestSession
 from starlette.websockets import WebSocketDisconnect
@@ -693,6 +696,30 @@ class TestEnding:
         assert frames[-1]["reason"] == "provider_closed"
         assert code == 1000
         assert fake.sessions[0].closed
+
+    @pytest.mark.parametrize(
+        ("limit", "reason"),
+        [(SESSION_END_IDLE, "idle"), (SESSION_END_TIME_LIMIT, "max_duration")],
+    )
+    def test_a_provider_limit_ends_the_session_normally(
+        self,
+        client: TestClient,
+        fake: FakeSpeechClient,
+        cost_rows: _Captured,
+        limit: str,
+        reason: str,
+    ) -> None:
+        # Nova ends a session after about 4 minutes 50 seconds without user
+        # input, and at its 480-second cap. Neither is the client's fault.
+        fake.script.on_open = [ProviderLimit(limit)]
+        with _connect(client, authorization=_bearer()) as ws:
+            _start(ws)
+            frames, code = _ended(ws)
+        assert [frame["type"] for frame in frames] == ["session.ended"]
+        assert frames[-1]["reason"] == reason
+        assert code == 1000
+        assert fake.sessions[0].end_reason == limit
+        assert len(_request_costs(cost_rows)) == 1
 
     @pytest.mark.parametrize(
         ("status", "reason", "code", "close"),

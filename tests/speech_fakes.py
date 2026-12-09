@@ -116,6 +116,16 @@ class SpeechScript:
 END: object = _END
 
 
+@dataclass(frozen=True)
+class ProviderLimit:
+    """Ends the stream at a provider limit, as the Nova engine classifies one.
+
+    `reason` is the library's SESSION_END_TIME_LIMIT or SESSION_END_IDLE.
+    """
+
+    reason: str
+
+
 class FakeSpeechSession(AISpeechToSpeechSession):
     """One fake conversation; records what the provider was sent."""
 
@@ -168,6 +178,9 @@ class FakeSpeechSession(AISpeechToSpeechSession):
             while True:
                 item: Any = await self.outbox.get()
                 if item is _END:
+                    return
+                if isinstance(item, ProviderLimit):
+                    self._set_end_reason(item.reason)
                     return
                 if isinstance(item, BaseException):
                     raise item

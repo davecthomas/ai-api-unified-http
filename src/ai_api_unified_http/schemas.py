@@ -1516,7 +1516,7 @@ class UsageFrame(SpeechToSpeechUsage):
     type: Literal["usage"] = "usage"
 
 
-SessionEndReason = Literal["client", "max_duration", "provider_closed", "error"]
+SessionEndReason = Literal["client", "max_duration", "idle", "provider_closed", "error"]
 
 
 class SessionEndedFrame(BaseModel):
