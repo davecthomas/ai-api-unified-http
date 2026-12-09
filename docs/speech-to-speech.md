@@ -8,7 +8,9 @@ Amazon Nova Sonic on Bedrock (`nova-sonic`), with the models
 
 This document is the contract for `GET /v1/speech-to-speech/capabilities` and
 `WS /v1/speech-to-speech`, added in 1.42.0. It needs ai-api-unified 4.5.0 with
-its `bedrock_speech` extra.
+its `bedrock_speech` extra. From 1.44.1 the service pins 4.9.0, with the
+`openai_speech` extra too, so every feature below is on: turn detection,
+images, idle warnings, `openai-realtime`, and context overflow.
 
 ## Before a session: capabilities
 
