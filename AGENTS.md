@@ -27,8 +27,22 @@ The version lives in exactly three places, and they change together:
 2. `src/ai_api_unified_http/__version__.py`: `__version__: str = "X.Y.Z"`
 3. `README.md`: the title on line 1, `# ai-api-unified-http X.Y.Z`
 
-`tests/test_version_sync.py` fails when they disagree. Do not tag or deploy:
-an operator cuts releases.
+`tests/test_version_sync.py` fails when they disagree.
+
+## Tags and deploys
+
+- Tag every merge that sets a new version. Once it lands on `main`, put an
+  annotated tag `v<version>` on its merge commit
+  (`git tag -a vX.Y.Z <sha> -m "ai-api-unified-http X.Y.Z"`) and push it.
+  Docs-only and test-only merges set no new version and get no tag.
+- A tag deploys nothing. Deploy only when the user asks:
+  `gh workflow run deploy.yml --ref vX.Y.Z -f confirm=deploy`. The run checks
+  the tag against `__version__`, then that `/health` reports it.
+- Never push a `v*` tag on a commit older than 636a279. A tag push runs the
+  workflows as they are in the tagged commit, and before 636a279 `deploy.yml`
+  deployed on every `v*` tag, with no approval step. If an old commit needs a
+  tag, run `gh workflow disable deploy.yml` first, confirm that no deploy run
+  started, then `gh workflow enable deploy.yml`.
 
 ## The API and its client
 
