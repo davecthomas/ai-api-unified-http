@@ -35,6 +35,7 @@ from typing import Any, Final, Literal
 import ai_api_unified
 from ai_api_unified import (
     AICompletionsPromptParamsBase,
+    AIFactory,
     AIRequestCostReport,
     AIThinkingLevel,
     AITool,
@@ -50,9 +51,15 @@ from ai_api_unified.middleware.observability_runtime import (
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
 
 from .caller_context import CALLER_ID_HEADER, namespaced_caller, sanitize_identifier
-from .clients import AUTO_ENGINE, get_embeddings_client, is_auto
+from .clients import (
+    AUTO_ENGINE,
+    get_completions_client,
+    get_embeddings_client,
+    is_auto,
+)
 from .conversation_token import InvalidConversationTokenError
 from .fallback import (
     ServedRoute,
@@ -108,6 +115,20 @@ OUTCOME_KEY: Final[str] = "ai_api_unified"
 # Neither base64 nor any provider's id alphabet uses it.
 TOOL_ID_SEPARATOR: Final[str] = "~"
 OPENAI_ENGINES: Final[frozenset[str]] = frozenset({"openai"})
+# Engines whose models GET /openai/v1/models names one by one, as
+# `<engine>:<model>`.
+# The other Bedrock engines (anthropic, nova, llama, mistral, ...) are the
+# bedrock client with another default model, so their models appear once,
+# under bedrock. Every engine is still listed bare.
+LISTED_MODEL_ENGINES: tuple[str, ...] = (
+    "claude",
+    "openai",
+    "openai-responses",
+    "google-gemini",
+    "bedrock",
+)
+# How long the engines' model lists are reused before they are read again.
+MODEL_LIST_TTL_SECONDS: Final[float] = 300.0
 
 # OpenAI request fields with no library equivalent. A silent drop would change
 # what the caller asked for, so each is refused by name.
@@ -1478,23 +1499,25 @@ async def embeddings(http_request: Request, request: EmbeddingsCompatRequest) ->
     )
 
 
-def _configured_ids() -> list[str]:
-    """Model ids from the deployment's models.json selections."""
+def _models_config() -> Any | None:
+    """The deployment's models.json, or None when it is unset or unreadable."""
     import os
 
     from ai_api_unified.ai_models_config import load_models_config
 
-    ids: list[str] = []
     str_source: str = os.environ.get("AI_MODELS_CONFIG", "")
     if not str_source.strip():
-        return ids
+        return None
     try:
-        config: Any = load_models_config(
-            str_source, os.environ.get("AI_MODELS_ENV") or None
-        )
+        return load_models_config(str_source, os.environ.get("AI_MODELS_ENV") or None)
     except Exception as error:  # noqa: BLE001 - listing must not fail on config
         logger.warning("models config unreadable for listing: %s", type(error).__name__)
-        return ids
+        return None
+
+
+def _configured_ids(config: Any | None) -> list[str]:
+    """Model ids from the deployment's models.json selections."""
+    ids: list[str] = []
     for section in ("completions", "embeddings"):
         selection: Any = getattr(config, section, None) if config is not None else None
         engine: Any = getattr(selection, "engine", None)
@@ -1504,16 +1527,72 @@ def _configured_ids() -> list[str]:
     return ids
 
 
+def _read_engine_model_ids() -> list[str]:
+    """`<engine>:<model>` for every model each listed engine names.
+
+    The names come from the engine's pooled client, as `/v1/models` reads
+    them, so the two lists agree. An engine whose client cannot be built
+    here, for want of a key or an extra, is left out rather than failing
+    the whole list.
+    """
+    ids: list[str] = []
+    for engine in LISTED_MODEL_ENGINES:
+        try:
+            client: Any = get_completions_client(engine, None)
+            names: list[str] = AIFactory.list_completion_models(client)
+        except Exception as error:  # noqa: BLE001 - one engine must not empty the list
+            logger.info("model list skips %s: %s", engine, type(error).__name__)
+            continue
+        ids.extend(f"{engine}:{name}" for name in names)
+    return ids
+
+
+# (monotonic expiry, ids): building a client can cost a provider round trip,
+# so the engines' lists are read at most once per MODEL_LIST_TTL_SECONDS.
+_engine_model_ids_cache: tuple[float, list[str]] | None = None
+
+
+def _engine_model_ids() -> list[str]:
+    """The engines' `<engine>:<model>` ids, read again once they expire."""
+    global _engine_model_ids_cache
+    now: float = time.monotonic()
+    cached: tuple[float, list[str]] | None = _engine_model_ids_cache
+    if cached is not None and cached[0] > now:
+        return cached[1]
+    ids: list[str] = _read_engine_model_ids()
+    _engine_model_ids_cache = (now + MODEL_LIST_TTL_SECONDS, ids)
+    return ids
+
+
+def reset_model_list_cache() -> None:
+    """Forget the engines' model lists; the next listing reads them again."""
+    global _engine_model_ids_cache
+    _engine_model_ids_cache = None
+
+
 @router.get("/models", summary="OpenAI model list")
 async def list_models() -> JSONResponse:
-    """The deployment's configured models, then every completions and
-    embeddings engine as a bare id for its default model."""
+    """The model ids chat completions and embeddings accept: the
+    deployment's configured models, `auto` for difficulty routing, every
+    completions and embeddings engine bare for its default model, and
+    `<engine>:<model>` for each model the claude, openai, openai-responses,
+    google-gemini and bedrock engines name. Ids the deployment's allow and
+    deny lists refuse are left out."""
     from ai_api_unified.ai_provider_registry import DICT_TUPLE_AI_PROVIDER_REGISTRY
 
-    ids: list[str] = _configured_ids()
-    for capability, engine in DICT_TUPLE_AI_PROVIDER_REGISTRY:
-        if capability in ("completions", "embeddings") and engine not in ids:
-            ids.append(engine)
+    config: Any | None = _models_config()
+    engine_ids: list[str] = [
+        engine
+        for capability, engine in DICT_TUPLE_AI_PROVIDER_REGISTRY
+        if capability in ("completions", "embeddings")
+    ]
+    engine_ids += await run_in_threadpool(_engine_model_ids)
+    policy: Any = getattr(config, "policy", None)
+    ids: list[str] = [*_configured_ids(config), AUTO_ENGINE]
+    for model_id in engine_ids:
+        engine, _, model = model_id.partition(":")
+        if policy is None or policy.is_allowed(engine, model):
+            ids.append(model_id)
     return JSONResponse(
         content={
             "object": "list",

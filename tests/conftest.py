@@ -20,7 +20,14 @@ from ai_api_unified import AiCandidateCooldowns, reset_response_cache, set_cache
 from ai_api_unified.ai_models_config import clear_models_config_cache
 from fastapi.testclient import TestClient
 
-from ai_api_unified_http import auth, config, cost, rate_limit, run_grants
+from ai_api_unified_http import (
+    auth,
+    config,
+    cost,
+    openai_compat,
+    rate_limit,
+    run_grants,
+)
 from ai_api_unified_http.app import create_app
 
 TEST_API_KEY: str = "test-suite-key"
@@ -82,6 +89,12 @@ def service_env(
     # process and keeps entries in a process-wide store.
     set_cache_store(None)
     reset_response_cache()
+    # GET /openai/v1/models builds a client per listed engine to read its
+    # models, which with a developer's exported keys could reach a provider.
+    # No engine is listed unless a test names its own, and the list cached by
+    # an earlier test is dropped.
+    monkeypatch.setattr(openai_compat, "LISTED_MODEL_ENGINES", ())
+    openai_compat.reset_model_list_cache()
 
     topic: str = f"test.{request.node.name}"
     monkeypatch.setenv(cost.COST_TOPIC_ENV, topic)

@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.42.0
+# ai-api-unified-http 1.42.1
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -937,7 +937,13 @@ client.chat.completions.create(
 ```
 
 - **Model ids** are `<engine>:<model>`, or a bare `<engine>` for its default
-  model. `GET /openai/v1/models` lists the configured ones and every engine.
+  model. `GET /openai/v1/models` lists every id chat and embeddings accept:
+  the configured models, `auto`, every engine bare, and `<engine>:<model>` for
+  each model the `claude`, `openai`, `openai-responses`, `google-gemini` and
+  `bedrock` engines name (the other Bedrock engines take the same models).
+  Ids the deployment's `allow` and `deny` lists refuse are left out. A client
+  that checks its configured model against this list, as ai-api-unified's
+  `openai-compatible` engine does, finds any of them.
   A chat request with no `model`, or `model: "auto"`, is routed by difficulty
   (see [Difficulty routing](#difficulty-routing)), and the response's `model`
   names the model that answered.
