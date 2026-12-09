@@ -436,6 +436,37 @@ class TestStart:
         assert [tool.name for tool in config.tools] == ["weather"]
         assert config.tool_choice == "weather"
 
+    @pytest.mark.parametrize(
+        ("status", "reason", "code"),
+        [
+            # The service's own provider credentials: its failure, not the
+            # client's, so never 4401.
+            (401, AiFallbackReason.AUTH_REJECTED, "provider_auth_failed"),
+            (None, AiFallbackReason.UNAVAILABLE, "provider_unavailable"),
+        ],
+    )
+    def test_a_session_the_provider_will_not_open_frees_its_slot(
+        self,
+        client: TestClient,
+        fake: FakeSpeechClient,
+        monkeypatch: pytest.MonkeyPatch,
+        status: int | None,
+        reason: AiFallbackReason,
+        code: str,
+    ) -> None:
+        monkeypatch.setenv(session_slots.MAX_SESSIONS_ENV, "1")
+        fake.open_error = AiProviderRequestError(
+            "the provider refused the connection",
+            status_code=status,
+            provider_engine=ENGINE,
+            fallback_reason=reason,
+        )
+        with _connect(client, authorization=_bearer()) as ws:
+            ws.send_json({"type": "session.start"})
+            error, close = _refused(ws)
+        assert (error["code"], close) == (code, 1011)
+        assert session_slots._local._held == {}
+
     def test_a_denied_model_is_refused_with_4403(
         self, client: TestClient, factory: MagicMock
     ) -> None:

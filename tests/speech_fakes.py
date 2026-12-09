@@ -217,6 +217,9 @@ class FakeSpeechClient(AIBaseSpeechToSpeech):
         self._capabilities: AISpeechToSpeechCapabilities = capabilities
         self.script: SpeechScript = script or SpeechScript()
         self.sessions: list[FakeSpeechSession] = []
+        # Raised by open_session instead of opening, as the provider's
+        # connection would: bad credentials at once, an outage after 30 s.
+        self.open_error: Exception | None = None
 
     @property
     def capabilities(self) -> AISpeechToSpeechCapabilities:
@@ -228,6 +231,8 @@ class FakeSpeechClient(AIBaseSpeechToSpeech):
     async def _open_session_provider(
         self, config: AISpeechSessionConfig
     ) -> AISpeechToSpeechSession:
+        if self.open_error is not None:
+            raise self.open_error
         session = FakeSpeechSession(client=self, config=config, script=self.script)
         self.sessions.append(session)
         return session
