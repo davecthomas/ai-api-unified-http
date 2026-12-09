@@ -655,6 +655,13 @@ a retired model also gets a 503 on this path, although the caller could fix
 it, because the error does not say whether the model came from the request
 or the deployment.
 
+Library 4.10.0 also types a Google engine's own 404 for its model, found
+while the client is built, as `AiProviderConfigurationValueError`. There the
+pool can tell whose model it was: a model the request named is the caller's
+to fix, a 400 `provider_rejected_request` with `provider_status` 404, as on
+4.9.0. With no model named, the 404 is for the deployment's default and
+stays a 503. A refused key is a 503 either way.
+
 Library 4.8.0 adds `AiModelUnreachableError`, another
 `AiProviderConfigurationError`, for a model the deployment cannot call at all:
 no credentials, rejected credentials, no base URL, or the engine's extra not

@@ -166,6 +166,33 @@ class TestUnlistedGeminiModel:
         assert response.json()["error"] == "provider_rejected_request"
         assert response.json()["provider_status"] == 404
 
+    def test_the_deployments_own_unserved_default_is_a_503(
+        self, client: TestClient, gemini_sdk: MagicMock
+    ) -> None:
+        # No model named: the 404 is for the deployment's default, so it is
+        # the deployment's to fix (library 4.10.0 types it as configuration).
+        gemini_sdk.models.get.side_effect = _gemini_error(404)
+        response = client.post(
+            "/v1/completions", json={"engine": "google-gemini", "prompt": "hi"}
+        )
+        assert response.status_code == 503
+        assert response.json()["error"] == "provider_not_configured"
+
+    def test_a_refused_key_is_never_blamed_on_the_callers_model(
+        self, client: TestClient, gemini_sdk: MagicMock
+    ) -> None:
+        gemini_sdk.models.get.side_effect = _gemini_error(403)
+        response = client.post(
+            "/v1/completions",
+            json={
+                "engine": "google-gemini",
+                "model": UNLISTED_GEMINI_MODEL,
+                "prompt": "hi",
+            },
+        )
+        assert response.status_code == 503
+        assert response.json()["error"] == "provider_not_configured"
+
     def test_another_lookup_failure_is_not_blamed_on_the_model(
         self, gemini_sdk: MagicMock
     ) -> None:
