@@ -808,6 +808,8 @@ class TestCost:
             frames, _ = _ended(ws)
         [row] = _request_costs(cost_rows)
         assert row["operation"] == "speech_to_speech_session"
+        # What the daily rollup groups spend by.
+        assert row["served_by"].endswith(f":{MODEL}")
         assert row["caller_id"] == "s2s:caller-9"
         assert row["tag_speech_session_id"] == session_id
         assert Decimal(row["total_usd"]) == Decimal(FINAL_COST)
