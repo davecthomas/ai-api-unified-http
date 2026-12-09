@@ -667,6 +667,7 @@ export interface paths {
          *     Args:
          *         http_request: The request, read for the caller's model profile.
          *         model: The model a session would name, or None for the default.
+         *         engine: The engine a session would name, or None for the default.
          *
          *     Returns:
          *         SpeechToSpeechCapabilitiesResponse: What the model supports, and
@@ -2422,6 +2423,11 @@ export interface components {
          *     voice, or feature the model lacks is refused with close code 4400.
          */
         SpeechToSpeechCapabilitiesResponse: {
+            /**
+             * Context Overflow Modes
+             * @description What session.start's `context_overflow` may name, the default first: `truncate` drops the oldest turns, `error` ends the session. Null when the mode cannot be chosen.
+             */
+            context_overflow_modes?: ("truncate" | "error")[] | null;
             /** Context Window Length */
             context_window_length: number;
             /** Default Voice Id */
@@ -4668,6 +4674,8 @@ export interface operations {
             query?: {
                 /** @description A model to describe; omit for the caller's default. */
                 model?: string | null;
+                /** @description The engine to describe, such as `openai-realtime`; omit for the caller's default. */
+                engine?: string | null;
             };
             header?: never;
             path?: never;
