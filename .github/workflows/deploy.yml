@@ -1,8 +1,13 @@
-# Deploy to Cloud Run on a release tag.
+# Deploy to Cloud Run, by hand.
 #
-# Tags rather than pushes to main: the README cuts releases by tagging, and a
-# deploy is the step that should be deliberate. Every merge deploying would put
-# a README typo into production and spend Cloud Build minutes doing it.
+# Every merge to main is tagged v<version>, so a tag records a release and
+# deploys nothing. A deploy is the deliberate step: dispatch this workflow
+# from the tag to ship.
+#
+#   gh workflow run deploy.yml --ref v1.42.0 -f confirm=deploy
+#
+# Deploying on each merge or each tag would put a README typo into production
+# and spend Cloud Build minutes doing it.
 #
 # Authentication is Workload Identity Federation, so this repository holds no
 # credential. GitHub signs a token naming the repo and ref; Google checks it
@@ -12,13 +17,10 @@
 name: deploy
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
       confirm:
-        description: 'Type "deploy" to confirm a manual deploy of the current ref'
+        description: 'Type "deploy" to deploy the chosen ref (a v<version> tag, normally)'
         required: true
 
 permissions:
@@ -26,7 +28,7 @@ permissions:
   id-token: write
 
 concurrency:
-  # One deploy at a time. Two tags pushed together would otherwise race to
+  # One deploy at a time. Two runs dispatched together would otherwise race to
   # decide which revision Cloud Run ends up serving.
   group: deploy-cloud-run
   cancel-in-progress: false
@@ -38,13 +40,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Confirm a manual run
-        if: github.event_name == 'workflow_dispatch' && inputs.confirm != 'deploy'
+      - name: Confirm the run
+        if: inputs.confirm != 'deploy'
         run: |
-          echo "::error::Manual deploys require typing 'deploy' in the confirm input."
+          echo "::error::Deploys require typing 'deploy' in the confirm input."
           exit 1
 
       - name: Check the tag matches the service version
+        # A run dispatched from a tag has github.ref refs/tags/v<version>. A run
+        # from a branch skips this; the version check after the deploy still
+        # holds it to the version it built.
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           set -euo pipefail

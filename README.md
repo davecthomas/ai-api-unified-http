@@ -834,10 +834,16 @@ which costs nothing while it is empty.
 
 ### Deploying from CI
 
-Pushing a `vX.Y.Z` tag deploys, through the same `make gcp-deploy` a human
-runs, so a deploy from CI and one from a laptop cannot drift apart. Tags rather
-than merges: a deploy is the step worth being deliberate about, and every merge
-deploying would put a README typo into production.
+A deploy is dispatched by hand, from the release's tag, and runs the same
+`make gcp-deploy` a human runs, so a deploy from CI and one from a laptop
+cannot drift apart:
+
+```bash
+gh workflow run deploy.yml --ref v1.42.0 -f confirm=deploy
+```
+
+Neither a merge nor a tag deploys. A deploy is the step worth being deliberate
+about, and deploying on every merge would put a README typo into production.
 
 The workflow holds no credential. GitHub signs a token naming the repository
 and ref, Google checks it and returns an access token that lasts minutes. A
@@ -854,8 +860,9 @@ Variables**: `GCP_PROJECT`, `GCP_WIF_PROVIDER`, and `GCP_DEPLOY_SA`. They name
 a project rather than granting anything, which is why they are variables and
 not secrets.
 
-Two checks guard the deploy. The tag has to match `__version__`, or a release
-would deploy an image whose `/health` reports a different version. And after
+Two checks guard the deploy. A run from a tag requires the tag to match
+`__version__`, or a release would deploy an image whose `/health` reports a
+different version. And after
 deploying, `/health` is polled until it reports the version just built, so a
 green run means the new revision is serving rather than that the API call
 returned.
@@ -1693,8 +1700,10 @@ endpoints or fields, major for breaking deploy or config changes.
 `tests/test_version_sync.py` fails when `pyproject.toml`,
 `src/ai_api_unified_http/__version__.py`, and the title of this file disagree.
 
-Releases are cut on `main` after merge: tag `vX.Y.Z` and push. A release
-deploys the service; there is no PyPI publish step.
+Every merge to `main` is tagged `vX.Y.Z`, the version it set, on its merge
+commit. A tag records the release and deploys nothing; deploying it is the
+separate step in [Deploying from CI](#deploying-from-ci). There is no PyPI
+publish step.
 
 ## TypeScript client
 
