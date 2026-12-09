@@ -709,8 +709,8 @@ class _SpeechSocket:
         """Bridge the socket and the session until either ends, then report."""
         ending: _Ending = _Ending("error")
         try:
-            # Joins the session's log lines to its cost event.
-            push_observability_tags({"speech_session_id": session.session_id})
+            # The library tags the session's cost event with this id
+            # (TAG_SPEECH_SESSION_ID), which joins it to these log lines.
             logger.info(
                 "speech-to-speech session %s opened: key=%s model=%s engine=%s",
                 session.session_id,

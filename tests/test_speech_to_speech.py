@@ -27,6 +27,7 @@ from ai_api_unified.ai_base import AIToolCall
 from ai_api_unified.speech_to_speech import (
     SESSION_END_IDLE,
     SESSION_END_TIME_LIMIT,
+    TAG_SPEECH_SESSION_ID,
     AISpeechAudioOutputEvent,
     AISpeechInterruptedEvent,
     AISpeechToolCallEvent,
@@ -865,7 +866,7 @@ class TestCost:
         # What the daily rollup groups spend by.
         assert row["served_by"].endswith(f":{MODEL}")
         assert row["caller_id"] == "s2s:caller-9"
-        assert row["tag_speech_session_id"] == session_id
+        assert row[f"tag_{TAG_SPEECH_SESSION_ID}"] == session_id
         assert Decimal(row["total_usd"]) == Decimal(FINAL_COST)
         assert frames[-1]["usage"]["usd_cost"] == FINAL_COST
 
