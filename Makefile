@@ -132,6 +132,19 @@ REGION ?= us-central1
 SERVICE ?= ai-api-unified-http
 SECRET_KEYS = HTTP_API_KEYS ANTHROPIC_API_KEY OPENAI_API_KEY GOOGLE_GEMINI_API_KEY
 
+# Bedrock (Nova Sonic speech-to-speech, Bedrock completions) runs on the keys
+# of a dedicated IAM user that may only invoke Bedrock models. They are put in
+# Secret Manager by hand and are not in SECRET_KEYS: gcp-secrets copies those
+# from the local .env, and a developer's .env holds that developer's own AWS
+# keys, which must never replace these. gcp-deploy mounts them; deploy a
+# project without them with AWS_SECRETS= (empty).
+AWS_SECRETS ?= AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+AWS_REGION ?= us-east-1
+empty :=
+space := $(empty) $(empty)
+comma := ,
+AWS_SET_SECRETS = $(subst $(space),$(comma),$(foreach name,$(AWS_SECRETS),$(name)=$(name):latest))
+
 define require_project
 	@test -n "$(PROJECT)" || (echo "set PROJECT=<project-id>" && exit 1)
 endef
@@ -202,8 +215,8 @@ gcp-deploy:
 		--add-volume=name=artifacts,type=cloud-storage,bucket=$(BUCKET) \
 		--add-volume-mount=volume=artifacts,mount-path=/artifacts \
 		$(if $(CPU_ALWAYS_ON),--no-cpu-throttling,) \
-		--set-env-vars "^|^HTTP_RATE_LIMIT=60|LOG_LEVEL=INFO|WEB_CONCURRENCY=1|HTTP_CLIENT_IP_FROM_XFF=1|HTTP_ARTIFACT_DIR=/artifacts|HTTP_CORS_ORIGINS=$(CORS_ORIGINS)$(if $(FALLBACKS),|COMPLETIONS_FALLBACKS=$(FALLBACKS),)" \
-		--set-secrets "HTTP_API_KEYS=HTTP_API_KEYS:latest,ANTHROPIC_API_KEY=ANTHROPIC_API_KEY:latest,OPENAI_API_KEY=OPENAI_API_KEY:latest,GOOGLE_GEMINI_API_KEY=GOOGLE_GEMINI_API_KEY:latest" \
+		--set-env-vars "^|^HTTP_RATE_LIMIT=60|LOG_LEVEL=INFO|WEB_CONCURRENCY=1|HTTP_CLIENT_IP_FROM_XFF=1|HTTP_ARTIFACT_DIR=/artifacts|HTTP_CORS_ORIGINS=$(CORS_ORIGINS)$(if $(FALLBACKS),|COMPLETIONS_FALLBACKS=$(FALLBACKS),)$(if $(AWS_SECRETS),|AWS_REGION=$(AWS_REGION),)" \
+		--set-secrets "HTTP_API_KEYS=HTTP_API_KEYS:latest,ANTHROPIC_API_KEY=ANTHROPIC_API_KEY:latest,OPENAI_API_KEY=OPENAI_API_KEY:latest,GOOGLE_GEMINI_API_KEY=GOOGLE_GEMINI_API_KEY:latest$(if $(AWS_SECRETS),$(comma)$(AWS_SET_SECRETS),)" \
 		--quiet
 	@$(MAKE) --no-print-directory gcp-url PROJECT=$(PROJECT)
 

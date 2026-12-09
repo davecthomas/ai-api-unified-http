@@ -777,6 +777,14 @@ Manager, and grants the runtime service account access. Keys reach the
 container as mounted secrets, so nothing sensitive lands in the image or in the
 service's environment configuration.
 
+`make gcp-deploy` also mounts `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`
+for Bedrock, speech-to-speech on Nova Sonic included, and sets `AWS_REGION`
+(`us-east-1`). They belong to an IAM user that may only invoke Bedrock
+models, so they go into Secret Manager by hand, with the runtime service
+account granted `roles/secretmanager.secretAccessor`. `make gcp-secrets`
+never writes them: a developer's `.env` holds that developer's own AWS keys.
+A project without them deploys with `AWS_SECRETS=` (empty).
+
 `make gcp-deploy` builds with Cloud Build, so no local Docker is needed.
 Pass `FALLBACKS=openai:gpt-5.6-luna,google-gemini` to deploy with a
 [fallback chain](#model-fallback); each engine in it needs its key among the
