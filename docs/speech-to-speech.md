@@ -22,14 +22,18 @@ curl "$BASE/v1/speech-to-speech/capabilities" -H "Authorization: Bearer $KEY"
 #     "max_session_seconds": 480, "pricing": {...}, "text_token_rates": {...}}
 ```
 
-`?model=` describes a model other than the caller's default. The answer is
+`?model=` describes a model other than the caller's default, and `?engine=`
+an engine other than the caller's default, such as `openai-realtime` (from
+1.44.0, with ai-api-unified 4.7.0). The answer is
 for the caller's model profile when `X-Model-Profile` (or a user token's
 profile) names one. `max_session_seconds` is when the service ends a
 session: the model's limit, or `HTTP_SPEECH_TO_SPEECH_MAX_SECONDS` when that
 is lower. A model the configuration's allow/deny policy refuses answers 403.
-The answer needs no provider credentials: the voices, rates and limits are
-the library's own catalog, so it comes back even where a session could not
-open, such as a deployment without AWS credentials.
+For Nova Sonic the answer needs no provider credentials: the voices, rates
+and limits are the library's own catalog, so it comes back even where a
+session could not open, such as a deployment without AWS credentials. The
+`openai-realtime` client is not built without `OPENAI_API_KEY`, so describing
+it answers 503 `provider_not_configured` where the key is unset.
 
 From ai-api-unified 4.6.0 the answer also carries:
 
@@ -41,6 +45,9 @@ From ai-api-unified 4.6.0 the answer also carries:
 - `supports_image_input`: whether the session takes `image` frames.
 - `idle_timeout_seconds`: how long the provider lets a session go without the
   user speaking or typing (Nova Sonic: 295), or null for no such limit.
+
+From 4.7.0 it also carries `context_overflow_modes`: what `session.start`'s
+`context_overflow` may name, the default first.
 
 On an older library these are null, and `supports_image_input` is false.
 
@@ -85,6 +92,7 @@ Text frames are JSON:
 | Field | Default | |
 |---|---|---|
 | `authorization` | | `"Bearer <key or user token>"` when the header is not set |
+| `engine` | the profile's, else the deployment's | `nova-sonic`, or `openai-realtime` with ai-api-unified 4.7.0 |
 | `model` | the profile's, else the deployment's | `speech_to_speech.model` in models.json |
 | `system_prompt` | none | |
 | `voice_id` | the model's default | one of the capabilities' `voices` |
@@ -92,6 +100,7 @@ Text frames are JSON:
 | `output_sample_rate_hertz` | 24000 | one of `output_sample_rates` |
 | `turn_detection_sensitivity` | the model's | `high`, `medium` or `low` |
 | `turn_detection` | the model's first mode | one of `turn_detection_modes`: `server` (voice activity), `semantic` (the model judges when the user is done), or `manual` (push to talk: the client ends each turn with `turn.end`) |
+| `context_overflow` | the model's first mode | one of `context_overflow_modes`: `truncate` (drop the oldest turns) or `error` (end the session). Refused with 4400 before ai-api-unified 4.7.0 |
 | `max_output_tokens` | the model's | |
 | `temperature`, `top_p` | the model's | when `supports_sampling_parameters` |
 | `history` | `[]` | `[{"role": "user" or "assistant", "text": ...}]` to continue from |
@@ -128,7 +137,7 @@ Text frames are JSON:
 
 | Frame | Fields | When |
 |---|---|---|
-| `session.started` | `session_id`, `model`, `engine`, `input_sample_rate_hertz`, `output_sample_rate_hertz`, `voice_id`, `max_session_seconds`, `turn_detection` | the session is open: start sending audio. `turn_detection` is null on a library before 4.6.0 |
+| `session.started` | `session_id`, `model`, `engine`, `input_sample_rate_hertz`, `output_sample_rate_hertz`, `voice_id`, `max_session_seconds`, `turn_detection`, `context_overflow` | the session is open: start sending audio. `turn_detection` is null on a library before 4.6.0, `context_overflow` before 4.7.0 |
 | `session.idle_warning` | `seconds_remaining` | the provider ends the session that soon unless the user speaks or types |
 | `transcript` | `role`, `text`, `final` | text of what either side said |
 | `user_speech_started` | | the user began talking |
@@ -136,7 +145,7 @@ Text frames are JSON:
 | `interrupted` | | the user talked over the reply: stop playing it now |
 | `turn_end` | | all of the reply's audio has arrived |
 | `tool_call` | `tool_call_id`, `name`, `input` | run the tool, answer with `tool_result` |
-| `usage` | `input_speech_tokens`, `input_text_tokens`, `output_speech_tokens`, `output_text_tokens`, `usd_cost` | running totals, after each provider report |
+| `usage` | `input_speech_tokens`, `input_text_tokens`, `output_speech_tokens`, `output_text_tokens`, `input_image_tokens`, `cached_input_speech_tokens`, `cached_input_text_tokens`, `cached_input_image_tokens`, `transcription_audio_seconds`, `usd_cost` | running totals, after each provider report. The `cached_` counts are the parts of the input counts read from the provider's prompt cache. The fields after `output_text_tokens` are 0 before ai-api-unified 4.7.0 |
 | `session.ended` | `reason`, `usage` | the session is closed; the socket closes next |
 | `error` | `code`, `message` | why the session was refused or failed; `session.ended` (if a session opened) and the close follow |
 

@@ -358,6 +358,15 @@ def _session_config(start: SessionStartFrame) -> AISpeechSessionConfig:
                 "turn_detection cannot be chosen on this service yet.",
             )
         chosen["turn_detection"] = start.turn_detection
+    # Library 4.7.0 chooses what a full context does; an older one cannot.
+    if start.context_overflow is not None:
+        if "context_overflow" not in AISpeechSessionConfig.model_fields:
+            raise SessionRefusedError(
+                CLOSE_BAD_REQUEST,
+                "invalid_session_config",
+                "context_overflow cannot be chosen on this service yet.",
+            )
+        chosen["context_overflow"] = start.context_overflow
     try:
         return AISpeechSessionConfig(
             system_prompt=start.system_prompt,
@@ -402,6 +411,12 @@ def _usage(usage: AISpeechUsage) -> SpeechToSpeechUsage:
         input_text_tokens=usage.input_text_tokens,
         output_speech_tokens=usage.output_speech_tokens,
         output_text_tokens=usage.output_text_tokens,
+        # Library 4.7.0; 0 on an older one.
+        input_image_tokens=getattr(usage, "input_image_tokens", 0),
+        cached_input_speech_tokens=getattr(usage, "cached_input_speech_tokens", 0),
+        cached_input_text_tokens=getattr(usage, "cached_input_text_tokens", 0),
+        cached_input_image_tokens=getattr(usage, "cached_input_image_tokens", 0),
+        transcription_audio_seconds=getattr(usage, "transcription_audio_seconds", 0.0),
         usd_cost=str(usage.usd_cost) if usage.usd_cost is not None else None,
     )
 
@@ -454,17 +469,27 @@ def _idle_timeout(capabilities: Any) -> int | None:
 
 def _turn_detection(session: AISpeechToSpeechSession) -> str | None:
     """The session's turn detection, when the library reports it."""
+    return _provider_setting(session, "turn_detection")
+
+
+def _provider_setting(session: AISpeechToSpeechSession, name: str) -> Any:
+    """One resolved setting of the session's provider config, or None."""
     provider_config: Any = getattr(session, "provider_config", None)
-    return getattr(provider_config, "turn_detection", None)
+    return getattr(provider_config, name, None)
 
 
 def _speech_client(
-    model: str | None, scope: ProfileScope | None, *, describe: bool = False
+    model: str | None,
+    scope: ProfileScope | None,
+    *,
+    engine: str | None = None,
+    describe: bool = False,
 ) -> Any:
     """The pooled client, with a denied model refused as 403.
 
     Args:
         model: The model, or None for the default.
+        engine: The engine, or None for the profile's or deployment's.
         scope: The caller's model profile, or None.
         describe: True for a client that only reports capabilities, built
             without the provider credentials a session needs.
@@ -475,8 +500,8 @@ def _speech_client(
     """
     try:
         if describe:
-            return describe_speech_to_speech_client(model, scope=scope)
-        return get_speech_to_speech_client(model, scope=scope)
+            return describe_speech_to_speech_client(model, engine=engine, scope=scope)
+        return get_speech_to_speech_client(model, engine=engine, scope=scope)
     except Exception as error:
         denied: AiModelDeniedError | None = _denial(error)
         if denied is None:
@@ -501,21 +526,30 @@ async def speech_to_speech_capabilities(
         max_length=200,
         description="A model to describe; omit for the caller's default.",
     ),
+    engine: str | None = Query(
+        default=None,
+        max_length=64,
+        description="The engine to describe, such as `openai-realtime`; "
+        "omit for the caller's default.",
+    ),
 ) -> SpeechToSpeechCapabilitiesResponse:
     """Report the voices, sample rates and features a session can use.
 
     Args:
         http_request: The request, read for the caller's model profile.
         model: The model a session would name, or None for the default.
+        engine: The engine a session would name, or None for the default.
 
     Returns:
         SpeechToSpeechCapabilitiesResponse: What the model supports, and
             when the service ends a session on it.
     """
     scope: ProfileScope | None = await _profile_scope(
-        http_request, None, "speech_to_speech"
+        http_request, engine, "speech_to_speech"
     )
-    client: AIBaseSpeechToSpeech = _speech_client(model, scope, describe=True)
+    client: AIBaseSpeechToSpeech = _speech_client(
+        model, scope, engine=engine, describe=True
+    )
     capabilities: AISpeechToSpeechCapabilities = client.capabilities
     return SpeechToSpeechCapabilitiesResponse(
         engine=client.PROVIDER_ENGINE_TOKEN,
@@ -561,6 +595,8 @@ async def speech_to_speech_capabilities(
         turn_detection_modes=_optional_list(capabilities, "turn_detection_modes"),
         supports_image_input=bool(getattr(capabilities, "supports_image_input", False)),
         idle_timeout_seconds=_idle_timeout(capabilities),
+        # Library 4.7.0; null on an older one.
+        context_overflow_modes=_optional_list(capabilities, "context_overflow_modes"),
     )
 
 
@@ -618,9 +654,11 @@ class _SpeechSocket:
             context = set_observability_context(**observability_context_for(self._ws))
             await self._count_session()
             scope: ProfileScope | None = await _profile_scope(
-                self._ws, None, "speech_to_speech"
+                self._ws, start.engine, "speech_to_speech"
             )
-            client: AIBaseSpeechToSpeech = _speech_client(start.model, scope)
+            client: AIBaseSpeechToSpeech = _speech_client(
+                start.model, scope, engine=start.engine
+            )
             if scope is not None:
                 credential_ref: str | None = scope.credential_ref_for(
                     client.PROVIDER_ENGINE_TOKEN
@@ -789,6 +827,7 @@ class _SpeechSocket:
                     voice_id=config.voice_id or client.capabilities.default_voice_id,
                     max_session_seconds=limit_seconds,
                     turn_detection=_turn_detection(session),
+                    context_overflow=_provider_setting(session, "context_overflow"),
                 ).model_dump_json()
             )
             ending = await self._run(

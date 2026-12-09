@@ -67,6 +67,7 @@ from ai_api_unified_http.app import create_app
 from ai_api_unified_http.auth import API_KEYS_ENV
 from ai_api_unified_http.cors import CORS_ORIGINS_ENV
 from ai_api_unified_http.run_grants import RunGrant, RunGrantStore
+from ai_api_unified_http.schemas import SpeechToSpeechUsage
 
 KEY: str = "s2s-app-key"
 SECRET: str = "s" * 64
@@ -173,6 +174,18 @@ def _ended(ws: WebSocketTestSession) -> tuple[list[dict[str, Any]], int]:
         frames.append(frame)
         if frame["type"] == "session.ended":
             return frames, _close_code(ws)
+
+
+def _usage_json(usage: Any = None, **counts: Any) -> dict[str, Any]:
+    """A usage frame's fields: the library's counts the socket reports, and
+    every count it does not hold at 0."""
+    if usage is not None:
+        counts = {
+            name: value
+            for name, value in usage.model_dump(mode="json").items()
+            if name in SpeechToSpeechUsage.model_fields and name != "usd_cost"
+        } | counts
+    return SpeechToSpeechUsage(**counts).model_dump(mode="json")
 
 
 def _bearer(key: str = KEY) -> str:
@@ -581,11 +594,9 @@ class TestConversation:
             {"type": "turn_end"},
             {
                 "type": "usage",
-                "input_speech_tokens": 10,
-                "input_text_tokens": 0,
-                "output_speech_tokens": 20,
-                "output_text_tokens": 0,
-                "usd_cost": "0.00036",
+                **_usage_json(
+                    input_speech_tokens=10, output_speech_tokens=20, usd_cost="0.00036"
+                ),
             },
         ]
 
@@ -745,7 +756,7 @@ class TestEnding:
         assert frames[-1] == {
             "type": "session.ended",
             "reason": "client",
-            "usage": {**FINAL_USAGE.model_dump(mode="json"), "usd_cost": FINAL_COST},
+            "usage": _usage_json(FINAL_USAGE, usd_cost=FINAL_COST),
         }
         assert code == 1000
         assert fake.sessions[0].closed
@@ -1055,6 +1066,29 @@ class TestCapabilitiesRoute:
         assert body["model"] == "amazon.nova-2-5-sonic"
         assert len(body["voices"]) == 16
 
+    def test_openai_realtime_is_described_from_the_library_catalog(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Library 4.7.0's real catalog through the response model. Unlike
+        # Nova Sonic, the client will not build without a key, though it
+        # sends nothing until a session opens.
+        if not LIBRARY_HAS_OVERFLOW:
+            pytest.skip("library 4.7.0")
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+        response = TestClient(create_app()).get(
+            CAPABILITIES_PATH,
+            params={"engine": "openai-realtime"},
+            headers={"Authorization": _bearer()},
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["engine"] == "openai-realtime"
+        assert body["voices"]
+        assert "semantic" in body["turn_detection_modes"]
+        assert body["supports_image_input"] is True
+        assert body["idle_timeout_seconds"] is None
+        assert body["context_overflow_modes"]
+
     def test_a_session_keeps_the_model_check(
         self, client: TestClient, factory: MagicMock
     ) -> None:
@@ -1314,3 +1348,145 @@ def _refused_after_start(
     """The error frame and close code of a session.start that is refused."""
     ws.send_json({"type": "session.start", **fields})
     return _refused(ws)
+
+
+# --- Library 4.7.0: engines, context overflow, more usage --------------------------
+
+LIBRARY_HAS_OVERFLOW: bool = "context_overflow" in AISpeechSessionConfig.model_fields
+needs_4_7 = pytest.mark.skipif(not LIBRARY_HAS_OVERFLOW, reason="library 4.7.0")
+before_4_7 = pytest.mark.skipif(LIBRARY_HAS_OVERFLOW, reason="library before 4.7.0")
+
+
+class TestEngineChoice:
+    def test_a_session_names_its_engine(
+        self, client: TestClient, factory: MagicMock
+    ) -> None:
+        with _connect(client, authorization=_bearer()) as ws:
+            _start(ws, engine=" OpenAI-Realtime ")
+            ws.send_json({"type": "session.end"})
+            _ended(ws)
+        assert factory.call_args.kwargs["speech_to_speech_engine"] == "openai-realtime"
+
+    def test_capabilities_name_their_engine(
+        self, client: TestClient, factory: MagicMock
+    ) -> None:
+        response = client.get(
+            CAPABILITIES_PATH,
+            params={"engine": "openai-realtime"},
+            headers={"Authorization": _bearer()},
+        )
+        assert response.status_code == 200
+        assert factory.call_args.kwargs["speech_to_speech_engine"] == "openai-realtime"
+
+    def test_each_engine_gets_its_own_client(
+        self, client: TestClient, factory: MagicMock
+    ) -> None:
+        for engine in (None, "openai-realtime", "openai-realtime"):
+            client.get(
+                CAPABILITIES_PATH,
+                params={"engine": engine} if engine else {},
+                headers={"Authorization": _bearer()},
+            )
+        assert [
+            call.kwargs["speech_to_speech_engine"] for call in factory.call_args_list
+        ] == [None, "openai-realtime"]
+
+    def test_without_an_engine_the_deployments_applies(
+        self, client: TestClient, factory: MagicMock
+    ) -> None:
+        with _connect(client, authorization=_bearer()) as ws:
+            _start(ws)
+            ws.send_json({"type": "session.end"})
+            _ended(ws)
+        assert factory.call_args.kwargs["speech_to_speech_engine"] is None
+
+
+@needs_4_7
+class TestLibrary47:
+    def test_capabilities_report_the_overflow_modes(
+        self, client: TestClient, fake: FakeSpeechClient
+    ) -> None:
+        fake._capabilities = CAPABILITIES.model_copy(
+            update={"context_overflow_modes": ["truncate", "error"]}
+        )
+        body = client.get(
+            CAPABILITIES_PATH, headers={"Authorization": _bearer()}
+        ).json()
+        assert body["context_overflow_modes"] == ["truncate", "error"]
+
+    def test_a_session_chooses_what_a_full_context_does(
+        self, client: TestClient, fake: FakeSpeechClient
+    ) -> None:
+        fake._capabilities = CAPABILITIES.model_copy(
+            update={"context_overflow_modes": ["truncate", "error"]}
+        )
+        with _connect(client, authorization=_bearer()) as ws:
+            assert _start(ws, context_overflow="error")["context_overflow"] == "error"
+            ws.send_json({"type": "session.end"})
+            _ended(ws)
+        assert fake.sessions[0].config.context_overflow == "error"
+
+    def test_an_engine_the_deployment_has_no_key_for_is_a_503(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The client named a real engine; the deployment lacks its key. The
+        # real factory refuses to build it, before any network call.
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        app_client = TestClient(create_app())
+        with _connect(app_client, authorization=_bearer()) as ws:
+            error, close = _refused_after_start(ws, engine="openai-realtime")
+        assert (error["code"], close) == ("provider_not_configured", 1011)
+        assert "OPENAI_API_KEY" in error["message"]
+        response = app_client.get(
+            CAPABILITIES_PATH,
+            params={"engine": "openai-realtime"},
+            headers={"Authorization": _bearer()},
+        )
+        assert response.status_code == 503
+        assert response.json()["error"] == "provider_not_configured"
+        assert response.json()["engine"] == "openai-realtime"
+
+    def test_the_new_usage_counts_reach_the_client(
+        self, client: TestClient, fake: FakeSpeechClient
+    ) -> None:
+        usage: AISpeechUsage = AISpeechUsage(
+            input_speech_tokens=10,
+            input_text_tokens=50,
+            input_image_tokens=258,
+            cached_input_text_tokens=40,
+            transcription_audio_seconds=2.5,
+        )
+        fake.script.on_open = [AISpeechUsageEvent(usage=usage)]
+        with _connect(client, authorization=_bearer()) as ws:
+            _start(ws)
+            frame: dict[str, Any] = ws.receive_json()
+            ws.send_json({"type": "session.end"})
+            _ended(ws)
+        assert frame["type"] == "usage"
+        assert frame["input_image_tokens"] == 258
+        assert frame["cached_input_text_tokens"] == 40
+        assert frame["transcription_audio_seconds"] == 2.5
+
+
+@before_4_7
+class TestBeforeLibrary47:
+    def test_context_overflow_is_refused(self, client: TestClient) -> None:
+        with _connect(client, authorization=_bearer()) as ws:
+            error, close = _refused_after_start(ws, context_overflow="truncate")
+        assert (error["code"], close) == ("invalid_session_config", 4400)
+
+    def test_capabilities_leave_the_overflow_modes_empty(
+        self, client: TestClient
+    ) -> None:
+        body = client.get(
+            CAPABILITIES_PATH, headers={"Authorization": _bearer()}
+        ).json()
+        assert body["context_overflow_modes"] is None
+
+    def test_a_started_session_reports_no_overflow_mode(
+        self, client: TestClient
+    ) -> None:
+        with _connect(client, authorization=_bearer()) as ws:
+            assert _start(ws)["context_overflow"] is None
+            ws.send_json({"type": "session.end"})
+            _ended(ws)

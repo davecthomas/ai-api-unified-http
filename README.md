@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.43.1
+# ai-api-unified-http 1.44.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -1630,6 +1630,10 @@ From 1.43.0, with ai-api-unified 4.6.0, a session can choose its
 `turn.end` frame), send the model a picture in an `image` frame, and receives
 a `session.idle_warning` a minute before the provider ends a quiet session.
 On an older library those frames are refused with 4400.
+From 1.44.0 `session.start` and the capabilities route take an `engine`, such
+as `openai-realtime` with ai-api-unified 4.7.0, and a session can choose its
+`context_overflow` (`truncate` or `error`). `usage` frames add image tokens,
+cached input tokens and transcribed seconds.
 A browser authenticates in `session.start`
 with a user token holding the `speech_to_speech` capability, from an origin in
 `HTTP_CORS_ORIGINS`. A server can use the upgrade's `Authorization` header

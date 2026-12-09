@@ -537,9 +537,12 @@ def get_voice_client(*, scope: "ProfileScope | None" = None) -> Any:
 
 
 def get_speech_to_speech_client(
-    model: str | None = None, *, scope: "ProfileScope | None" = None
+    model: str | None = None,
+    *,
+    engine: str | None = None,
+    scope: "ProfileScope | None" = None,
 ) -> Any:
-    """Return the pooled speech-to-speech client for this model.
+    """Return the pooled speech-to-speech client for this engine and model.
 
     A client holds no per-conversation state: each session it opens builds
     its own provider stream, so one client serves every concurrent session
@@ -548,9 +551,10 @@ def get_speech_to_speech_client(
     Args:
         model: Model name, or None for the configured default
             (`speech_to_speech.model` in models.json).
+        engine: Engine token, or None for the profile's, else the
+            configured `speech_to_speech.engine`.
         scope: The model profile the call runs under, or None. Under a
-            profile, the engine is the profile's `speech_to_speech.engine`,
-            built with that profile's keys.
+            profile, the client is built with that profile's keys.
 
     Returns:
         Any: The pooled `AIBaseSpeechToSpeech`, built on first use.
@@ -562,31 +566,46 @@ def get_speech_to_speech_client(
         AiProviderDependencyUnavailableError: The deployment lacks the
             library's `bedrock_speech` extra.
     """
+    engine = _speech_engine(engine)
     if scope is not None:
-        engine: str | None = scope.engine_for("speech_to_speech", None)
+        profile_engine: str | None = scope.engine_for("speech_to_speech", engine)
         return _get_profile_client(
             scope,
             "speech_to_speech",
-            engine,
+            profile_engine,
             model,
             lambda: AIFactory.get_ai_speech_to_speech_client(
                 model_name=model,
-                speech_to_speech_engine=engine,
+                speech_to_speech_engine=profile_engine,
                 config=scope.factory_config,
                 api_keys=scope.api_keys,
                 credential_id=scope.credential_id,
             ),
         )
-    key: PoolKey = ("speech_to_speech", model)
+    key: PoolKey = (_speech_pool_name("speech_to_speech", engine), model)
     cached: Any = _media_pool.get(key)
     if cached is not None:
         return cached
 
     built: Any = _build(
-        AIFactory.get_ai_speech_to_speech_client, "speech_to_speech", model_name=model
+        AIFactory.get_ai_speech_to_speech_client,
+        engine or "speech_to_speech",
+        model_name=model,
+        speech_to_speech_engine=engine,
     )
     with _pool_lock:
         return _media_pool.setdefault(key, built)
+
+
+def _speech_engine(engine: str | None) -> str | None:
+    """A requested speech engine token, normalized, or None for the default."""
+    cleaned: str = (engine or "").strip().lower()
+    return cleaned or None
+
+
+def _speech_pool_name(capability: str, engine: str | None) -> str:
+    """The pool-key name of a speech client: one entry per engine and model."""
+    return f"{capability}:{engine}" if engine else capability
 
 
 def deployment_models_config() -> AIModelsConfig | None:
@@ -607,7 +626,10 @@ def _unchecked(config: AIModelsConfig) -> AIModelsConfig:
 
 
 def describe_speech_to_speech_client(
-    model: str | None = None, *, scope: "ProfileScope | None" = None
+    model: str | None = None,
+    *,
+    engine: str | None = None,
+    scope: "ProfileScope | None" = None,
 ) -> Any:
     """Return a speech-to-speech client for reading what a model supports.
 
@@ -621,24 +643,26 @@ def describe_speech_to_speech_client(
 
     Args:
         model: Model name, or None for the configured default.
+        engine: Engine token, or None for the profile's or configured one.
         scope: The model profile the call runs under, or None.
 
     Returns:
-        Any: An `AIBaseSpeechToSpeech`, pooled per model and profile.
+        Any: An `AIBaseSpeechToSpeech`, pooled per engine, model and profile.
 
     Raises:
         As `get_speech_to_speech_client`, except for unreachable credentials.
     """
+    engine = _speech_engine(engine)
     if scope is not None:
-        engine: str | None = scope.engine_for("speech_to_speech", None)
+        profile_engine: str | None = scope.engine_for("speech_to_speech", engine)
         return _get_profile_client(
             scope,
             "speech_to_speech_description",
-            engine,
+            profile_engine,
             model,
             lambda: AIFactory.get_ai_speech_to_speech_client(
                 model_name=model,
-                speech_to_speech_engine=engine,
+                speech_to_speech_engine=profile_engine,
                 config=_unchecked(scope.factory_config),
                 api_keys=scope.api_keys,
                 credential_id=scope.credential_id,
@@ -647,15 +671,16 @@ def describe_speech_to_speech_client(
     config: AIModelsConfig | None = deployment_models_config()
     if config is None:
         # Without a document there is nothing to switch the check off in.
-        return get_speech_to_speech_client(model)
-    key: PoolKey = ("speech_to_speech_description", model)
+        return get_speech_to_speech_client(model, engine=engine)
+    key: PoolKey = (_speech_pool_name("speech_to_speech_description", engine), model)
     cached: Any = _media_pool.get(key)
     if cached is not None:
         return cached
     built: Any = _build(
         AIFactory.get_ai_speech_to_speech_client,
-        "speech_to_speech",
+        engine or "speech_to_speech",
         model_name=model,
+        speech_to_speech_engine=engine,
         config=_unchecked(config),
     )
     with _pool_lock:

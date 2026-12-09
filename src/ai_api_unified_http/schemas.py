@@ -1345,6 +1345,7 @@ class SpeechToSpeechVoice(BaseModel):
 
 
 TurnDetectionMode = Literal["server", "semantic", "manual"]
+ContextOverflowMode = Literal["truncate", "error"]
 
 
 class SpeechToSpeechCapabilitiesResponse(BaseModel):
@@ -1438,6 +1439,14 @@ class SpeechToSpeechCapabilitiesResponse(BaseModel):
             "before. Null when the model states no such limit."
         ),
     )
+    context_overflow_modes: list[ContextOverflowMode] | None = Field(
+        default=None,
+        description=(
+            "What session.start's `context_overflow` may name, the default "
+            "first: `truncate` drops the oldest turns, `error` ends the "
+            "session. Null when the mode cannot be chosen."
+        ),
+    )
 
 
 class SpeechToSpeechHistoryMessage(BaseModel):
@@ -1460,6 +1469,15 @@ class SessionStartFrame(BaseModel):
             "upgrade request's Authorization header. Never both."
         ),
     )
+    engine: str | None = Field(
+        default=None,
+        max_length=64,
+        description=(
+            "The speech-to-speech engine, such as `nova-sonic` or "
+            "`openai-realtime`. Unset takes the profile's, else the "
+            "deployment's."
+        ),
+    )
     model: str | None = Field(default=None, max_length=200)
     system_prompt: str | None = Field(default=None, max_length=MAX_SYSTEM_PROMPT_CHARS)
     voice_id: str | None = Field(default=None, max_length=200)
@@ -1471,6 +1489,14 @@ class SessionStartFrame(BaseModel):
         description=(
             "How the model tells the user is done; one of the capabilities' "
             "`turn_detection_modes`. Unset takes the model's default."
+        ),
+    )
+    context_overflow: ContextOverflowMode | None = Field(
+        default=None,
+        description=(
+            "What happens when the conversation outgrows the model's "
+            "context; one of the capabilities' `context_overflow_modes`. "
+            "Unset takes the model's default."
         ),
     )
     max_output_tokens: int | None = Field(default=None, gt=0)
@@ -1542,6 +1568,24 @@ class SpeechToSpeechUsage(BaseModel):
     input_text_tokens: int = 0
     output_speech_tokens: int = 0
     output_text_tokens: int = 0
+    input_image_tokens: int = Field(default=0, description="Tokens of images sent.")
+    cached_input_speech_tokens: int = Field(
+        default=0,
+        description="The part of input_speech_tokens read from the prompt cache.",
+    )
+    cached_input_text_tokens: int = Field(
+        default=0, description="The part of input_text_tokens read from the cache."
+    )
+    cached_input_image_tokens: int = Field(
+        default=0, description="The part of input_image_tokens read from the cache."
+    )
+    transcription_audio_seconds: float = Field(
+        default=0.0,
+        description=(
+            "Seconds of user speech a separate transcription model wrote "
+            "out, billed per minute. 0 when the model transcribes itself."
+        ),
+    )
     usd_cost: str | None = Field(
         default=None,
         description="Decimal USD as a string; null when the model is not priced.",
@@ -1561,6 +1605,10 @@ class SessionStartedFrame(BaseModel):
     max_session_seconds: int
     turn_detection: TurnDetectionMode | None = Field(
         default=None, description="The session's turn detection; null when unknown."
+    )
+    context_overflow: ContextOverflowMode | None = Field(
+        default=None,
+        description="What the session does when its context fills; null when unknown.",
     )
 
 
