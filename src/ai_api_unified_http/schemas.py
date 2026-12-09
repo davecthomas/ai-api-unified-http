@@ -1344,6 +1344,9 @@ class SpeechToSpeechVoice(BaseModel):
     )
 
 
+TurnDetectionMode = Literal["server", "semantic", "manual"]
+
+
 class SpeechToSpeechCapabilitiesResponse(BaseModel):
     """What the caller's speech-to-speech model supports.
 
@@ -1400,6 +1403,41 @@ class SpeechToSpeechCapabilitiesResponse(BaseModel):
             "tool results and transcripts. Null bills them at the speech rates."
         ),
     )
+    native_input_sample_rates: list[int] | None = Field(
+        default=None,
+        description=(
+            "Rates the model itself takes; input at another of "
+            "`input_sample_rates` is converted. Null when unknown."
+        ),
+    )
+    native_output_sample_rates: list[int] | None = Field(
+        default=None,
+        description=(
+            "Rates the model itself speaks at; output at another of "
+            "`output_sample_rates` is converted. Null when unknown."
+        ),
+    )
+    turn_detection_modes: list[TurnDetectionMode] | None = Field(
+        default=None,
+        description=(
+            "Modes session.start's `turn_detection` may name, the default "
+            "first: `server` (voice activity), `semantic` (the model judges "
+            "when the user is done), `manual` (the client ends each turn with "
+            "a turn.end frame). Null when the mode cannot be chosen."
+        ),
+    )
+    supports_image_input: bool = Field(
+        default=False, description="The session takes image frames."
+    )
+    idle_timeout_seconds: int | None = Field(
+        default=None,
+        description=(
+            "How long the provider lets a session go without the user "
+            "speaking or typing before it ends it (`session.ended` reason "
+            "`idle`). A session.idle_warning frame comes about 60 seconds "
+            "before. Null when the model states no such limit."
+        ),
+    )
 
 
 class SpeechToSpeechHistoryMessage(BaseModel):
@@ -1428,6 +1466,13 @@ class SessionStartFrame(BaseModel):
     input_sample_rate_hertz: int = Field(default=16000, gt=0)
     output_sample_rate_hertz: int = Field(default=24000, gt=0)
     turn_detection_sensitivity: Literal["high", "medium", "low"] | None = None
+    turn_detection: TurnDetectionMode | None = Field(
+        default=None,
+        description=(
+            "How the model tells the user is done; one of the capabilities' "
+            "`turn_detection_modes`. Unset takes the model's default."
+        ),
+    )
     max_output_tokens: int | None = Field(default=None, gt=0)
     temperature: float | None = Field(default=None, ge=0.0, le=1.0)
     top_p: float | None = Field(default=None, gt=0.0, le=1.0)
@@ -1460,8 +1505,32 @@ class SessionEndFrame(BaseModel):
     type: Literal["session.end"]
 
 
+class TurnEndFrame(BaseModel):
+    """The user has finished speaking, in `manual` turn detection (push to
+    talk). The model answers what it heard since the last turn."""
+
+    type: Literal["turn.end"]
+
+
+class ImageFrame(BaseModel):
+    """A picture for the model to see, when `supports_image_input`."""
+
+    type: Literal["image"]
+    data: str = Field(min_length=1, description="The image, base64-encoded.")
+    mime_type: str = Field(
+        pattern=r"^image/[A-Za-z0-9.+-]+$",
+        max_length=100,
+        description="The image's type, e.g. `image/jpeg`.",
+    )
+
+
 ClientFrame = Annotated[
-    SessionStartFrame | TextFrame | ToolResultFrame | SessionEndFrame,
+    SessionStartFrame
+    | TextFrame
+    | ToolResultFrame
+    | SessionEndFrame
+    | TurnEndFrame
+    | ImageFrame,
     Field(discriminator="type"),
 ]
 
@@ -1490,6 +1559,20 @@ class SessionStartedFrame(BaseModel):
     output_sample_rate_hertz: int
     voice_id: str | None
     max_session_seconds: int
+    turn_detection: TurnDetectionMode | None = Field(
+        default=None, description="The session's turn detection; null when unknown."
+    )
+
+
+class IdleWarningFrame(BaseModel):
+    """The provider ends the session soon unless the user speaks or types.
+
+    Sent once per quiet stretch, about 60 seconds before the capabilities'
+    `idle_timeout_seconds`. Silence sent as audio does not count as speech.
+    """
+
+    type: Literal["session.idle_warning"] = "session.idle_warning"
+    seconds_remaining: int
 
 
 class TranscriptFrame(BaseModel):

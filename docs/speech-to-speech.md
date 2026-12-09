@@ -31,6 +31,19 @@ The answer needs no provider credentials: the voices, rates and limits are
 the library's own catalog, so it comes back even where a session could not
 open, such as a deployment without AWS credentials.
 
+From ai-api-unified 4.6.0 the answer also carries:
+
+- `native_input_sample_rates`, `native_output_sample_rates`: the rates the
+  model itself takes and speaks. Any other rate in `input_sample_rates` or
+  `output_sample_rates` is converted for it.
+- `turn_detection_modes`: what `session.start`'s `turn_detection` may name,
+  the default first.
+- `supports_image_input`: whether the session takes `image` frames.
+- `idle_timeout_seconds`: how long the provider lets a session go without the
+  user speaking or typing (Nova Sonic: 295), or null for no such limit.
+
+On an older library these are null, and `supports_image_input` is false.
+
 ## Connecting
 
 Open `WS /v1/speech-to-speech` and send `session.start` within 10 seconds.
@@ -78,6 +91,7 @@ Text frames are JSON:
 | `input_sample_rate_hertz` | 16000 | one of `input_sample_rates` |
 | `output_sample_rate_hertz` | 24000 | one of `output_sample_rates` |
 | `turn_detection_sensitivity` | the model's | `high`, `medium` or `low` |
+| `turn_detection` | the model's first mode | one of `turn_detection_modes`: `server` (voice activity), `semantic` (the model judges when the user is done), or `manual` (push to talk: the client ends each turn with `turn.end`) |
 | `max_output_tokens` | the model's | |
 | `temperature`, `top_p` | the model's | when `supports_sampling_parameters` |
 | `history` | `[]` | `[{"role": "user" or "assistant", "text": ...}]` to continue from |
@@ -90,6 +104,16 @@ Text frames are JSON:
 or "...", "is_error": false}`, the answer to a `tool_call`. The service runs no
 tools: the client does, and answers each call once. An id the model did not
 send, or one already answered, ends the session with 4400.
+
+`turn.end`: `{"type": "turn.end"}`, in `manual` turn detection only: the
+user has finished speaking, and the model answers what it heard since the
+last turn. Keep streaming audio afterwards as usual. In another mode it ends
+the session with 4400 `turn_end_unsupported`.
+
+`image`: `{"type": "image", "data": "<base64>", "mime_type": "image/jpeg"}`, a
+picture for the model to see, when `supports_image_input`. The frame counts
+against the text-frame size limit. A model that takes no images, data that is
+not base64, or a type outside `image/*` ends the session with 4400.
 
 `session.end`: `{"type": "session.end"}`. The service asks the model to
 finish, forwards what it still sends (the final usage included), then sends
@@ -104,7 +128,8 @@ Text frames are JSON:
 
 | Frame | Fields | When |
 |---|---|---|
-| `session.started` | `session_id`, `model`, `engine`, `input_sample_rate_hertz`, `output_sample_rate_hertz`, `voice_id`, `max_session_seconds` | the session is open: start sending audio |
+| `session.started` | `session_id`, `model`, `engine`, `input_sample_rate_hertz`, `output_sample_rate_hertz`, `voice_id`, `max_session_seconds`, `turn_detection` | the session is open: start sending audio. `turn_detection` is null on a library before 4.6.0 |
+| `session.idle_warning` | `seconds_remaining` | the provider ends the session that soon unless the user speaks or types |
 | `transcript` | `role`, `text`, `final` | text of what either side said |
 | `user_speech_started` | | the user began talking |
 | `user_speech_ended` | | the user stopped |
@@ -141,7 +166,7 @@ Notes on the events:
 | Code | Meaning | Typical `error.code` |
 |---|---|---|
 | 1000 | Normal close after `session.ended` | |
-| 4400 | A bad frame or a session config the model cannot serve | `invalid_frame`, `session_start_required`, `duplicate_authorization`, `invalid_session_config`, `invalid_audio`, `audio_frame_too_large`, `frame_too_large`, `session_already_started`, `unknown_tool_call`, `text_input_unsupported`, `provider_rejected_request` |
+| 4400 | A bad frame or a session config the model cannot serve | `invalid_frame`, `session_start_required`, `duplicate_authorization`, `invalid_session_config`, `invalid_audio`, `audio_frame_too_large`, `frame_too_large`, `session_already_started`, `unknown_tool_call`, `text_input_unsupported`, `turn_end_unsupported`, `image_input_unsupported`, `invalid_image`, `provider_rejected_request` |
 | 4401 | No valid key or token | `unauthorized` |
 | 4403 | The caller may not use this, or the model is denied | `forbidden`, `model_denied`, a refused `Origin` (no error frame) |
 | 4408 | No `session.start` within 10 seconds | `start_timeout` |
@@ -173,7 +198,10 @@ as `error`, `session.ended` with reason `error`, and the close.
   user last spoke or sent text. Silence does not count as speech: streaming
   it keeps the playback clock running, but it does not keep the session open.
   The session ends with reason `idle` and close code 1000. Its usage up to
-  then is reported and billed.
+  then is reported and billed. When the capabilities give
+  `idle_timeout_seconds`, a `session.idle_warning` frame comes 60 seconds
+  before that end, once per quiet stretch: again only after the user has
+  spoken or typed and gone quiet again.
 - **Cloud Run.** The request timeout bounds a WebSocket too. It must exceed
   the session limit, or the platform cuts the socket before `session.ended`.
   The Makefile deploys with 900 seconds.

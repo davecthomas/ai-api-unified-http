@@ -2432,6 +2432,11 @@ export interface components {
              */
             engine: string;
             /**
+             * Idle Timeout Seconds
+             * @description How long the provider lets a session go without the user speaking or typing before it ends it (`session.ended` reason `idle`). A session.idle_warning frame comes about 60 seconds before. Null when the model states no such limit.
+             */
+            idle_timeout_seconds?: number | null;
+            /**
              * Input Sample Rates
              * @description Rates, in hertz, the socket accepts input PCM at.
              */
@@ -2453,6 +2458,16 @@ export interface components {
             /** Model */
             model: string;
             /**
+             * Native Input Sample Rates
+             * @description Rates the model itself takes; input at another of `input_sample_rates` is converted. Null when unknown.
+             */
+            native_input_sample_rates?: number[] | null;
+            /**
+             * Native Output Sample Rates
+             * @description Rates the model itself speaks at; output at another of `output_sample_rates` is converted. Null when unknown.
+             */
+            native_output_sample_rates?: number[] | null;
+            /**
              * Output Sample Rates
              * @description Rates, in hertz, the model can speak at.
              */
@@ -2468,6 +2483,12 @@ export interface components {
             supports_async_tool_calls: boolean;
             /** Supports History */
             supports_history: boolean;
+            /**
+             * Supports Image Input
+             * @description The session takes image frames.
+             * @default false
+             */
+            supports_image_input: boolean;
             /** Supports Interruption */
             supports_interruption: boolean;
             /**
@@ -2485,6 +2506,11 @@ export interface components {
             supports_turn_detection_sensitivity: boolean;
             /** @description Rates for text tokens: the system prompt, history, typed input, tool results and transcripts. Null bills them at the speech rates. */
             text_token_rates?: components["schemas"]["TokenRates"] | null;
+            /**
+             * Turn Detection Modes
+             * @description Modes session.start's `turn_detection` may name, the default first: `server` (voice activity), `semantic` (the model judges when the user is done), `manual` (the client ends each turn with a turn.end frame). Null when the mode cannot be chosen.
+             */
+            turn_detection_modes?: ("server" | "semantic" | "manual")[] | null;
             /** Voices */
             voices: components["schemas"]["SpeechToSpeechVoice"][];
         };

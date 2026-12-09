@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.42.3
+# ai-api-unified-http 1.43.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -1625,6 +1625,11 @@ ws.onmessage = (m) => typeof m.data === "string"
 
 `GET /v1/speech-to-speech/capabilities` lists the model's voices, sample rates
 and features before a session, and needs no provider credentials to do so.
+From 1.43.0, with ai-api-unified 4.6.0, a session can choose its
+`turn_detection` (`server`, `semantic`, or `manual` push to talk, ended by a
+`turn.end` frame), send the model a picture in an `image` frame, and receives
+a `session.idle_warning` a minute before the provider ends a quiet session.
+On an older library those frames are refused with 4400.
 A browser authenticates in `session.start`
 with a user token holding the `speech_to_speech` capability, from an origin in
 `HTTP_CORS_ORIGINS`. A server can use the upgrade's `Authorization` header

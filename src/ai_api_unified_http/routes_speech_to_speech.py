@@ -21,6 +21,8 @@ inputs or results, and not the system prompt.
 """
 
 import asyncio
+import base64
+import binascii
 import contextlib
 import logging
 import os
@@ -74,6 +76,8 @@ from .schemas import (
     ClientFrame,
     ErrorFrame,
     ErrorResponse,
+    IdleWarningFrame,
+    ImageFrame,
     SessionEndedFrame,
     SessionEndFrame,
     SessionEndReason,
@@ -87,6 +91,7 @@ from .schemas import (
     ToolCallFrame,
     ToolResultFrame,
     TranscriptFrame,
+    TurnEndFrame,
     UsageFrame,
 )
 from .session_slots import (
@@ -117,6 +122,11 @@ MAX_AUDIO_FRAME_BYTES: Final[int] = 128 * 1024
 # How long the model gets to finish once a session is asked to close. The
 # library waits up to 5 s for the provider; the reader is abandoned after this.
 DRAIN_SECONDS: Final[float] = 10.0
+
+# How long before the provider's idle end a session.idle_warning is sent, and
+# how often a session's quiet time is checked.
+IDLE_WARNING_SECONDS: Final[int] = 60
+IDLE_POLL_SECONDS: float = 1.0
 
 # The pricing tier that holds a speech-to-speech model's text-token rates
 # (the library's PRICING_TIER_TEXT_TOKENS).
@@ -338,6 +348,16 @@ def _session_config(start: SessionStartFrame) -> AISpeechSessionConfig:
     Raises:
         SessionRefusedError: 4400 when the library refuses a value.
     """
+    # Library 4.6.0 chooses the turn detection; an older one has no field.
+    chosen: dict[str, Any] = {}
+    if start.turn_detection is not None:
+        if "turn_detection" not in AISpeechSessionConfig.model_fields:
+            raise SessionRefusedError(
+                CLOSE_BAD_REQUEST,
+                "invalid_session_config",
+                "turn_detection cannot be chosen on this service yet.",
+            )
+        chosen["turn_detection"] = start.turn_detection
     try:
         return AISpeechSessionConfig(
             system_prompt=start.system_prompt,
@@ -367,6 +387,7 @@ def _session_config(start: SessionStartFrame) -> AISpeechSessionConfig:
             temperature=start.temperature,
             top_p=start.top_p,
             turn_detection_sensitivity=start.turn_detection_sensitivity,
+            **chosen,
         )
     except ValidationError as error:
         raise SessionRefusedError(
@@ -417,6 +438,24 @@ def _text_token_rates(pricing: Any) -> TokenRates | None:
         if tier.label == _TEXT_TOKENS_TIER and tier.token_rates is not None:
             return _token_rates(tier.token_rates)
     return None
+
+
+def _optional_list(capabilities: Any, name: str) -> list[Any] | None:
+    """A list capability a newer library reports, or None from an older one."""
+    value: Any = getattr(capabilities, name, None)
+    return list(value) if value is not None else None
+
+
+def _idle_timeout(capabilities: Any) -> int | None:
+    """Seconds without user input before the provider ends a session, or None."""
+    value: Any = getattr(capabilities, "idle_timeout_seconds", None)
+    return int(value) if value else None
+
+
+def _turn_detection(session: AISpeechToSpeechSession) -> str | None:
+    """The session's turn detection, when the library reports it."""
+    provider_config: Any = getattr(session, "provider_config", None)
+    return getattr(provider_config, "turn_detection", None)
 
 
 def _speech_client(
@@ -512,6 +551,16 @@ async def speech_to_speech_capabilities(
         regions=list(capabilities.regions),
         pricing=_model_pricing(capabilities.pricing),
         text_token_rates=_text_token_rates(capabilities.pricing),
+        # Library 4.6.0; null (or false) on an older one.
+        native_input_sample_rates=_optional_list(
+            capabilities, "native_input_sample_rates"
+        ),
+        native_output_sample_rates=_optional_list(
+            capabilities, "native_output_sample_rates"
+        ),
+        turn_detection_modes=_optional_list(capabilities, "turn_detection_modes"),
+        supports_image_input=bool(getattr(capabilities, "supports_image_input", False)),
+        idle_timeout_seconds=_idle_timeout(capabilities),
     )
 
 
@@ -550,6 +599,8 @@ class _SpeechSocket:
     def __init__(self, websocket: WebSocket) -> None:
         self._ws: WebSocket = websocket
         self._client_gone: bool = False
+        # The model's events and the idle warning send from separate tasks.
+        self._send_lock: asyncio.Lock = asyncio.Lock()
         # Tool calls the model sent that have no result yet. A tool_result
         # for any other id is refused rather than passed to the provider.
         self._pending_tool_calls: set[str] = set()
@@ -737,9 +788,12 @@ class _SpeechSocket:
                     output_sample_rate_hertz=config.output_format.sample_rate_hertz,
                     voice_id=config.voice_id or client.capabilities.default_voice_id,
                     max_session_seconds=limit_seconds,
+                    turn_detection=_turn_detection(session),
                 ).model_dump_json()
             )
-            ending = await self._run(session, limit_seconds)
+            ending = await self._run(
+                session, limit_seconds, _idle_timeout(client.capabilities)
+            )
         except Exception as error:  # noqa: BLE001 - see _SpeechSocket
             ending = _Ending("error", await _refusal_for(self._ws, error))
         finally:
@@ -749,15 +803,29 @@ class _SpeechSocket:
         await self._finish(session, ending)
 
     async def _run(
-        self, session: AISpeechToSpeechSession, limit_seconds: int
+        self,
+        session: AISpeechToSpeechSession,
+        limit_seconds: int,
+        idle_seconds: int | None = None,
     ) -> _Ending:
-        """Run both directions and the session's clock; return how it ended."""
+        """Run both directions and the session's clock; return how it ended.
+
+        Args:
+            session: The open session.
+            limit_seconds: When the service ends the session.
+            idle_seconds: When the provider ends a session without user
+                input, or None when it does not; warns the client first.
+        """
         events: asyncio.Task[_Ending] = asyncio.create_task(self._model_events(session))
         frames: asyncio.Task[_Ending] = asyncio.create_task(
             self._client_frames(session)
         )
         clock: asyncio.Task[None] = asyncio.create_task(
             asyncio.sleep(max(limit_seconds - session.duration_seconds, 0.0))
+        )
+        # Never one of the endings: it only sends warnings, until cancelled.
+        idle: asyncio.Task[None] = asyncio.create_task(
+            self._warn_before_idle(session, idle_seconds)
         )
         try:
             done, _ = await asyncio.wait(
@@ -782,9 +850,37 @@ class _SpeechSocket:
                     await asyncio.wait_for(events, DRAIN_SECONDS)
             return ending
         finally:
-            for task in (events, frames, clock):
+            for task in (events, frames, clock, idle):
                 task.cancel()
-            await asyncio.gather(events, frames, clock, return_exceptions=True)
+            await asyncio.gather(events, frames, clock, idle, return_exceptions=True)
+
+    async def _warn_before_idle(
+        self, session: AISpeechToSpeechSession, idle_seconds: int | None
+    ) -> None:
+        """Send session.idle_warning once per quiet stretch, before the end.
+
+        The provider ends a session after `idle_seconds` without the user
+        speaking or typing; silence sent as audio does not count. The
+        warning goes IDLE_WARNING_SECONDS before that, and again only after
+        the user has been heard from.
+        """
+        if not idle_seconds:
+            return
+        warn_at: float = max(idle_seconds - IDLE_WARNING_SECONDS, 0)
+        warned: bool = False
+        while True:
+            quiet: float = session.seconds_since_user_activity
+            if quiet < warn_at:
+                # Not yet, or the user has been heard from since the warning.
+                warned = False
+            elif not warned:
+                warned = True
+                await self._send(
+                    IdleWarningFrame(
+                        seconds_remaining=max(round(idle_seconds - quiet), 0)
+                    ).model_dump_json()
+                )
+            await asyncio.sleep(IDLE_POLL_SECONDS)
 
     async def _model_events(self, session: AISpeechToSpeechSession) -> _Ending:
         """Forward the session's events until its stream ends."""
@@ -865,6 +961,57 @@ class _SpeechSocket:
             await session.send_tool_result(
                 frame.tool_call_id, frame.result, is_error=frame.is_error
             )
+            return
+        if isinstance(frame, TurnEndFrame):
+            await self._end_turn(session)
+            return
+        if isinstance(frame, ImageFrame):
+            await self._send_image(session, frame)
+
+    async def _end_turn(self, session: AISpeechToSpeechSession) -> None:
+        """End the user's turn, in manual turn detection (library 4.6.0)."""
+        end_user_turn: Any = getattr(session, "end_user_turn", None)
+        if end_user_turn is None:
+            raise SessionRefusedError(
+                CLOSE_BAD_REQUEST,
+                "turn_end_unsupported",
+                "turn.end cannot be used on this service yet.",
+            )
+        try:
+            await end_user_turn()
+        except ValueError as error:
+            # Not a manual session: the model detects turns itself.
+            raise SessionRefusedError(
+                CLOSE_BAD_REQUEST, "turn_end_unsupported", str(error)
+            ) from None
+
+    async def _send_image(
+        self, session: AISpeechToSpeechSession, frame: ImageFrame
+    ) -> None:
+        """Show the model one picture (library 4.6.0)."""
+        send_image: Any = getattr(session, "send_image", None)
+        if send_image is None:
+            raise SessionRefusedError(
+                CLOSE_BAD_REQUEST,
+                "image_input_unsupported",
+                "image frames cannot be used on this service yet.",
+            )
+        try:
+            image: bytes = base64.b64decode(frame.data, validate=True)
+        except (binascii.Error, ValueError):
+            raise SessionRefusedError(
+                CLOSE_BAD_REQUEST, "invalid_image", "data must be base64."
+            ) from None
+        try:
+            await send_image(image, frame.mime_type)
+        except NotImplementedError as error:
+            raise SessionRefusedError(
+                CLOSE_BAD_REQUEST, "image_input_unsupported", str(error)
+            ) from None
+        except ValueError as error:
+            raise SessionRefusedError(
+                CLOSE_BAD_REQUEST, "invalid_image", str(error)
+            ) from None
 
     async def _finish(self, session: AISpeechToSpeechSession, ending: _Ending) -> None:
         """Log the session's end, then tell the client and close the socket."""
@@ -910,15 +1057,16 @@ class _SpeechSocket:
 
     async def _send(self, frame: bytes | str) -> None:
         """Send one frame; a client that has gone is noted, not raised."""
-        if self._client_gone:
-            return
-        try:
-            if isinstance(frame, bytes):
-                await self._ws.send_bytes(frame)
-            else:
-                await self._ws.send_text(frame)
-        except _SEND_FAILURES:
-            self._client_gone = True
+        async with self._send_lock:
+            if self._client_gone:
+                return
+            try:
+                if isinstance(frame, bytes):
+                    await self._ws.send_bytes(frame)
+                else:
+                    await self._ws.send_text(frame)
+            except _SEND_FAILURES:
+                self._client_gone = True
 
     async def _close(self, code: int) -> None:
         """Close the socket, unless the client already has."""
