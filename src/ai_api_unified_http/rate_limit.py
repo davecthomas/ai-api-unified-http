@@ -37,6 +37,7 @@ from fastapi.responses import JSONResponse
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+from starlette.requests import HTTPConnection
 from starlette.responses import Response
 
 from .paths import PUBLIC_PATHS
@@ -224,7 +225,7 @@ def _trust_forwarded_header() -> bool:
     }
 
 
-def client_ip(request: Request) -> str:
+def client_ip(request: HTTPConnection) -> str:
     """Identify a caller by address, for counting requests that carry no key.
 
     The socket peer is right when callers reach the service directly. Behind a
@@ -253,7 +254,7 @@ def client_ip(request: Request) -> str:
     return request.client.host if request.client is not None else "unknown"
 
 
-async def count_unauthenticated(request: Request) -> tuple[bool, int]:
+async def count_unauthenticated(request: HTTPConnection) -> tuple[bool, int]:
     """Count a request that presented no usable key, keyed on its address.
 
     Authentication runs before `RateLimitMiddleware`, because the limiter keys
@@ -275,6 +276,32 @@ async def count_unauthenticated(request: Request) -> tuple[bool, int]:
         request.app, f"{_IP_KEY_PREFIX}{client_ip(request)}", limit, window_seconds()
     )
     return allowed, resets_in
+
+
+def bucket_of(state: Any) -> str:
+    """The budget a request counts against, from what authentication resolved.
+
+    Args:
+        state: The request's or WebSocket's state.
+
+    Returns:
+        str: The counter key.
+    """
+    # Set by authentication. Unauthenticated requests never reach the
+    # limiter, so the fallback only covers a deployment running with
+    # authentication disabled, where every caller shares one bucket.
+    caller: str = getattr(state, "api_key_label", "anonymous")
+    # Each run counts on its own, so many runs from one issuer do not
+    # share the issuer's budget. The grant's spend limit bounds the run.
+    grant: Any = getattr(state, "run_grant", None)
+    if grant is not None:
+        caller = f"{_RUN_KEY_PREFIX}{grant.run_id}"
+    # Each user counts on their own, so one browser cannot spend the
+    # whole application's budget.
+    user_token: Any = getattr(state, "user_token", None)
+    if user_token is not None:
+        caller = f"{_USER_KEY_PREFIX}{user_token.caller}"
+    return caller
 
 
 def too_many_requests(limit: int, window: int, resets_in: int) -> JSONResponse:
@@ -315,20 +342,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if request.method == "OPTIONS":
             return await call_next(request)
 
-        # Set by the auth middleware. Unauthenticated requests never reach
-        # here, so the fallback only covers a deployment running with
-        # authentication disabled, where every caller shares one bucket.
-        caller: str = getattr(request.state, "api_key_label", "anonymous")
-        # Each run counts on its own, so many runs from one issuer do not
-        # share the issuer's budget. The grant's spend limit bounds the run.
-        grant: Any = getattr(request.state, "run_grant", None)
-        if grant is not None:
-            caller = f"{_RUN_KEY_PREFIX}{grant.run_id}"
-        # Each user counts on their own, so one browser cannot spend the
-        # whole application's budget.
-        user_token: Any = getattr(request.state, "user_token", None)
-        if user_token is not None:
-            caller = f"{_USER_KEY_PREFIX}{user_token.caller}"
+        caller: str = bucket_of(request.state)
         window: int = window_seconds()
         allowed, remaining, resets_in = await count(request.app, caller, limit, window)
 

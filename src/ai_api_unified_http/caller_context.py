@@ -37,6 +37,7 @@ from ai_api_unified.middleware import (
 )
 from fastapi import Request
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+from starlette.requests import HTTPConnection
 from starlette.responses import Response
 
 CALLER_ID_HEADER: Final[str] = "X-Caller-Id"
@@ -98,6 +99,76 @@ def namespaced_caller(api_key_label: str, caller_id: str | None) -> str:
     return f"{api_key_label}:{caller_id}"
 
 
+def observability_context_for(connection: HTTPConnection) -> dict[str, Any]:
+    """The caller, session, workflow and tags a connection's cost events carry.
+
+    Read after authentication, because the namespace comes from the API key's
+    label. Shared by the middleware and by the WebSocket route, which the
+    middleware never sees.
+
+    Args:
+        connection: The request, or a WebSocket.
+
+    Returns:
+        dict[str, Any]: Keyword arguments for `set_observability_context`.
+    """
+    label: str = getattr(connection.state, "api_key_label", "unauthenticated")
+    caller_id: str | None = sanitize_identifier(
+        connection.headers.get(CALLER_ID_HEADER)
+    )
+    session_id: str | None = sanitize_identifier(
+        connection.headers.get(SESSION_ID_HEADER)
+    )
+    workflow_id: str | None = sanitize_identifier(
+        connection.headers.get(WORKFLOW_ID_HEADER)
+    )
+
+    # session_id and workflow_id are passed twice on purpose. The library's
+    # cost event carries a fixed field set that includes caller_id and
+    # neither of the other two, while tags are emitted on cost events as
+    # tag_<name>. Passing them only as context fields would attribute spend
+    # to a user but leave the session invisible in the record that bills.
+    tags: dict[str, str] = {}
+
+    # A grant key's run is attributed by its grant, never by headers: the
+    # sandbox sends the request, and what it asserts about itself is not
+    # something the issuer vouched for.
+    grant: Any = getattr(connection.state, "run_grant", None)
+    if grant is not None:
+        caller_id = grant.caller_id
+        session_id = grant.session_id
+        workflow_id = grant.workflow_id
+        tags.update(grant.tags)
+        tags["run_id"] = grant.run_id
+    elif getattr(connection.state, "user_token", None) is not None:
+        # A user token's holder is a browser: the user is the one the
+        # issuing application vouched for, and the team and project
+        # headers, which cost rollups group by, are not the browser's to
+        # set. The session and workflow headers stay, since they only
+        # split the user's own spend.
+        caller_id = connection.state.user_token.user_id
+    else:
+        for tag, header in (
+            ("team", TEAM_ID_HEADER),
+            ("project", PROJECT_ID_HEADER),
+        ):
+            value: str | None = sanitize_identifier(connection.headers.get(header))
+            if value is not None:
+                tags[tag] = value
+
+    if session_id is not None:
+        tags["session_id"] = session_id
+    if workflow_id is not None:
+        tags["workflow_id"] = workflow_id
+
+    return {
+        "caller_id": namespaced_caller(label, caller_id),
+        "session_id": session_id,
+        "workflow_id": workflow_id,
+        "tags": tags or None,
+    }
+
+
 class CallerContextMiddleware(BaseHTTPMiddleware):
     """Attach caller identifiers to the library's observability context.
 
@@ -110,61 +181,7 @@ class CallerContextMiddleware(BaseHTTPMiddleware):
         self, request: Request, call_next: RequestResponseEndpoint
     ) -> Response:
         """Set the context for this request, then restore it."""
-        label: str = getattr(request.state, "api_key_label", "unauthenticated")
-        caller_id: str | None = sanitize_identifier(
-            request.headers.get(CALLER_ID_HEADER)
-        )
-        session_id: str | None = sanitize_identifier(
-            request.headers.get(SESSION_ID_HEADER)
-        )
-        workflow_id: str | None = sanitize_identifier(
-            request.headers.get(WORKFLOW_ID_HEADER)
-        )
-
-        # session_id and workflow_id are passed twice on purpose. The library's
-        # cost event carries a fixed field set that includes caller_id and
-        # neither of the other two, while tags are emitted on cost events as
-        # tag_<name>. Passing them only as context fields would attribute spend
-        # to a user but leave the session invisible in the record that bills.
-        tags: dict[str, str] = {}
-
-        # A grant key's run is attributed by its grant, never by headers: the
-        # sandbox sends the request, and what it asserts about itself is not
-        # something the issuer vouched for.
-        grant: Any = getattr(request.state, "run_grant", None)
-        if grant is not None:
-            caller_id = grant.caller_id
-            session_id = grant.session_id
-            workflow_id = grant.workflow_id
-            tags.update(grant.tags)
-            tags["run_id"] = grant.run_id
-        elif getattr(request.state, "user_token", None) is not None:
-            # A user token's holder is a browser: the user is the one the
-            # issuing application vouched for, and the team and project
-            # headers, which cost rollups group by, are not the browser's to
-            # set. The session and workflow headers stay, since they only
-            # split the user's own spend.
-            caller_id = request.state.user_token.user_id
-        else:
-            for tag, header in (
-                ("team", TEAM_ID_HEADER),
-                ("project", PROJECT_ID_HEADER),
-            ):
-                value: str | None = sanitize_identifier(request.headers.get(header))
-                if value is not None:
-                    tags[tag] = value
-
-        if session_id is not None:
-            tags["session_id"] = session_id
-        if workflow_id is not None:
-            tags["workflow_id"] = workflow_id
-
-        token = set_observability_context(
-            caller_id=namespaced_caller(label, caller_id),
-            session_id=session_id,
-            workflow_id=workflow_id,
-            tags=tags or None,
-        )
+        token = set_observability_context(**observability_context_for(request))
         try:
             return await call_next(request)
         finally:

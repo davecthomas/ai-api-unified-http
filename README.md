@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.41.0
+# ai-api-unified-http 1.42.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -325,8 +325,10 @@ settings other than `credential_ref`, `completions.retry_policy` and
   from 1.27.0, `/v1/embeddings`, `/v1/tokens/count`, `/v1/images`,
   `/v1/videos`, `/v1/speech`, `GET /v1/voices`, and the OpenAI-compatible
   `/openai/v1/chat/completions` and `/openai/v1/embeddings`, from 1.37.0
-  `POST /v1/route`, and from 1.41.0 `POST /v1/transcriptions` and
-  `GET /v1/transcriptions/engines`. The profile's
+  `POST /v1/route`, from 1.41.0 `POST /v1/transcriptions` and
+  `GET /v1/transcriptions/engines`, and from 1.42.0
+  `GET /v1/speech-to-speech/capabilities` and the `WS /v1/speech-to-speech`
+  upgrade. The profile's
   current version is used. On any other endpoint, batches included, the
   header answers 400 `model_profile_not_supported`, since the call would run
   on the service's own keys.
@@ -464,7 +466,9 @@ The service enforces what the token says, whatever the browser sends:
 - **The capabilities.** `completions` opens completions, structured output,
   conversation turns, token counts, and OpenAI-compatible chat; `embeddings`
   both embeddings routes; `images`, `videos`, and `speech` their routes and the
-  artifacts they produce. Anything else, minting tokens and run grants
+  artifacts they produce; `speech_to_speech` the
+  [speech-to-speech socket](#speech-to-speech) and its capabilities. Anything
+  else, minting tokens and run grants
   included, answers 403. `GET /openai/v1/models` is always open.
 - **The models.** `models` lists `<engine>` for any of an engine's models,
   `<engine>:<model>` for one, and `auto` for
@@ -804,7 +808,9 @@ accident.
 
 **`REQUEST_TIMEOUT=900`.** Fifteen minutes, which covers a ten-minute progress
 stream with headroom. Cloud Run permits an hour; a longer ceiling mostly means
-a stuck request can bill for longer.
+a stuck request can bill for longer. The timeout bounds a WebSocket too, so it
+must stay above `HTTP_SPEECH_TO_SPEECH_MAX_SECONDS` (480 by default), or Cloud
+Run cuts a speech-to-speech session before it can end cleanly.
 
 **`CPU_ALWAYS_ON` unset.** This is the one worth understanding. Cloud Run bills
 CPU only while a request is in flight, and CPU is allocated per instance rather
@@ -893,6 +899,8 @@ standard runners on public repositories.
 | POST | `/v1/speech` | Synthesize speech; returns a reference, not bytes |
 | GET | `/v1/transcriptions/engines` | Engines that transcribe, and which this caller has keys for |
 | POST | `/v1/transcriptions` | Speech to text, falling back across engines |
+| GET | `/v1/speech-to-speech/capabilities` | Voices, sample rates and features of the caller's speech-to-speech model |
+| WS | `/v1/speech-to-speech` | A live spoken conversation with one model |
 | GET | `/v1/admin/cache` | Response cache counters and entries (admin key) |
 | DELETE | `/v1/admin/cache` | Clear the response cache (admin key) |
 | GET | `/health`, `/healthz` | Liveness and versions |
@@ -1571,6 +1579,39 @@ Synthesis works on the OpenAI path from library 2.24.0, which fixed the
 `AIVoiceOpenAI` defect that made it raise for every caller. The Google path
 still needs the Cloud Text-to-Speech API reachable by the configured
 credential, which a service-account-bound API key cannot do.
+
+### Speech to speech
+
+`WS /v1/speech-to-speech` holds a live spoken conversation with one model:
+microphone PCM in, the model's voice out, with transcripts, barge-in, tool
+calls and running usage as JSON frames alongside. The engine is Amazon Nova
+Sonic on Bedrock, set in models.json's `speech_to_speech` section. The client
+opens the socket, sends `session.start`, then streams audio until it sends
+`session.end`.
+
+```js
+const ws = new WebSocket("wss://your.host/v1/speech-to-speech");
+ws.binaryType = "arraybuffer";
+ws.onopen = () => ws.send(JSON.stringify({
+  type: "session.start", authorization: `Bearer ${userToken}`,
+  system_prompt: "Answer in one short sentence.",
+}));
+ws.onmessage = (m) => typeof m.data === "string"
+  ? handleFrame(JSON.parse(m.data))  // session.started, transcript, interrupted, ...
+  : play(new Int16Array(m.data));    // 24 kHz PCM
+// then ws.send(pcm16kChunk) every ~32 ms, silence included, for the whole session
+```
+
+`GET /v1/speech-to-speech/capabilities` lists the model's voices, sample rates
+and features before a session. A browser authenticates in `session.start`
+with a user token holding the `speech_to_speech` capability, from an origin in
+`HTTP_CORS_ORIGINS`. A server can use the upgrade's `Authorization` header
+instead. Opening a session counts against the caller's rate limit.
+`HTTP_SPEECH_TO_SPEECH_MAX_SESSIONS` (default 20) caps the sessions one key
+holds open at once, and `HTTP_SPEECH_TO_SPEECH_MAX_SECONDS` (default 480) is
+the longest a session runs. Each session is one cost event, attributed to the
+caller. [docs/speech-to-speech.md](docs/speech-to-speech.md) is the full frame
+contract, with close codes and error codes.
 
 ### Batches
 

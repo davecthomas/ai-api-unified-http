@@ -255,8 +255,8 @@ def _get_profile_client(
 
     Args:
         scope: The model profile the call runs under.
-        capability: "completions", "embeddings", "images", "videos", or
-            "voice"; part of the pool key.
+        capability: "completions", "embeddings", "images", "videos",
+            "voice", or "speech_to_speech"; part of the pool key.
         engine: The engine, when known before the build. None leaves the
             choice to the factory, which reads the profile's document and
             refuses an engine the profile holds no key for.
@@ -523,6 +523,59 @@ def get_voice_client(*, scope: "ProfileScope | None" = None) -> Any:
         return cached
 
     built: Any = _build(AIVoiceFactory.create, "voice")
+    with _pool_lock:
+        return _media_pool.setdefault(key, built)
+
+
+def get_speech_to_speech_client(
+    model: str | None = None, *, scope: "ProfileScope | None" = None
+) -> Any:
+    """Return the pooled speech-to-speech client for this model.
+
+    A client holds no per-conversation state: each session it opens builds
+    its own provider stream, so one client serves every concurrent session
+    on its model.
+
+    Args:
+        model: Model name, or None for the configured default
+            (`speech_to_speech.model` in models.json).
+        scope: The model profile the call runs under, or None. Under a
+            profile, the engine is the profile's `speech_to_speech.engine`,
+            built with that profile's keys.
+
+    Returns:
+        Any: The pooled `AIBaseSpeechToSpeech`, built on first use.
+
+    Raises:
+        ProviderNotConfiguredError, ProfileCredentialError: The client could
+            not be built. When the configuration's allow/deny policy refuses
+            the model, the library's `AiModelDeniedError` is the cause.
+        AiProviderDependencyUnavailableError: The deployment lacks the
+            library's `bedrock_speech` extra.
+    """
+    if scope is not None:
+        engine: str | None = scope.engine_for("speech_to_speech", None)
+        return _get_profile_client(
+            scope,
+            "speech_to_speech",
+            engine,
+            model,
+            lambda: AIFactory.get_ai_speech_to_speech_client(
+                model_name=model,
+                speech_to_speech_engine=engine,
+                config=scope.factory_config,
+                api_keys=scope.api_keys,
+                credential_id=scope.credential_id,
+            ),
+        )
+    key: PoolKey = ("speech_to_speech", model)
+    cached: Any = _media_pool.get(key)
+    if cached is not None:
+        return cached
+
+    built: Any = _build(
+        AIFactory.get_ai_speech_to_speech_client, "speech_to_speech", model_name=model
+    )
     with _pool_lock:
         return _media_pool.setdefault(key, built)
 

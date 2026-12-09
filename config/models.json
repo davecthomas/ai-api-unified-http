@@ -30,6 +30,10 @@
   "voice": {
     "engine": "openai"
   },
+  "speech_to_speech": {
+    "engine": "nova-sonic",
+    "model": "amazon.nova-2-5-sonic"
+  },
   "providers": {
     "google": {
       "auth_method": "api_key"

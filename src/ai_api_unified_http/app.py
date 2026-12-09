@@ -22,6 +22,7 @@ from .__version__ import __version__ as service_version
 from .auth import ApiKeyAuthMiddleware, verify_auth_configured
 from .caller_context import CallerContextMiddleware
 from .config import load_env_file, log_env_file_result
+from .cors import cors_origins
 from .cost import (
     _resolved_observability_settings,
     apply_default_models_config,
@@ -57,6 +58,7 @@ from .routes_costs import router as costs_router
 from .routes_profiles import router as profiles_router
 from .routes_route import router as route_router
 from .routes_run_grants import router as run_grants_router
+from .routes_speech_to_speech import router as speech_to_speech_router
 from .routes_user_tokens import router as user_tokens_router
 from .routes_v1 import router as v1_router
 from .run_grants import (
@@ -70,11 +72,6 @@ from .secret_store import SECRET_BACKEND_ENV, secret_resolver
 from .user_tokens import USER_TOKEN_SECRETS_ENV, verify_user_token_config
 
 API_VERSION: str = "v1"
-
-# Browser callers need CORS. Default covers the local test web app
-# (make webapp); deployments override with their web apps' origins.
-DEFAULT_CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
-CORS_ORIGINS_ENV: str = "HTTP_CORS_ORIGINS"
 
 
 async def _readiness(request: Request) -> JSONResponse:
@@ -100,12 +97,6 @@ async def _readiness(request: Request) -> JSONResponse:
     ready: bool = "failed" not in checks.values()
     body = ReadinessResponse(status="ready" if ready else "not_ready", checks=checks)
     return JSONResponse(status_code=200 if ready else 503, content=body.model_dump())
-
-
-def _cors_origins() -> list[str]:
-    """Comma-separated origins from HTTP_CORS_ORIGINS, else the local default."""
-    raw: str = os.environ.get(CORS_ORIGINS_ENV, DEFAULT_CORS_ORIGINS)
-    return [origin.strip() for origin in raw.split(",") if origin.strip()]
 
 
 @asynccontextmanager
@@ -285,7 +276,7 @@ def create_app() -> FastAPI:
     app.add_middleware(OpenAIErrorShapeMiddleware)
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=_cors_origins(),
+        allow_origins=cors_origins(),
         allow_methods=["GET", "POST", "OPTIONS"],
         # Any request header: a browser holding a user token sends the
         # service's own headers (X-Session-Id and the rest), and OpenAI's
@@ -305,6 +296,7 @@ def create_app() -> FastAPI:
         ],
     )
     app.include_router(v1_router)
+    app.include_router(speech_to_speech_router)
     app.include_router(route_router)
     app.include_router(openai_router)
     app.include_router(openai_responses_router)
