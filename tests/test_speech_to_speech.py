@@ -12,6 +12,7 @@ Redis path in test_session_slots.py.
 """
 
 import asyncio
+import base64
 import json
 import logging
 import time
@@ -31,6 +32,7 @@ from ai_api_unified.speech_to_speech import (
     TAG_SPEECH_SESSION_ID,
     AISpeechAudioOutputEvent,
     AISpeechInterruptedEvent,
+    AISpeechSessionConfig,
     AISpeechToolCallEvent,
     AISpeechTranscriptEvent,
     AISpeechTurnEndEvent,
@@ -1082,3 +1084,211 @@ def test_sockets_that_never_authenticate_are_counted_by_address(
         with _connect(client) as ws:
             closes.append(_refused(ws)[1])
     assert closes == [4408, 4408, 4429]
+
+
+# --- Library 4.6.0: turn detection, images, idle warnings ------------------------
+#
+# CI runs the pinned library; a release that is not on PyPI yet runs in a local
+# venv. Each feature is tested where the library has it, and its refusal where
+# it does not.
+
+LIBRARY_HAS_TURNS: bool = "turn_detection" in AISpeechSessionConfig.model_fields
+needs_4_6 = pytest.mark.skipif(not LIBRARY_HAS_TURNS, reason="library 4.6.0")
+before_4_6 = pytest.mark.skipif(LIBRARY_HAS_TURNS, reason="library before 4.6.0")
+PNG: bytes = b"\x89PNG\r\n\x1a\n-fake"
+
+
+def _capabilities_4_6(**overrides: Any) -> Any:
+    return CAPABILITIES.model_copy(
+        update={
+            "native_input_sample_rates": [16000],
+            "native_output_sample_rates": [24000],
+            "turn_detection_modes": ["server", "manual"],
+            "supports_image_input": True,
+            "idle_timeout_seconds": 295,
+            **overrides,
+        }
+    )
+
+
+def _image_frame(data: str | None = None, mime_type: str = "image/png") -> dict:
+    return {
+        "type": "image",
+        "data": data if data is not None else base64.b64encode(PNG).decode(),
+        "mime_type": mime_type,
+    }
+
+
+def _refusal(frames: list[dict[str, Any]]) -> str:
+    assert frames[-1]["reason"] == "error", frames
+    return str(frames[-2]["code"])
+
+
+@needs_4_6
+class TestLibrary46:
+    def test_capabilities_report_the_new_fields(
+        self, client: TestClient, fake: FakeSpeechClient
+    ) -> None:
+        fake._capabilities = _capabilities_4_6()
+        body = client.get(
+            CAPABILITIES_PATH, headers={"Authorization": _bearer()}
+        ).json()
+        assert body["native_input_sample_rates"] == [16000]
+        assert body["native_output_sample_rates"] == [24000]
+        assert body["turn_detection_modes"] == ["server", "manual"]
+        assert body["supports_image_input"] is True
+        assert body["idle_timeout_seconds"] == 295
+
+    def test_a_manual_session_ends_turns_on_turn_end(
+        self, client: TestClient, fake: FakeSpeechClient
+    ) -> None:
+        fake._capabilities = _capabilities_4_6()
+        with _connect(client, authorization=_bearer()) as ws:
+            started = _start(ws, turn_detection="manual")
+            assert started["turn_detection"] == "manual"
+            ws.send_bytes(b"\x01\x00" * 160)
+            ws.send_json({"type": "turn.end"})
+            ws.send_json({"type": "session.end"})
+            frames, close = _ended(ws)
+        assert (frames[-1]["reason"], close) == ("client", 1000)
+        assert fake.sessions[0].turns_ended == 1
+
+    def test_the_default_mode_is_the_models_first(
+        self, client: TestClient, fake: FakeSpeechClient
+    ) -> None:
+        fake._capabilities = _capabilities_4_6()
+        with _connect(client, authorization=_bearer()) as ws:
+            assert _start(ws)["turn_detection"] == "server"
+            ws.send_json({"type": "turn.end"})
+            frames, close = _ended(ws)
+        assert (_refusal(frames), close) == ("turn_end_unsupported", 4400)
+        assert "manual" in frames[-2]["message"]
+
+    def test_a_mode_the_model_lacks_is_refused(
+        self, client: TestClient, fake: FakeSpeechClient
+    ) -> None:
+        fake._capabilities = _capabilities_4_6()
+        with _connect(client, authorization=_bearer()) as ws:
+            error, close = _refused_after_start(ws, turn_detection="semantic")
+        assert (error["code"], close) == ("invalid_session_config", 4400)
+
+    def test_an_image_reaches_the_model(
+        self, client: TestClient, fake: FakeSpeechClient
+    ) -> None:
+        fake._capabilities = _capabilities_4_6()
+        with _connect(client, authorization=_bearer()) as ws:
+            _start(ws)
+            ws.send_json(_image_frame())
+            ws.send_json({"type": "session.end"})
+            _, close = _ended(ws)
+        assert close == 1000
+        assert fake.sessions[0].images_in == [(PNG, "image/png")]
+
+    @pytest.mark.parametrize(
+        ("frame", "code"),
+        [
+            (_image_frame(data="not base64!"), "invalid_image"),
+            (_image_frame(mime_type="text/plain"), "invalid_frame"),
+        ],
+    )
+    def test_a_bad_image_is_refused(
+        self, client: TestClient, fake: FakeSpeechClient, frame: dict, code: str
+    ) -> None:
+        fake._capabilities = _capabilities_4_6()
+        with _connect(client, authorization=_bearer()) as ws:
+            _start(ws)
+            ws.send_json(frame)
+            frames, close = _ended(ws)
+        assert (_refusal(frames), close) == (code, 4400)
+        assert fake.sessions[0].images_in == []
+
+    def test_an_image_to_a_model_that_takes_none_is_refused(
+        self, client: TestClient, fake: FakeSpeechClient
+    ) -> None:
+        fake._capabilities = _capabilities_4_6(supports_image_input=False)
+        with _connect(client, authorization=_bearer()) as ws:
+            _start(ws)
+            ws.send_json(_image_frame())
+            frames, close = _ended(ws)
+        assert (_refusal(frames), close) == ("image_input_unsupported", 4400)
+
+    def test_a_quiet_session_is_warned_once_per_quiet_stretch(
+        self,
+        client: TestClient,
+        fake: FakeSpeechClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(routes_speech_to_speech, "IDLE_POLL_SECONDS", 0.01)
+        fake._capabilities = _capabilities_4_6(idle_timeout_seconds=100)
+        with _connect(client, authorization=_bearer()) as ws:
+            _start(ws)
+            session = fake.sessions[0]
+            session.quiet_seconds = 50.0  # past the warning at 40 s
+            assert ws.receive_json() == {
+                "type": "session.idle_warning",
+                "seconds_remaining": 50,
+            }
+            session.quiet_seconds = 5.0  # the user spoke
+            time.sleep(0.1)
+            session.quiet_seconds = 45.0  # quiet again
+            assert ws.receive_json()["seconds_remaining"] == 55
+            ws.send_json({"type": "session.end"})
+            frames, _ = _ended(ws)
+        assert not [f for f in frames if f["type"] == "session.idle_warning"]
+
+    def test_no_warning_without_an_idle_limit(
+        self,
+        client: TestClient,
+        fake: FakeSpeechClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(routes_speech_to_speech, "IDLE_POLL_SECONDS", 0.01)
+        fake._capabilities = _capabilities_4_6(idle_timeout_seconds=None)
+        with _connect(client, authorization=_bearer()) as ws:
+            _start(ws)
+            fake.sessions[0].quiet_seconds = 10_000.0
+            time.sleep(0.1)
+            ws.send_json({"type": "session.end"})
+            frames, _ = _ended(ws)
+        assert not [f for f in frames if f["type"] == "session.idle_warning"]
+
+
+@before_4_6
+class TestBeforeLibrary46:
+    def test_capabilities_leave_the_new_fields_empty(self, client: TestClient) -> None:
+        body = client.get(
+            CAPABILITIES_PATH, headers={"Authorization": _bearer()}
+        ).json()
+        assert body["turn_detection_modes"] is None
+        assert body["native_input_sample_rates"] is None
+        assert body["supports_image_input"] is False
+        assert body["idle_timeout_seconds"] is None
+
+    def test_turn_detection_is_refused(self, client: TestClient) -> None:
+        with _connect(client, authorization=_bearer()) as ws:
+            error, close = _refused_after_start(ws, turn_detection="manual")
+        assert (error["code"], close) == ("invalid_session_config", 4400)
+
+    @pytest.mark.parametrize(
+        ("frame", "code"),
+        [
+            ({"type": "turn.end"}, "turn_end_unsupported"),
+            (_image_frame(), "image_input_unsupported"),
+        ],
+    )
+    def test_the_new_frames_are_refused(
+        self, client: TestClient, frame: dict, code: str
+    ) -> None:
+        with _connect(client, authorization=_bearer()) as ws:
+            assert _start(ws)["turn_detection"] is None
+            ws.send_json(frame)
+            frames, close = _ended(ws)
+        assert (_refusal(frames), close) == (code, 4400)
+
+
+def _refused_after_start(
+    ws: WebSocketTestSession, **fields: Any
+) -> tuple[dict[str, Any], int]:
+    """The error frame and close code of a session.start that is refused."""
+    ws.send_json({"type": "session.start", **fields})
+    return _refused(ws)

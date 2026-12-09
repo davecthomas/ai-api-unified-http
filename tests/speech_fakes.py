@@ -142,6 +142,10 @@ class FakeSpeechSession(AISpeechToSpeechSession):
         self.audio_in: list[bytes] = []
         self.text_in: list[str] = []
         self.tool_results: list[tuple[str, str]] = []
+        self.images_in: list[tuple[bytes, str]] = []
+        self.turns_ended: int = 0
+        # Set to stand in for the time since the user last spoke or typed.
+        self.quiet_seconds: float | None = None
         self.provider_closed: bool = False
         self._stream_ended: asyncio.Event = asyncio.Event()
         for item in script.on_open:
@@ -169,6 +173,20 @@ class FakeSpeechSession(AISpeechToSpeechSession):
         self.tool_results.append((tool_call_id, str_content))
         for item in self.script.on_tool_result:
             await self.outbox.put(item)
+
+    # Library 4.6.0 calls these from send_image and end_user_turn; an older
+    # library never does.
+    async def _send_image_provider(self, image: bytes, mime_type: str) -> None:
+        self.images_in.append((image, mime_type))
+
+    async def _end_user_turn_provider(self) -> None:
+        self.turns_ended += 1
+
+    @property
+    def seconds_since_user_activity(self) -> float:
+        if self.quiet_seconds is not None:
+            return self.quiet_seconds
+        return super().seconds_since_user_activity
 
     def _events_provider(self) -> AsyncIterator[Any]:
         return self._stream()
