@@ -87,8 +87,12 @@ export interface paths {
         };
         /**
          * OpenAI model list
-         * @description The deployment's configured models, then every completions and
-         *     embeddings engine as a bare id for its default model.
+         * @description The model ids chat completions and embeddings accept: the
+         *     deployment's configured models, `auto` for difficulty routing, every
+         *     completions and embeddings engine bare for its default model, and
+         *     `<engine>:<model>` for each model the claude, openai, openai-responses,
+         *     google-gemini and bedrock engines name. Ids the deployment's allow and
+         *     deny lists refuse are left out.
          */
         get: operations["list_models_openai_v1_models_get"];
         put?: never;

@@ -7,21 +7,25 @@ errors, and the tool loop's round trip through the conversation token.
 """
 
 import base64
+import json
 import struct
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import openai
 import pytest
 from ai_api_unified import (
+    AIBaseCompletions,
     AIFinishReason,
     AIStructuredOutputResult,
     AITokenUsage,
     AIToolCall,
     AITurnResult,
 )
+from ai_api_unified.ai_provider_exceptions import AiProviderConfigurationError
 from fastapi.testclient import TestClient
 from turn_stream_fake import wire_turn_stream
 
+from ai_api_unified_http import openai_compat
 from ai_api_unified_http.app import create_app
 
 # conftest.py's key; tests are not a package, so it is restated here.
@@ -310,6 +314,110 @@ class TestEmbeddingsAndModels:
     def test_models_list(self, sdk: openai.OpenAI) -> None:
         ids = [model.id for model in sdk.models.list()]
         assert "claude" in ids and "openai" in ids
+
+
+ENGINE_MODELS: dict[str, list[str]] = {
+    "claude": ["claude-opus-5-5", "claude-haiku-5-5"],
+    "openai": ["gpt-6.1-sol"],
+}
+
+
+def _engine_client(engine: str, model: str | None) -> MagicMock:
+    """A pooled client naming the engine's models, or the build error."""
+    if engine not in ENGINE_MODELS:
+        raise AiProviderConfigurationError(f"{engine} has no key")
+    client = MagicMock(spec=AIBaseCompletions)
+    client.list_model_names = ENGINE_MODELS[engine]
+    return client
+
+
+class TestModelList:
+    """GET /openai/v1/models names every id chat and embeddings accept, so a
+    client that checks its configured model against the list finds it."""
+
+    @pytest.fixture
+    def engines(self, monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+        monkeypatch.setattr(
+            openai_compat, "LISTED_MODEL_ENGINES", ("claude", "openai", "bedrock")
+        )
+        built = MagicMock(side_effect=_engine_client)
+        monkeypatch.setattr(openai_compat, "get_completions_client", built)
+        return built
+
+    def _ids(self, sdk: openai.OpenAI) -> list[str]:
+        return [model.id for model in sdk.models.list()]
+
+    def test_lists_auto_engines_and_their_models(
+        self, sdk: openai.OpenAI, engines: MagicMock
+    ) -> None:
+        ids = self._ids(sdk)
+        # The shipped models.json's selections first, then auto.
+        assert ids[:3] == ["claude", "google-gemini:gemini-embedding-001", "auto"]
+        assert {"openai", "bedrock", "voyage", "titan"} <= set(ids)
+        assert [i for i in ids if ":" in i and not i.startswith("google")] == [
+            "claude:claude-opus-5-5",
+            "claude:claude-haiku-5-5",
+            "openai:gpt-6.1-sol",
+        ]
+        assert len(ids) == len(set(ids))
+
+    def test_an_engine_that_cannot_be_built_is_still_listed_bare(
+        self, sdk: openai.OpenAI, engines: MagicMock
+    ) -> None:
+        ids = self._ids(sdk)
+        assert "bedrock" in ids
+        assert not any(i.startswith("bedrock:") for i in ids)
+
+    def test_every_listed_id_is_accepted_by_chat_or_embeddings(
+        self, sdk: openai.OpenAI, engines: MagicMock
+    ) -> None:
+        for model_id in self._ids(sdk):
+            accepted: bool = False
+            for capability in ("completions", "embeddings"):
+                try:
+                    openai_compat.parse_model(model_id, capability)
+                    accepted = True
+                except openai_compat.OpenAIRequestError:
+                    pass
+            assert accepted, model_id
+
+    def test_engine_lists_are_read_once_until_they_expire(
+        self,
+        sdk: openai.OpenAI,
+        engines: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        self._ids(sdk)
+        self._ids(sdk)
+        assert engines.call_count == 3
+        monkeypatch.setattr(openai_compat, "MODEL_LIST_TTL_SECONDS", 0.0)
+        openai_compat.reset_model_list_cache()
+        self._ids(sdk)
+        self._ids(sdk)
+        assert engines.call_count == 9
+
+    def test_ids_the_policy_refuses_are_left_out(
+        self,
+        sdk: openai.OpenAI,
+        engines: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from ai_api_unified.ai_models_config import load_models_config
+
+        config = load_models_config(
+            json.dumps(
+                {
+                    "deny": ["claude:claude-opus-*", "voyage"],
+                    "completions": {"engine": "claude"},
+                }
+            )
+        )
+        monkeypatch.setattr(openai_compat, "_models_config", lambda: config)
+        ids = self._ids(sdk)
+        assert "claude:claude-haiku-5-5" in ids
+        assert "claude:claude-opus-5-5" not in ids
+        assert "voyage" not in ids
+        assert "claude" in ids
 
 
 PNG: bytes = b"\x89PNG\r\n\x1a\n-fake-image"
