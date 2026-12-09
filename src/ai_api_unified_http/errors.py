@@ -24,6 +24,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from typing import Final, cast
 
+import ai_api_unified
 from ai_api_unified import (
     AiFallbackReason,
     AiGuardrailBlockedError,
@@ -506,6 +507,44 @@ async def handle_structured_token_limit(
     )
 
 
+def _model_unreachable_type() -> type[Exception] | None:
+    """Library 4.8.0's AiModelUnreachableError, or None on an older library.
+
+    Looked up at each call rather than imported, so the service runs on a
+    library without it and tests can stand one in.
+    """
+    found: object = getattr(ai_api_unified, "AiModelUnreachableError", None)
+    return found if isinstance(found, type) else None
+
+
+async def handle_configuration_error(request: Request, exc: Exception) -> JSONResponse:
+    """Map a library configuration error onto 400, or 503 for the deployment's.
+
+    From library 4.8.0 the factory raises AiModelUnreachableError, a subclass,
+    when the configured model cannot be called at all: no credentials,
+    credentials the provider rejected, no base URL, or the engine's extra not
+    installed. That is the deployment's problem, answered as a missing
+    credential is. Every other configuration error names a request the caller
+    can correct.
+    """
+    unreachable: type[Exception] | None = _model_unreachable_type()
+    if unreachable is None or not isinstance(exc, unreachable):
+        return await handle_bad_request_error(request, exc)
+    engine: str | None = getattr(exc, "engine", None)
+    logger.error(
+        "model %s:%s cannot be called: %s",
+        engine,
+        getattr(exc, "model", None),
+        getattr(exc, "detail", None) or exc,
+    )
+    return _error_response(
+        status_code=503,
+        error_code="provider_not_configured",
+        detail=str(exc),
+        engine=engine,
+    )
+
+
 async def handle_provider_not_configured(
     request: Request, exc: Exception
 ) -> JSONResponse:
@@ -608,9 +647,9 @@ EXCEPTION_HANDLERS: Final[list[tuple[type[Exception], object]]] = [
     (AiGuardrailBlockedError, handle_guardrail_blocked),
     (AiProviderRequestError, handle_provider_request_error),
     # Before its base: the subclass is the deployment's problem (503), the
-    # base the caller's (400).
+    # base the caller's (400), except AiModelUnreachableError (also 503).
     (AiProviderConfigurationValueError, handle_provider_configuration_value),
-    (AiProviderConfigurationError, handle_bad_request_error),
+    (AiProviderConfigurationError, handle_configuration_error),
     (AiProviderCapabilityUnsupportedError, handle_bad_request_error),
     (AiProviderDependencyUnavailableError, handle_dependency_unavailable),
     (StructuredResponseTokenLimitError, handle_structured_token_limit),

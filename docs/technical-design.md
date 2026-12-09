@@ -655,6 +655,14 @@ a retired model also gets a 503 on this path, although the caller could fix
 it, because the error does not say whether the model came from the request
 or the deployment.
 
+Library 4.8.0 adds `AiModelUnreachableError`, another
+`AiProviderConfigurationError`, for a model the deployment cannot call at all:
+no credentials, rejected credentials, no base URL, or the engine's extra not
+installed. The handler for the base class looks the subclass up when it runs
+and answers it with 503 `provider_not_configured`, so a speech socket closes
+with 1011 rather than 4400. On an older library the class is absent and the
+base keeps its 400.
+
 | Library exception | Condition | HTTP status | `error` code |
 |---|---|---|---|
 | `AiProviderRequestError` | provider 429 | 429 | `provider_rate_limited` |
@@ -663,6 +671,7 @@ or the deployment.
 | `AiProviderRequestError` | other provider 4xx | 400 | `provider_rejected_request` |
 | `AiProviderRequestError` | no status, `fallback_reason` `timeout` (the call's deadline passed) | 504 | `provider_timeout` |
 | `AiProviderRequestError` | no status (connection error) | 502 | `provider_unavailable` |
+| `AiModelUnreachableError` (library 4.8.0) | no or rejected credentials, no base URL, missing extra | 503 | `provider_not_configured` |
 | `AiProviderConfigurationError` | retired model, bad config | 400 | `invalid_request` |
 | `AiProviderCapabilityUnsupportedError` | engine cannot do it | 400 | `invalid_request` |
 | `AiProviderDependencyUnavailableError` | provider SDK not installed | 503 | `provider_dependency_unavailable` |

@@ -486,6 +486,28 @@ class TestStart:
         assert response.status_code == 503
         assert response.json()["error"] == "provider_dependency_unavailable"
 
+    def test_a_model_the_deployment_cannot_reach_closes_1011(
+        self,
+        client: TestClient,
+        factory: MagicMock,
+        model_unreachable: type[Exception],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # The deployment's missing AWS credentials, never the client's 4400.
+        monkeypatch.setenv(session_slots.MAX_SESSIONS_ENV, "1")
+        factory.side_effect = model_unreachable(
+            f"{ENGINE}:{MODEL} cannot be reached (no AWS credentials).",
+            engine=ENGINE,
+            model=MODEL,
+            detail="no AWS credentials",
+        )
+        with _connect(client, authorization=_bearer()) as ws:
+            ws.send_json({"type": "session.start"})
+            error, close = _refused(ws)
+        assert (error["code"], close) == ("provider_not_configured", 1011)
+        assert "no AWS credentials" in error["message"]
+        assert session_slots._local._held == {}
+
     def test_a_denied_model_is_refused_with_4403(
         self, client: TestClient, factory: MagicMock
     ) -> None:
