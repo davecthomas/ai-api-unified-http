@@ -66,6 +66,7 @@ from ai_api_unified_http import (
 from ai_api_unified_http.app import create_app
 from ai_api_unified_http.auth import API_KEYS_ENV
 from ai_api_unified_http.cors import CORS_ORIGINS_ENV
+from ai_api_unified_http.request_tags import tags_supported
 from ai_api_unified_http.run_grants import RunGrant, RunGrantStore
 from ai_api_unified_http.schemas import SpeechToSpeechUsage
 
@@ -952,6 +953,29 @@ class TestCost:
         assert row[f"tag_{TAG_SPEECH_SESSION_ID}"] == session_id
         assert Decimal(row["total_usd"]) == Decimal(FINAL_COST)
         assert frames[-1]["usage"]["usd_cost"] == FINAL_COST
+
+    @pytest.mark.skipif(not tags_supported(), reason="library predates tags")
+    def test_the_start_frames_tags_are_on_the_sessions_cost_row(
+        self, client: TestClient, cost_rows: _Captured
+    ) -> None:
+        # The session's cost row is emitted by a task the library starts in
+        # open_session, so the tags must be in place before it.
+        with _connect(client, authorization=_bearer()) as ws:
+            _start(ws, tags={"customer_id": "c-1", "attempt": 2})
+            ws.send_json({"type": "session.end"})
+            _ended(ws)
+        [row] = _request_costs(cost_rows)
+        assert row["tag_customer_id"] == "c-1"
+        assert row["tag_attempt"] == "2"
+
+    def test_a_refused_tag_closes_before_a_session_opens(
+        self, client: TestClient, fake: FakeSpeechClient
+    ) -> None:
+        with _connect(client, authorization=_bearer()) as ws:
+            ws.send_json({"type": "session.start", "tags": {"team": "elsewhere"}})
+            error, close_code = _refused(ws)
+        assert (error["code"], close_code) == ("invalid_tags", 4400)
+        assert fake.sessions == []
 
 
 # --- Logs --------------------------------------------------------------------------

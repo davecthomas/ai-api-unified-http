@@ -108,6 +108,7 @@ Text frames are JSON:
 | `history` | `[]` | `[{"role": "user" or "assistant", "text": ...}]` to continue from |
 | `tools` | `[]` | `{"name", "description", "input_schema"}`, as `/v1/conversations/turn` takes them |
 | `tool_choice` | the model's | a tool's name |
+| `tags` | none | your own labels for the session's events, such as `{"customer_id": "c-42"}`; the rules of the native routes' `tags` apply (README, "Your own tags on a call's events"). Refused with 4400 `invalid_tags` before ai-api-unified 4.11.0 or when a tag breaks a rule |
 
 `text`: `{"type": "text", "text": "..."}`, typed input mid-session.
 
@@ -177,7 +178,7 @@ Notes on the events:
 | Code | Meaning | Typical `error.code` |
 |---|---|---|
 | 1000 | Normal close after `session.ended` | |
-| 4400 | A bad frame or a session config the model cannot serve | `invalid_frame`, `session_start_required`, `duplicate_authorization`, `invalid_session_config`, `invalid_audio`, `audio_frame_too_large`, `frame_too_large`, `session_already_started`, `unknown_tool_call`, `text_input_unsupported`, `turn_end_unsupported`, `image_input_unsupported`, `invalid_image`, `provider_rejected_request` |
+| 4400 | A bad frame or a session config the model cannot serve | `invalid_frame`, `session_start_required`, `duplicate_authorization`, `invalid_session_config`, `invalid_tags`, `invalid_audio`, `audio_frame_too_large`, `frame_too_large`, `session_already_started`, `unknown_tool_call`, `text_input_unsupported`, `turn_end_unsupported`, `image_input_unsupported`, `invalid_image`, `provider_rejected_request` |
 | 4401 | No valid key or token | `unauthorized` |
 | 4403 | The caller may not use this, or the model is denied | `forbidden`, `model_denied`, a refused `Origin` (no error frame) |
 | 4408 | No `session.start` within 10 seconds | `start_timeout` |

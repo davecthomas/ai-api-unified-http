@@ -11,7 +11,7 @@ ai-api-unified call signatures they map onto (see docs/technical-design.md).
 import re
 from typing import Annotated, Any, Final, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, WithJsonSchema, field_validator
 
 # Ceilings on caller-supplied collections and text.
 #
@@ -57,6 +57,58 @@ AUTO_ENGINE_DESCRIPTION: Final[str] = (
     "configured, 'auto' runs on the configured default model. The response "
     "names the model that answered and the tier it was placed in."
 )
+
+
+# Typed loosely so the library's rules, not the schema, refuse a bad tag:
+# every refusal is then one 400 invalid_tags naming the tag. The published
+# schema still says what a tag may hold.
+TagsObject = Annotated[
+    dict[str, Any],
+    WithJsonSchema(
+        {
+            "type": "object",
+            "maxProperties": 20,
+            "propertyNames": {"pattern": "^[a-z0-9_]{1,64}$"},
+            "additionalProperties": {
+                "anyOf": [
+                    {"type": "string", "maxLength": 128},
+                    {"type": "integer"},
+                    {"type": "number"},
+                    {"type": "boolean"},
+                ]
+            },
+        }
+    ),
+]
+
+
+class TaggedRequest(BaseModel):
+    """The `tags` every request that calls a model accepts."""
+
+    tags: TagsObject | None = Field(
+        default=None,
+        description=(
+            "Your own data about this call, such as your customer, end-user "
+            "or project ids, added to every log and cost event it emits as "
+            "`tag_<name>` fields, so you can filter logs and split spend by "
+            "it. Send opaque ids, never emails or names: values are logged as "
+            "sent. At most 20 tags; names are 1 to 64 lowercase letters, "
+            "digits or underscores; values are strings, numbers or booleans, "
+            "at most 128 characters as text and not blank. Names the service "
+            "sets itself are refused, so use your own (`customer_project`, "
+            "not `project`): team, project, run_id, profile_id, "
+            "credential_ref, tenant, purpose, a run grant's own tags, and "
+            "the library's "
+            "RESERVED_OBSERVABILITY_TAG_KEYS (caller_id, session_id, "
+            "workflow_id, request_id, service, config_id, config_version, "
+            "config_env, route_id, route_tier, route_method, router_role, "
+            "candidate_index, model_pin, classifier_role, guardrail_check, "
+            "guardrail_flags, speech_session_id). A refused "
+            "tag is a 400 `invalid_tags` whose `tag` names it. Tags are never "
+            "sent to the provider and are not part of the cache key."
+        ),
+        examples=[{"feature": "summaries", "ab_bucket": "b", "attempt": 2}],
+    )
 
 
 class EngineSelection(BaseModel):
@@ -233,7 +285,7 @@ SERVED_BY_FALLBACK_DESCRIPTION: Final[str] = (
 )
 
 
-class CompletionRequest(EngineSelection):
+class CompletionRequest(EngineSelection, TaggedRequest):
     prompt: str = Field(max_length=MAX_PROMPT_CHARS)
     attachments: list[Attachment] | None = Field(
         default=None,
@@ -266,7 +318,7 @@ class CompletionRequest(EngineSelection):
     )
 
 
-class StructuredRequest(EngineSelection):
+class StructuredRequest(EngineSelection, TaggedRequest):
     prompt: str | None = Field(default=None, max_length=MAX_PROMPT_CHARS)
     messages: list[dict[str, Any]] | None = Field(
         default=None, max_length=MAX_CONVERSATION_MESSAGES
@@ -773,7 +825,7 @@ class ToolSchema(BaseModel):
     strict: bool = False
 
 
-class ConversationTurnRequest(EngineSelection):
+class ConversationTurnRequest(EngineSelection, TaggedRequest):
     engine: str | None = Field(
         default=None,
         description=(
@@ -843,7 +895,7 @@ class ConversationTurnRequest(EngineSelection):
     )
 
 
-class EmbeddingsRequest(BaseModel):
+class EmbeddingsRequest(TaggedRequest):
     engine: str = Field(
         description="Embeddings engine token, e.g. 'openai', 'google-gemini', 'voyage'."
     )
@@ -864,7 +916,7 @@ class EmbeddingsRequest(BaseModel):
     )
 
 
-class TokenCountRequest(EngineSelection):
+class TokenCountRequest(EngineSelection, TaggedRequest):
     prompt: str = Field(max_length=MAX_PROMPT_CHARS)
 
 
@@ -979,7 +1031,7 @@ class BatchRequestItem(BaseModel):
     )
 
 
-class BatchSubmitRequest(EngineSelection):
+class BatchSubmitRequest(EngineSelection, TaggedRequest):
     """A batch of prompts submitted as one job.
 
     Batch pricing is roughly half of interactive at the providers that offer
@@ -1055,7 +1107,7 @@ class BatchResultsResponse(BaseModel):
     model: str | None = None
 
 
-class ImageRequest(BaseModel):
+class ImageRequest(TaggedRequest):
     """A prompt and the shape of the images wanted from it."""
 
     prompt: str = Field(max_length=MAX_PROMPT_CHARS)
@@ -1105,7 +1157,7 @@ class ImageResponse(BaseModel):
     model: str | None = None
 
 
-class VideoRequest(BaseModel):
+class VideoRequest(TaggedRequest):
     """A prompt and the shape of the video wanted from it."""
 
     prompt: str = Field(max_length=MAX_PROMPT_CHARS)
@@ -1198,7 +1250,7 @@ class VoiceCatalogResponse(BaseModel):
     default_audio_format: str | None = None
 
 
-class SpeechRequest(BaseModel):
+class SpeechRequest(TaggedRequest):
     """Text to synthesize, and how it should sound.
 
     The result is stored rather than inlined, exactly as a generated image is,
@@ -1244,7 +1296,7 @@ class SpeechResponse(BaseModel):
 MAX_TRANSCRIPTION_BASE64_CHARS: Final[int] = 27_000_000
 
 
-class TranscriptionRequest(BaseModel):
+class TranscriptionRequest(TaggedRequest):
     """Recorded audio to turn into text.
 
     The engines are tried in order. Under a model profile, only engines the
@@ -1456,7 +1508,7 @@ class SpeechToSpeechHistoryMessage(BaseModel):
     text: str = Field(max_length=MAX_PROMPT_CHARS)
 
 
-class SessionStartFrame(BaseModel):
+class SessionStartFrame(TaggedRequest):
     """The client's first frame: who it is and how the session starts."""
 
     type: Literal["session.start"]
@@ -1735,6 +1787,13 @@ class ErrorResponse(BaseModel):
             "model tried."
         ),
     )
+    tag: str | None = Field(
+        default=None,
+        description=(
+            "On invalid_tags, the tag that broke a rule; absent when the "
+            "tags as a whole did (too many, or not an object)."
+        ),
+    )
     account_wide: bool | None = Field(
         default=None,
         description=(
@@ -1750,10 +1809,11 @@ class ErrorResponse(BaseModel):
 
         They were added after callers began comparing this body's keys, so a
         failure of a call that named no profile keeps the body it always had.
-        Every error response is built from this method's result.
+        `tag` is left out the same way when unset. Every error response is
+        built from this method's result.
         """
         body: dict[str, Any] = super().model_dump(**kwargs)
-        for name in ("profile_id", "credential_ref"):
+        for name in ("profile_id", "credential_ref", "tag"):
             if body.get(name) is None:
                 body.pop(name, None)
         return body
@@ -1875,7 +1935,7 @@ class CostSummaryResponse(BaseModel):
     model_config = {"populate_by_name": True}
 
 
-class RouteRequest(BaseModel):
+class RouteRequest(TaggedRequest):
     """A request to pick a tier without answering it."""
 
     router: dict[str, Any] = Field(

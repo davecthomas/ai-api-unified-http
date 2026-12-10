@@ -22,6 +22,7 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from .profiles import ProfileScope
+from .request_tags import apply_request_tags
 from .routes_v1 import _profile_scope
 from .schemas import ErrorResponse, RouteRequest, RouteResponse
 
@@ -90,6 +91,7 @@ async def route(http_request: Request, request: RouteRequest) -> RouteResponse:
     cannot be built or reached is not an error: the request goes to
     default_tier, and `method` says so.
     """
+    apply_request_tags(request.tags)
     config: AIRouterConfig = _router_config(request.router)
     scope: ProfileScope | None = await _profile_scope(http_request, None)
     try:
