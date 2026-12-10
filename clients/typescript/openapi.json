@@ -434,6 +434,46 @@
             "maxItems": 1000,
             "title": "Requests",
             "type": "array"
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "maxLength": 128,
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "maxProperties": 20,
+                "propertyNames": {
+                  "pattern": "^[a-z0-9_]{1,64}$"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Your own data about this call, such as your customer, end-user or project ids, added to every log and cost event it emits as `tag_<name>` fields, so you can filter logs and split spend by it. Send opaque ids, never emails or names: values are logged as sent. At most 20 tags; names are 1 to 64 lowercase letters, digits or underscores; values are strings, numbers or booleans, at most 128 characters as text and not blank. Names the service sets itself are refused, so use your own (`customer_project`, not `project`): team, project, run_id, profile_id, credential_ref, a run grant's own tags, and the library's RESERVED_OBSERVABILITY_TAG_KEYS (caller_id, session_id, workflow_id, request_id, service, config_id, config_version, config_env, route_id, route_tier, route_method, router_role, candidate_index, model_pin, classifier_role, guardrail_check, guardrail_flags, speech_session_id). A refused tag is a 400 `invalid_tags` whose `tag` names it. Tags are never sent to the provider and are not part of the cache key.",
+            "examples": [
+              {
+                "ab_bucket": "b",
+                "attempt": 2,
+                "feature": "summaries"
+              }
+            ],
+            "title": "Tags"
           }
         },
         "required": [
@@ -1029,6 +1069,46 @@
             ],
             "title": "System Prompt"
           },
+          "tags": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "maxLength": 128,
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "maxProperties": 20,
+                "propertyNames": {
+                  "pattern": "^[a-z0-9_]{1,64}$"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Your own data about this call, such as your customer, end-user or project ids, added to every log and cost event it emits as `tag_<name>` fields, so you can filter logs and split spend by it. Send opaque ids, never emails or names: values are logged as sent. At most 20 tags; names are 1 to 64 lowercase letters, digits or underscores; values are strings, numbers or booleans, at most 128 characters as text and not blank. Names the service sets itself are refused, so use your own (`customer_project`, not `project`): team, project, run_id, profile_id, credential_ref, a run grant's own tags, and the library's RESERVED_OBSERVABILITY_TAG_KEYS (caller_id, session_id, workflow_id, request_id, service, config_id, config_version, config_env, route_id, route_tier, route_method, router_role, candidate_index, model_pin, classifier_role, guardrail_check, guardrail_flags, speech_session_id). A refused tag is a 400 `invalid_tags` whose `tag` names it. Tags are never sent to the provider and are not part of the cache key.",
+            "examples": [
+              {
+                "ab_bucket": "b",
+                "attempt": 2,
+                "feature": "summaries"
+              }
+            ],
+            "title": "Tags"
+          },
           "thinking": {
             "anyOf": [
               {
@@ -1295,6 +1375,46 @@
             "maxLength": 50000,
             "title": "System Prompt",
             "type": "string"
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "maxLength": 128,
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "maxProperties": 20,
+                "propertyNames": {
+                  "pattern": "^[a-z0-9_]{1,64}$"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Your own data about this call, such as your customer, end-user or project ids, added to every log and cost event it emits as `tag_<name>` fields, so you can filter logs and split spend by it. Send opaque ids, never emails or names: values are logged as sent. At most 20 tags; names are 1 to 64 lowercase letters, digits or underscores; values are strings, numbers or booleans, at most 128 characters as text and not blank. Names the service sets itself are refused, so use your own (`customer_project`, not `project`): team, project, run_id, profile_id, credential_ref, a run grant's own tags, and the library's RESERVED_OBSERVABILITY_TAG_KEYS (caller_id, session_id, workflow_id, request_id, service, config_id, config_version, config_env, route_id, route_tier, route_method, router_role, candidate_index, model_pin, classifier_role, guardrail_check, guardrail_flags, speech_session_id). A refused tag is a 400 `invalid_tags` whose `tag` names it. Tags are never sent to the provider and are not part of the cache key.",
+            "examples": [
+              {
+                "ab_bucket": "b",
+                "attempt": 2,
+                "feature": "summaries"
+              }
+            ],
+            "title": "Tags"
           },
           "temperature": {
             "anyOf": [
@@ -1816,6 +1936,46 @@
               }
             ],
             "title": "Model"
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "maxLength": 128,
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "maxProperties": 20,
+                "propertyNames": {
+                  "pattern": "^[a-z0-9_]{1,64}$"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Your own data about this call, such as your customer, end-user or project ids, added to every log and cost event it emits as `tag_<name>` fields, so you can filter logs and split spend by it. Send opaque ids, never emails or names: values are logged as sent. At most 20 tags; names are 1 to 64 lowercase letters, digits or underscores; values are strings, numbers or booleans, at most 128 characters as text and not blank. Names the service sets itself are refused, so use your own (`customer_project`, not `project`): team, project, run_id, profile_id, credential_ref, a run grant's own tags, and the library's RESERVED_OBSERVABILITY_TAG_KEYS (caller_id, session_id, workflow_id, request_id, service, config_id, config_version, config_env, route_id, route_tier, route_method, router_role, candidate_index, model_pin, classifier_role, guardrail_check, guardrail_flags, speech_session_id). A refused tag is a 400 `invalid_tags` whose `tag` names it. Tags are never sent to the provider and are not part of the cache key.",
+            "examples": [
+              {
+                "ab_bucket": "b",
+                "attempt": 2,
+                "feature": "summaries"
+              }
+            ],
+            "title": "Tags"
           }
         },
         "required": [
@@ -1997,6 +2157,18 @@
             ],
             "description": "HTTP status reported by the provider, when one was reported.",
             "title": "Provider Status"
+          },
+          "tag": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On invalid_tags, the tag that broke a rule; absent when the tags as a whole did (too many, or not an object).",
+            "title": "Tag"
           }
         },
         "required": [
@@ -2105,6 +2277,46 @@
             "description": "Provider quality hint.",
             "title": "Quality",
             "type": "string"
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "maxLength": 128,
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "maxProperties": 20,
+                "propertyNames": {
+                  "pattern": "^[a-z0-9_]{1,64}$"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Your own data about this call, such as your customer, end-user or project ids, added to every log and cost event it emits as `tag_<name>` fields, so you can filter logs and split spend by it. Send opaque ids, never emails or names: values are logged as sent. At most 20 tags; names are 1 to 64 lowercase letters, digits or underscores; values are strings, numbers or booleans, at most 128 characters as text and not blank. Names the service sets itself are refused, so use your own (`customer_project`, not `project`): team, project, run_id, profile_id, credential_ref, a run grant's own tags, and the library's RESERVED_OBSERVABILITY_TAG_KEYS (caller_id, session_id, workflow_id, request_id, service, config_id, config_version, config_env, route_id, route_tier, route_method, router_role, candidate_index, model_pin, classifier_role, guardrail_check, guardrail_flags, speech_session_id). A refused tag is a 400 `invalid_tags` whose `tag` names it. Tags are never sent to the provider and are not part of the cache key.",
+            "examples": [
+              {
+                "ab_bucket": "b",
+                "attempt": 2,
+                "feature": "summaries"
+              }
+            ],
+            "title": "Tags"
           },
           "width": {
             "anyOf": [
@@ -2718,6 +2930,46 @@
             "description": "The router document, as `router` in models.json: tiers with their candidates, default_tier, and the classifier. Candidates are returned as given and never run, so they may name engines the service does not have.",
             "title": "Router",
             "type": "object"
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "maxLength": 128,
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "maxProperties": 20,
+                "propertyNames": {
+                  "pattern": "^[a-z0-9_]{1,64}$"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Your own data about this call, such as your customer, end-user or project ids, added to every log and cost event it emits as `tag_<name>` fields, so you can filter logs and split spend by it. Send opaque ids, never emails or names: values are logged as sent. At most 20 tags; names are 1 to 64 lowercase letters, digits or underscores; values are strings, numbers or booleans, at most 128 characters as text and not blank. Names the service sets itself are refused, so use your own (`customer_project`, not `project`): team, project, run_id, profile_id, credential_ref, a run grant's own tags, and the library's RESERVED_OBSERVABILITY_TAG_KEYS (caller_id, session_id, workflow_id, request_id, service, config_id, config_version, config_env, route_id, route_tier, route_method, router_role, candidate_index, model_pin, classifier_role, guardrail_check, guardrail_flags, speech_session_id). A refused tag is a 400 `invalid_tags` whose `tag` names it. Tags are never sent to the provider and are not part of the cache key.",
+            "examples": [
+              {
+                "ab_bucket": "b",
+                "attempt": 2,
+                "feature": "summaries"
+              }
+            ],
+            "title": "Tags"
           }
         },
         "required": [
@@ -3095,6 +3347,46 @@
             "maximum": 4.0,
             "title": "Speaking Rate",
             "type": "number"
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "maxLength": 128,
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "maxProperties": 20,
+                "propertyNames": {
+                  "pattern": "^[a-z0-9_]{1,64}$"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Your own data about this call, such as your customer, end-user or project ids, added to every log and cost event it emits as `tag_<name>` fields, so you can filter logs and split spend by it. Send opaque ids, never emails or names: values are logged as sent. At most 20 tags; names are 1 to 64 lowercase letters, digits or underscores; values are strings, numbers or booleans, at most 128 characters as text and not blank. Names the service sets itself are refused, so use your own (`customer_project`, not `project`): team, project, run_id, profile_id, credential_ref, a run grant's own tags, and the library's RESERVED_OBSERVABILITY_TAG_KEYS (caller_id, session_id, workflow_id, request_id, service, config_id, config_version, config_env, route_id, route_tier, route_method, router_role, candidate_index, model_pin, classifier_role, guardrail_check, guardrail_flags, speech_session_id). A refused tag is a 400 `invalid_tags` whose `tag` names it. Tags are never sent to the provider and are not part of the cache key.",
+            "examples": [
+              {
+                "ab_bucket": "b",
+                "attempt": 2,
+                "feature": "summaries"
+              }
+            ],
+            "title": "Tags"
           },
           "text": {
             "maxLength": 20000,
@@ -3602,6 +3894,46 @@
             ],
             "title": "System Prompt"
           },
+          "tags": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "maxLength": 128,
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "maxProperties": 20,
+                "propertyNames": {
+                  "pattern": "^[a-z0-9_]{1,64}$"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Your own data about this call, such as your customer, end-user or project ids, added to every log and cost event it emits as `tag_<name>` fields, so you can filter logs and split spend by it. Send opaque ids, never emails or names: values are logged as sent. At most 20 tags; names are 1 to 64 lowercase letters, digits or underscores; values are strings, numbers or booleans, at most 128 characters as text and not blank. Names the service sets itself are refused, so use your own (`customer_project`, not `project`): team, project, run_id, profile_id, credential_ref, a run grant's own tags, and the library's RESERVED_OBSERVABILITY_TAG_KEYS (caller_id, session_id, workflow_id, request_id, service, config_id, config_version, config_env, route_id, route_tier, route_method, router_role, candidate_index, model_pin, classifier_role, guardrail_check, guardrail_flags, speech_session_id). A refused tag is a 400 `invalid_tags` whose `tag` names it. Tags are never sent to the provider and are not part of the cache key.",
+            "examples": [
+              {
+                "ab_bucket": "b",
+                "attempt": 2,
+                "feature": "summaries"
+              }
+            ],
+            "title": "Tags"
+          },
           "temperature": {
             "anyOf": [
               {
@@ -3862,6 +4194,46 @@
             "maxLength": 200000,
             "title": "Prompt",
             "type": "string"
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "maxLength": 128,
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "maxProperties": 20,
+                "propertyNames": {
+                  "pattern": "^[a-z0-9_]{1,64}$"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Your own data about this call, such as your customer, end-user or project ids, added to every log and cost event it emits as `tag_<name>` fields, so you can filter logs and split spend by it. Send opaque ids, never emails or names: values are logged as sent. At most 20 tags; names are 1 to 64 lowercase letters, digits or underscores; values are strings, numbers or booleans, at most 128 characters as text and not blank. Names the service sets itself are refused, so use your own (`customer_project`, not `project`): team, project, run_id, profile_id, credential_ref, a run grant's own tags, and the library's RESERVED_OBSERVABILITY_TAG_KEYS (caller_id, session_id, workflow_id, request_id, service, config_id, config_version, config_env, route_id, route_tier, route_method, router_role, candidate_index, model_pin, classifier_role, guardrail_check, guardrail_flags, speech_session_id). A refused tag is a 400 `invalid_tags` whose `tag` names it. Tags are never sent to the provider and are not part of the cache key.",
+            "examples": [
+              {
+                "ab_bucket": "b",
+                "attempt": 2,
+                "feature": "summaries"
+              }
+            ],
+            "title": "Tags"
           }
         },
         "required": [
@@ -4213,6 +4585,46 @@
             "maxLength": 200,
             "title": "Mime Type",
             "type": "string"
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "maxLength": 128,
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "maxProperties": 20,
+                "propertyNames": {
+                  "pattern": "^[a-z0-9_]{1,64}$"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Your own data about this call, such as your customer, end-user or project ids, added to every log and cost event it emits as `tag_<name>` fields, so you can filter logs and split spend by it. Send opaque ids, never emails or names: values are logged as sent. At most 20 tags; names are 1 to 64 lowercase letters, digits or underscores; values are strings, numbers or booleans, at most 128 characters as text and not blank. Names the service sets itself are refused, so use your own (`customer_project`, not `project`): team, project, run_id, profile_id, credential_ref, a run grant's own tags, and the library's RESERVED_OBSERVABILITY_TAG_KEYS (caller_id, session_id, workflow_id, request_id, service, config_id, config_version, config_env, route_id, route_tier, route_method, router_role, candidate_index, model_pin, classifier_role, guardrail_check, guardrail_flags, speech_session_id). A refused tag is a 400 `invalid_tags` whose `tag` names it. Tags are never sent to the provider and are not part of the cache key.",
+            "examples": [
+              {
+                "ab_bucket": "b",
+                "attempt": 2,
+                "feature": "summaries"
+              }
+            ],
+            "title": "Tags"
           }
         },
         "required": [
@@ -4594,6 +5006,46 @@
               }
             ],
             "title": "Seed"
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "maxLength": 128,
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "maxProperties": 20,
+                "propertyNames": {
+                  "pattern": "^[a-z0-9_]{1,64}$"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Your own data about this call, such as your customer, end-user or project ids, added to every log and cost event it emits as `tag_<name>` fields, so you can filter logs and split spend by it. Send opaque ids, never emails or names: values are logged as sent. At most 20 tags; names are 1 to 64 lowercase letters, digits or underscores; values are strings, numbers or booleans, at most 128 characters as text and not blank. Names the service sets itself are refused, so use your own (`customer_project`, not `project`): team, project, run_id, profile_id, credential_ref, a run grant's own tags, and the library's RESERVED_OBSERVABILITY_TAG_KEYS (caller_id, session_id, workflow_id, request_id, service, config_id, config_version, config_env, route_id, route_tier, route_method, router_role, candidate_index, model_pin, classifier_role, guardrail_check, guardrail_flags, speech_session_id). A refused tag is a 400 `invalid_tags` whose `tag` names it. Tags are never sent to the provider and are not part of the cache key.",
+            "examples": [
+              {
+                "ab_bucket": "b",
+                "attempt": 2,
+                "feature": "summaries"
+              }
+            ],
+            "title": "Tags"
           }
         },
         "required": [
@@ -4822,7 +5274,7 @@
   "info": {
     "description": "HTTP interface to the ai-api-unified Python library. Breaking API changes bump the URI version (/v1 -> /v2); the service itself follows semantic versioning independently.",
     "title": "ai-api-unified-http",
-    "version": "1.44.4"
+    "version": "1.45.0"
   },
   "openapi": "3.1.0",
   "paths": {

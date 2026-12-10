@@ -87,6 +87,7 @@ from .fallback import (
 from .jobs import run_video_job
 from .media_limits import TextTooLargeError, check_text_within_limit
 from .profiles import ProfileScope, issuer_of, resolve_profile
+from .request_tags import apply_request_tags
 from .run_grants import (
     RunGrant,
     RunGrantSpendLimitError,
@@ -1071,6 +1072,7 @@ async def completions(
         CompletionResponse | StreamingResponse: The completion text, or an SSE
             stream when `stream` is true.
     """
+    apply_request_tags(request.tags)
     require_text_within_limit(request)
     scope: ProfileScope | None = await _profile_scope(
         http_request, request.engine, model=request.model
@@ -1182,6 +1184,7 @@ async def structured(
         StructuredResponse: Parsed data with the finish reason and usage. Data
             is null on any finish reason other than `complete`.
     """
+    apply_request_tags(request.tags)
     require_text_within_limit(request)
     if request.prompt is None and not request.messages:
         raise HTTPException(
@@ -1255,6 +1258,7 @@ async def conversation_turn(
         ConversationTurnResponse: The assistant turn, any tool calls the caller
             must execute, and the token to echo back next turn.
     """
+    apply_request_tags(request.tags)
     require_text_within_limit(request)
     grant: RunGrant | None = getattr(http_request.state, "run_grant", None)
     engine: str | None = grant.engine if grant is not None else request.engine
@@ -1544,6 +1548,7 @@ async def embeddings(
     Returns:
         EmbeddingsResponse: One vector per input, index-paired to the inputs.
     """
+    apply_request_tags(request.tags)
     if not request.inputs:
         raise HTTPException(status_code=400, detail="inputs must not be empty.")
 
@@ -1590,6 +1595,7 @@ async def token_count(
     Returns:
         TokenCountResponse: The provider-side token count.
     """
+    apply_request_tags(request.tags)
     scope: ProfileScope | None = await _profile_scope(
         http_request, request.engine, model=request.model
     )
@@ -1695,6 +1701,7 @@ async def submit_batch(request: BatchSubmitRequest) -> BatchJobResponse:
         HTTPException: 400 when the batch is empty or custom_ids collide, both
             of which the caller can fix without a provider round trip.
     """
+    apply_request_tags(request.tags)
     if not request.requests:
         raise HTTPException(status_code=400, detail="requests must not be empty.")
 
@@ -1918,6 +1925,7 @@ async def images(request: Request, body: ImageRequest) -> ImageResponse:
     Returns:
         ImageResponse: One reference per generated image.
     """
+    apply_request_tags(body.tags)
     scope: ProfileScope | None = await _profile_scope(request, None, "images")
     client = get_images_client(body.model, scope=scope)
     properties = AIBaseImageProperties(
@@ -1977,6 +1985,7 @@ async def create_video(request: Request, body: VideoRequest) -> JobResponse:
     Returns:
         JobResponse: The job, queued.
     """
+    apply_request_tags(body.tags)
     scope: ProfileScope | None = await _profile_scope(request, body.engine, "videos")
     client = get_video_client(body.engine, body.model, scope=scope)
     properties = AIBaseVideoProperties(
@@ -2271,6 +2280,7 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
     Returns:
         SpeechResponse: A reference to the stored clip.
     """
+    apply_request_tags(request.tags)
     scope: ProfileScope | None = await _profile_scope(http_request, None, "voice")
     client = get_voice_client(scope=scope)
     capabilities: Any = getattr(client, "common_vendor_capabilities", None)
@@ -2478,6 +2488,7 @@ async def transcriptions(
         HTTPException: 400 for bad audio, an unknown engine, or a profile with
             no key for any engine; 502 when every engine failed.
     """
+    apply_request_tags(request.tags)
     scope: ProfileScope | None = await _profile_scope(http_request, None, "voice")
     engines: list[str] = _transcription_engines(scope, request.engines)
     if not engines:

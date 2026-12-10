@@ -281,6 +281,8 @@ def to_chat_request(body: ResponsesRequest) -> ChatCompletionRequest:
             # Always: the usage chunk carries the outcome the last event needs.
             stream_options={"include_usage": True} if body.stream else None,
             user=body.user or body.safety_identifier,
+            # Carried for the chat route, which takes it as the call's tags.
+            **({"metadata": extra["metadata"]} if "metadata" in extra else {}),
             # A reasoning summary is Responses' opt-in for reasoning text.
             **(
                 {"include_reasoning": True}

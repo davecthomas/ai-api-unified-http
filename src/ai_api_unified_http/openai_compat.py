@@ -71,6 +71,7 @@ from .fallback import (
 )
 from .media_limits import TextTooLargeError, check_text_within_limit
 from .profiles import ProfileScope
+from .request_tags import apply_metadata_tags
 from .routes_v1 import (
     _FORCED_TOOL_CHOICE,
     _billed_usd,
@@ -925,6 +926,9 @@ async def chat_completions(
     else:
         engine, model = parse_model(request.model, "completions")
     _apply_user(http_request, request.user)
+    # OpenAI's own field for a caller's labels. Metadata that breaks the tag
+    # rules is left off the events rather than refused: OpenAI accepts it.
+    apply_metadata_tags((request.model_extra or {}).get("metadata"))
 
     system_prompt, history = translate_messages(request.messages, engine)
     tools: list[AITool] | None = translate_tools(request.tools)

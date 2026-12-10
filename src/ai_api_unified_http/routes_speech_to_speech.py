@@ -71,6 +71,7 @@ from .rate_limit import (
     window_seconds,
 )
 from .request_limits import max_request_bytes
+from .request_tags import apply_request_tags
 from .routes_v1 import _model_pricing, _profile_scope, _token_rates
 from .schemas import (
     ClientFrame,
@@ -652,6 +653,9 @@ class _SpeechSocket:
             # Before anything that can spend: every cost event from here on,
             # the session's own included, names this caller.
             context = set_observability_context(**observability_context_for(self._ws))
+            # The client's tags join it for the whole session. A refused tag
+            # closes with 4400 invalid_tags before anything is spent.
+            apply_request_tags(start.tags)
             await self._count_session()
             scope: ProfileScope | None = await _profile_scope(
                 self._ws, start.engine, "speech_to_speech"

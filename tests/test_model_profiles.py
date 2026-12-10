@@ -40,6 +40,7 @@ from ai_api_unified_http.app import create_app
 from ai_api_unified_http.auth import API_KEYS_ENV
 from ai_api_unified_http.profiles import PROFILE_HEADER
 from ai_api_unified_http.rate_limit import reset_counter
+from ai_api_unified_http.request_tags import tags_supported
 from ai_api_unified_http.run_grants import RunGrant, RunGrantStore
 from ai_api_unified_http.secret_store import (
     CredentialUnavailableError,
@@ -191,6 +192,11 @@ def _grant(issuer: TestClient, **overrides: Any) -> Any:
             **overrides,
         },
     )
+
+
+needs_tags = pytest.mark.skipif(
+    not tags_supported(), reason="the library predates tags (4.11.0)"
+)
 
 
 def _assert_no_secret(text: str) -> None:
@@ -519,6 +525,36 @@ class TestTurnUnderAGrant:
         sandbox.post(TURN, json={**TURN_BODY, "fallback": False})
         assert factory.call_args.kwargs["fallbacks"] == []
 
+    @needs_tags
+    def test_the_sandboxs_tags_join_the_grants_and_the_profiles(
+        self, app: FastAPI, issuer: TestClient, factory: MagicMock, seen: dict[str, Any]
+    ) -> None:
+        _put(issuer)
+        grant = _grant(issuer, profile_id="user-42", tags={"customer_id": "c-1"})
+        sandbox = _http(app, grant.json()["grant_key"])
+        response = sandbox.post(TURN, json={**TURN_BODY, "tags": {"step": "plan"}})
+        assert response.status_code == 200, response.text
+        assert seen["tags"]["step"] == "plan"
+        assert seen["tags"]["customer_id"] == "c-1"
+        assert seen["tags"]["run_id"] == "run-a"
+        assert seen["tags"]["profile_id"] == "user-42"
+        assert seen["tags"]["credential_ref"] == "user-42-anthropic"
+
+    @needs_tags
+    def test_the_sandbox_cannot_replace_a_tag_its_grant_set(
+        self, app: FastAPI, issuer: TestClient, factory: MagicMock
+    ) -> None:
+        # The issuer vouched for the grant's tags; the sandbox vouches for
+        # nothing, so it may add tags but never change the grant's.
+        _put(issuer)
+        grant = _grant(issuer, profile_id="user-42", tags={"customer_id": "c-1"})
+        sandbox = _http(app, grant.json()["grant_key"])
+        response = sandbox.post(
+            TURN, json={**TURN_BODY, "tags": {"customer_id": "c-2"}}
+        )
+        assert response.status_code == 400
+        assert response.json()["tag"] == "customer_id"
+
     def test_cost_events_carry_the_profile_and_the_reference(
         self, app: FastAPI, issuer: TestClient, factory: MagicMock, seen: dict[str, Any]
     ) -> None:
@@ -717,6 +753,26 @@ class TestProfileHeader:
         )
         assert response.status_code == 200, response.text
         assert factory.call_args.kwargs["api_keys"] == {"anthropic": USER_ANTHROPIC_KEY}
+        assert seen["tags"]["profile_id"] == "user-42"
+        assert seen["tags"]["credential_ref"] == "user-42-anthropic"
+
+    @needs_tags
+    def test_a_callers_tags_join_the_profiles(
+        self, issuer: TestClient, factory: MagicMock, seen: dict[str, Any]
+    ) -> None:
+        _put(issuer)
+        response = issuer.post(
+            TURN,
+            json={
+                **TURN_BODY,
+                "engine": "claude",
+                "model": "claude-sonnet-5-5",
+                "tags": {"customer_id": "c-1"},
+            },
+            headers={PROFILE_HEADER: "user-42"},
+        )
+        assert response.status_code == 200, response.text
+        assert seen["tags"]["customer_id"] == "c-1"
         assert seen["tags"]["profile_id"] == "user-42"
         assert seen["tags"]["credential_ref"] == "user-42-anthropic"
 

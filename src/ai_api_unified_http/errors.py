@@ -51,6 +51,7 @@ from .profiles import (
     ProfileScope,
     ProfileVersionGoneError,
 )
+from .request_tags import InvalidTagsError
 from .run_grants import (
     RunGrantConflictError,
     RunGrantSpendLimitError,
@@ -182,12 +183,14 @@ def _error_response(
     guardrail_tool_call_ids: list[str] | None = None,
     profile_id: str | None = None,
     credential_ref: str | None = None,
+    tag: str | None = None,
 ) -> JSONResponse:
     """Build the uniform error body shared by every failure path."""
     body = ErrorResponse(
         error=error_code,
         detail=detail,
         engine=engine,
+        tag=tag,
         provider_status=provider_status,
         profile_id=profile_id,
         credential_ref=credential_ref,
@@ -450,6 +453,15 @@ async def handle_provider_request_error(
     )
 
 
+async def handle_invalid_tags(request: Request, exc: Exception) -> JSONResponse:
+    """Map a request's refused tags onto 400, naming the tag at fault."""
+    assert isinstance(exc, InvalidTagsError)
+    logger.info("rejecting request tags: %s", exc.detail)
+    return _error_response(
+        status_code=400, error_code="invalid_tags", detail=exc.detail, tag=exc.tag
+    )
+
+
 async def handle_bad_request_error(request: Request, exc: Exception) -> JSONResponse:
     """Map caller-fixable library errors onto 400.
 
@@ -632,6 +644,7 @@ async def handle_provider_error(request: Request, exc: Exception) -> JSONRespons
 # Ordered most specific first. FastAPI dispatches on exact exception type and
 # walks the MRO, so the subclasses must be registered before their bases.
 EXCEPTION_HANDLERS: Final[list[tuple[type[Exception], object]]] = [
+    (InvalidTagsError, handle_invalid_tags),
     (RunGrantSpendLimitError, handle_run_grant_spend_limit),
     (RunGrantConflictError, handle_run_grant_conflict),
     (RunGrantStoreUnavailableError, handle_run_grant_store_unavailable),

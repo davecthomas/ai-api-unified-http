@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.44.4
+# ai-api-unified-http 1.45.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -441,6 +441,59 @@ name would end up in the cost sink.
 A grant key's run takes all of these from its grant, never from headers: put
 `team` and `project` in the grant's `tags`. A user token takes the caller from
 the token (see below).
+
+### Your own tags on a call's events
+
+From 1.45.0, with ai-api-unified 4.11.0, every route that calls a model takes
+an optional `tags` object. Use it to attach your own data about the call,
+such as your customer, end-user or project ids. The library adds each tag to
+every log event the call emits (input, output, error and cost) as a
+`tag_<name>` field, so you can filter logs and split spend by it.
+
+```bash
+curl -H "Authorization: Bearer $KEY" -d '{"engine": "claude", "prompt": "hi",
+  "tags": {"customer_id": "c-42", "feature": "summaries", "attempt": 2}}' \
+  .../v1/completions
+# cost event: {..., "tag_customer_id": "c-42", "tag_feature": "summaries",
+#              "tag_attempt": "2"}
+```
+
+- **Rules.** At most 20 tags. Names are 1 to 64 lowercase letters, digits or
+  underscores. Values are strings, numbers or booleans (logged as `true` or
+  `false`), at most 128 characters as text, not blank, with no control
+  characters. Nested objects and lists are refused.
+- **Names the service sets are refused,** so a client cannot overwrite them:
+  `team`, `project`, `run_id`, `profile_id`, `credential_ref`, a run grant's
+  own tags, and the library's `RESERVED_OBSERVABILITY_TAG_KEYS` (`caller_id`,
+  `session_id`, `workflow_id`, `request_id`, `service`, `config_id`,
+  `config_version`, `config_env`, `route_id`, `route_tier`, `route_method`,
+  `router_role`, `candidate_index`, `model_pin`, `classifier_role`,
+  `guardrail_check`, `guardrail_flags`, `speech_session_id`). Use a name of
+  your own, such as `customer_project`.
+- **A refused tag is a 400** `invalid_tags`, checked before anything is
+  spent. The body's `tag` names the tag at fault; it is absent when the tags
+  as a whole are wrong (more than 20).
+- **Send opaque ids,** never an email address or a name: values reach log
+  lines and the cost sink as sent.
+- Tags are never sent to the provider and are not part of the response cache
+  key. A stream carries them to its last event, and a video job to its end.
+  Batches carry them on the submission only.
+- **Who may tag.** An API key, a user token and a run grant's key all may.
+  Tags label the caller's own events and never move spend between the
+  rollups' groups, which are key, team, project, user and model.
+- `/openai/v1/chat/completions` and `/openai/v1/responses` read OpenAI's
+  `metadata` as the call's tags. OpenAI accepts metadata these rules refuse
+  (mixed-case names, values up to 512 characters), so such metadata is left
+  off the events with a warning, and the request is served.
+- Speech-to-speech takes `tags` in `session.start`; they cover the whole
+  session.
+- **OpenTelemetry.** Exported logs carry the tags in their payload. With the
+  library's `structured_fields` on, add `"structured_field_allowlist":
+  ["tag_*"]` to the observability settings to export them as attributes and
+  on spans; they stay out otherwise, as caller ids do.
+- On ai-api-unified before 4.11.0 a request with tags is refused with 400
+  `invalid_tags`, and OpenAI `metadata` is ignored; requests without tags
+  are served as before.
 
 ### User tokens: one user, from a browser
 
@@ -964,6 +1017,9 @@ client.chat.completions.create(
   `X-Workflow-Id` work as on the native routes; send them with the SDK's
   `default_headers`. Without `X-Caller-Id`, the request's `user` field
   attributes the call.
+- **Metadata** (from 1.45.0). Chat and Responses `metadata` becomes the
+  call's tags (see [Your own tags](#your-own-tags-on-a-calls-events)).
+  Metadata the tag rules refuse is left off the events, never refused.
 - **Mapped fields.** System and developer messages become the system prompt.
   Function tools, `tool_choice`, `max_completion_tokens` (or `max_tokens`),
   `response_format` (`json_schema`, `json_object`), and `reasoning_effort` are
@@ -1639,6 +1695,8 @@ From 1.44.0 `session.start` and the capabilities route take an `engine`, such
 as `openai-realtime` with ai-api-unified 4.7.0, and a session can choose its
 `context_overflow` (`truncate` or `error`). `usage` frames add image tokens,
 cached input tokens and transcribed seconds.
+From 1.45.0 `session.start` takes `tags`, which label the whole session's
+events; a refused tag closes with 4400 `invalid_tags`.
 A browser authenticates in `session.start`
 with a user token holding the `speech_to_speech` capability, from an origin in
 `HTTP_CORS_ORIGINS`. A server can use the upgrade's `Authorization` header
