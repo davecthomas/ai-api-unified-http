@@ -14,16 +14,19 @@ be used to walk out of the store.
 """
 
 import json
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from ai_api_unified.middleware import get_observability_context
 from fastapi.testclient import TestClient
 
 from ai_api_unified_http import artifacts, rate_limit
 from ai_api_unified_http.app import create_app
 from ai_api_unified_http.auth import API_KEYS_ENV
+from ai_api_unified_http.caller_context import CALLER_ID_HEADER, TEAM_ID_HEADER
 from ai_api_unified_http.delivery import parse_range
 from ai_api_unified_http.jobs import ESTIMATE_CEILING, estimated_percent
 
@@ -422,6 +425,42 @@ class TestVideoSubmission:
                 "/v1/videos", json={"prompt": "a sunset"}, headers=_auth()
             ).json()["job_id"]
         assert client.get(f"/v1/videos/{job_id}", headers=_auth()).status_code == 200
+
+    def test_the_job_runs_in_the_callers_attribution(
+        self, client: TestClient, store
+    ) -> None:
+        # The job runs on a worker thread after the response has gone, and
+        # its cost events are emitted there. Without the request's context
+        # they would name no caller, team or project.
+        seen: dict = {}
+        ran = threading.Event()
+
+        def job(*args: object) -> None:
+            context = get_observability_context()
+            seen["caller_id"] = context.caller_id
+            seen["tags"] = dict(context.tags or {})
+            ran.set()
+
+        with (
+            patch(
+                "ai_api_unified_http.routes_v1.get_video_client",
+                return_value=MagicMock(),
+            ),
+            patch("ai_api_unified_http.routes_v1.run_video_job", side_effect=job),
+        ):
+            response = client.post(
+                "/v1/videos",
+                json={"prompt": "a sunset"},
+                headers={
+                    **_auth(),
+                    CALLER_ID_HEADER: "user-7",
+                    TEAM_ID_HEADER: "studio",
+                },
+            )
+            assert response.status_code == 200
+            assert ran.wait(timeout=5)
+        assert seen["caller_id"] == "first:user-7"
+        assert seen["tags"]["team"] == "studio"
 
     def test_an_unknown_job_is_404(self, client: TestClient, store) -> None:
         assert (

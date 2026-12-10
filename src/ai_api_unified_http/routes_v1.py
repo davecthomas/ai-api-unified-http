@@ -12,6 +12,7 @@ docs/technical-design.md.
 import asyncio
 import base64
 import binascii
+import contextvars
 import logging
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Iterator
@@ -1995,9 +1996,19 @@ async def create_video(request: Request, body: VideoRequest) -> JobResponse:
 
     # The generation outlives this request, so it is handed to a worker thread
     # rather than awaited. On Cloud Run this needs CPU allocated outside
-    # request processing; see the README.
+    # request processing; see the README. The thread runs in a copy of the
+    # request's context, so the job's cost events name the caller, team and
+    # project, as every other call's do; the loop's executor copies nothing.
+    context: contextvars.Context = contextvars.copy_context()
     asyncio.get_running_loop().run_in_executor(
-        None, run_video_job, caller, record, client, body.prompt, properties
+        None,
+        context.run,
+        run_video_job,
+        caller,
+        record,
+        client,
+        body.prompt,
+        properties,
     )
     return _job_response(record, [])
 
