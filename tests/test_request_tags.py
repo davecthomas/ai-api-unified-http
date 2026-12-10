@@ -234,6 +234,24 @@ class TestRefusals:
         assert body["error"] == "invalid_tags"
         assert body["tag"] == tag
 
+    def test_an_integer_too_long_for_text_is_a_400_not_a_500(
+        self, client: TestClient
+    ) -> None:
+        # Python refuses to turn an int of over 4300 digits into text; the
+        # body is written by hand, since json.dumps refuses it too. Today
+        # the body parser refuses it first; the library would name the tag.
+        body: str = (
+            '{"engine": "claude", "prompt": "hi", "tags": {"attempt": '
+            + "9" * 5000
+            + "}}"
+        )
+        response = client.post(
+            "/v1/tokens/count",
+            content=body,
+            headers={**AUTH, "Content-Type": "application/json"},
+        )
+        assert 400 <= response.status_code < 500, response.text
+
     def test_too_many_names_no_tag(self, client: TestClient) -> None:
         tags: dict[str, str] = {f"t{number}": "v" for number in range(21)}
         body: dict[str, Any] = _post(client, "/v1/tokens/count", tags).json()
