@@ -223,6 +223,8 @@ class TestRefusals:
             ({"run_id": "r"}, "run_id"),
             ({"profile_id": "p"}, "profile_id"),
             ({"credential_ref": "c"}, "credential_ref"),
+            ({"tenant": "t"}, "tenant"),
+            ({"purpose": "p"}, "purpose"),
         ],
     )
     def test_the_400_names_the_tag(

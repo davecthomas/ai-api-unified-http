@@ -463,8 +463,10 @@ curl -H "Authorization: Bearer $KEY" -d '{"engine": "claude", "prompt": "hi",
   `false`), at most 128 characters as text, not blank, with no control
   characters. Nested objects and lists are refused.
 - **Names the service sets are refused,** so a client cannot overwrite them:
-  `team`, `project`, `run_id`, `profile_id`, `credential_ref`, a run grant's
-  own tags, and the library's `RESERVED_OBSERVABILITY_TAG_KEYS` (`caller_id`,
+  `team`, `project`, `run_id`, `profile_id`, `credential_ref`, `tenant` and
+  `purpose` (which the library copies to top-level cost event fields), a run
+  grant's own tags, and the library's `RESERVED_OBSERVABILITY_TAG_KEYS`
+  (`caller_id`,
   `session_id`, `workflow_id`, `request_id`, `service`, `config_id`,
   `config_version`, `config_env`, `route_id`, `route_tier`, `route_method`,
   `router_role`, `candidate_index`, `model_pin`, `classifier_role`,
@@ -480,7 +482,10 @@ curl -H "Authorization: Bearer $KEY" -d '{"engine": "claude", "prompt": "hi",
   Batches carry them on the submission only.
 - **Who may tag.** An API key, a user token and a run grant's key all may.
   Tags label the caller's own events and never move spend between the
-  rollups' groups, which are key, team, project, user and model.
+  rollups' groups, which are key, team, project, user and model. Like
+  `X-Caller-Id`, a tag is the caller's assertion: a browser or a sandbox
+  can send any name that is not reserved. Split your own trusted traffic
+  by tags; do not bill a customer on a tag a browser or a sandbox sent.
 - `/openai/v1/chat/completions` and `/openai/v1/responses` read OpenAI's
   `metadata` as the call's tags. OpenAI accepts metadata these rules refuse
   (mixed-case names, values up to 512 characters), so such metadata is left

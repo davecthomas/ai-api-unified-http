@@ -12,8 +12,8 @@ The library's rules apply, checked by `validate_observability_tags`: at most
 at most 128 characters. A name this service sets itself is also refused, so
 a client cannot overwrite it: `team` and `project` (from the X-Team-Id and
 X-Project-Id headers), `run_id`, the model profile's `profile_id` and
-`credential_ref`, and any tag already in the request's context, such as a run
-grant's own tags. Cost rollups group by key, team, project, user and model
+`credential_ref`, the library's top-level `tenant` and `purpose`, and any tag
+already in the request's context, such as a run grant's own tags. Cost rollups group by key, team, project, user and model
 only, so a client's tags label its spend and never move it to another group.
 
 Tags are pushed into the request's context and never popped, as the model
@@ -37,9 +37,21 @@ from ai_api_unified.middleware.observability_runtime import push_observability_t
 # with tags is refused and a request without them is served as before.
 TAGS_LIBRARY_VERSION: Final[str] = "4.11.0"
 
-# Names this service sets on a request's events itself, whatever the client.
+# Names this service sets on a request's events itself, whatever the client,
+# and the library's two attribution tags it copies to top-level cost event
+# fields outside the tag_ namespace: `tenant`, and `purpose`, which comes from
+# the per-call purpose hint. Attribution is the API key's, its headers' or
+# the grant's to set, never a browser's or a sandbox's.
 SERVICE_TAG_KEYS: Final[frozenset[str]] = frozenset(
-    {"team", "project", "run_id", "profile_id", "credential_ref"}
+    {
+        "team",
+        "project",
+        "run_id",
+        "profile_id",
+        "credential_ref",
+        "tenant",
+        "purpose",
+    }
 )
 
 logger: Final[logging.Logger] = logging.getLogger(__name__)
