@@ -1239,10 +1239,52 @@ class VoiceCapabilities(BaseModel):
     max_speaking_rate: float | None = None
 
 
+class VoiceModelInfo(BaseModel):
+    """One speech model the engine offers, and what it supports."""
+
+    name: str = Field(description="The value to send as `model` to /v1/speech.")
+    display_name: str | None = None
+    description: str | None = Field(
+        default=None,
+        description="The engine's own words: quality, cost, or a retirement date.",
+    )
+    is_default: bool = Field(
+        description="The model a request that names none gets, unless "
+        "`voice.model` names another; `default_model` says which."
+    )
+    capabilities: VoiceCapabilities
+
+
 class VoiceCatalogResponse(BaseModel):
     """Everything needed to build a speech request for this deployment."""
 
     engine: str
+    model: str | None = Field(
+        default=None,
+        description=(
+            "The model this catalog describes: the `model` query parameter, "
+            "or `default_model`. `capabilities` are this model's."
+        ),
+    )
+    models: list[VoiceModelInfo] = Field(
+        default_factory=list,
+        description=(
+            "The engine's speech models, each with its own capabilities. When "
+            "`model_selectable` is true, a speech request chooses one with "
+            "`model`."
+        ),
+    )
+    model_selectable: bool = Field(
+        default=False,
+        description=(
+            "Whether a speech request may name `model`. False when the engine "
+            "chooses the model from the voice (azure), which refuses `model`."
+        ),
+    )
+    default_model: str | None = Field(
+        default=None,
+        description="The model a speech request that names none gets.",
+    )
     voices: list[VoiceInfo]
     total_voices: int = Field(
         description=(
@@ -1265,6 +1307,16 @@ class SpeechRequest(TaggedRequest):
     """
 
     text: str = Field(max_length=MAX_SPEECH_CHARS)
+    model: str | None = Field(
+        default=None,
+        max_length=200,
+        description=(
+            "A `models.name` from /v1/voices; omit for `default_model`. A name "
+            "the engine does not list is refused with a 400, and one the "
+            "deployment's allow/deny lists refuse with a 403. The azure "
+            "engine chooses its own model and refuses this field."
+        ),
+    )
     voice_id: str | None = Field(
         default=None, description="From /v1/voices; omit for the engine's default."
     )
@@ -1275,13 +1327,15 @@ class SpeechRequest(TaggedRequest):
     speaking_rate: float = Field(default=1.0, gt=0.0, le=4.0)
     use_ssml: bool = Field(
         default=False,
-        description="Treat the text as SSML. Refused when the engine reports no SSML support.",
+        description=(
+            "Treat the text as SSML. Refused when the model reports no SSML " "support."
+        ),
     )
     emotion_prompt: str | None = Field(
         default=None,
         description=(
             "Direction for delivery, e.g. 'sound cheerful'. Refused when the "
-            "engine reports no emotion control."
+            "model reports no emotion control."
         ),
     )
 
@@ -1291,6 +1345,9 @@ class SpeechResponse(BaseModel):
 
     artifact: ArtifactRef
     engine: str
+    model: str | None = Field(
+        default=None, description="The speech model that spoke the clip."
+    )
     voice_id: str | None = None
     audio_format: str | None = None
     duration_seconds: float | None = Field(

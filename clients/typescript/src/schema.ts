@@ -939,16 +939,19 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Voices, output formats, and what this engine supports
-         * @description List the voices and formats available, with the engine's capabilities.
+         * Voices, models, output formats, and what each model supports
+         * @description List the voices, models and formats available, with capabilities.
          *
          *     Args:
          *         locale: Restrict to one locale, e.g. `en-US`. Worth using: an engine
          *             may publish thousands of voices, and the response returns a page
          *             while reporting the true total.
+         *         model: Describe this speech model rather than the default; one of
+         *             the response's `models`. Its capabilities become `capabilities`.
          *
          *     Returns:
-         *         VoiceCatalogResponse: Voices, formats, capabilities, and defaults.
+         *         VoiceCatalogResponse: Voices, models, formats, capabilities, and
+         *             defaults.
          */
         get: operations["voices_v1_voices_get"];
         put?: never;
@@ -2452,9 +2455,14 @@ export interface components {
             audio_format?: string | null;
             /**
              * Emotion Prompt
-             * @description Direction for delivery, e.g. 'sound cheerful'. Refused when the engine reports no emotion control.
+             * @description Direction for delivery, e.g. 'sound cheerful'. Refused when the model reports no emotion control.
              */
             emotion_prompt?: string | null;
+            /**
+             * Model
+             * @description A `models.name` from /v1/voices; omit for `default_model`. A name the engine does not list is refused with a 400, and one the deployment's allow/deny lists refuse with a 403. The azure engine chooses its own model and refuses this field.
+             */
+            model?: string | null;
             /**
              * Speaking Rate
              * @default 1
@@ -2476,7 +2484,7 @@ export interface components {
             text: string;
             /**
              * Use Ssml
-             * @description Treat the text as SSML. Refused when the engine reports no SSML support.
+             * @description Treat the text as SSML. Refused when the model reports no SSML support.
              * @default false
              */
             use_ssml: boolean;
@@ -2501,6 +2509,11 @@ export interface components {
             duration_seconds?: number | null;
             /** Engine */
             engine: string;
+            /**
+             * Model
+             * @description The speech model that spoke the clip.
+             */
+            model?: string | null;
             /** Voice Id */
             voice_id?: string | null;
         };
@@ -3190,10 +3203,31 @@ export interface components {
             capabilities: components["schemas"]["VoiceCapabilities"];
             /** Default Audio Format */
             default_audio_format?: string | null;
+            /**
+             * Default Model
+             * @description The model a speech request that names none gets.
+             */
+            default_model?: string | null;
             /** Default Voice Id */
             default_voice_id?: string | null;
             /** Engine */
             engine: string;
+            /**
+             * Model
+             * @description The model this catalog describes: the `model` query parameter, or `default_model`. `capabilities` are this model's.
+             */
+            model?: string | null;
+            /**
+             * Model Selectable
+             * @description Whether a speech request may name `model`. False when the engine chooses the model from the voice (azure), which refuses `model`.
+             * @default false
+             */
+            model_selectable: boolean;
+            /**
+             * Models
+             * @description The engine's speech models, each with its own capabilities. When `model_selectable` is true, a speech request chooses one with `model`.
+             */
+            models?: components["schemas"]["VoiceModelInfo"][];
             /**
              * Total Voices
              * @description How many voices the engine has, which may exceed the number returned. Narrow with the `locale` query parameter.
@@ -3219,6 +3253,30 @@ export interface components {
             voice_id: string;
             /** Voice Name */
             voice_name?: string | null;
+        };
+        /**
+         * VoiceModelInfo
+         * @description One speech model the engine offers, and what it supports.
+         */
+        VoiceModelInfo: {
+            capabilities: components["schemas"]["VoiceCapabilities"];
+            /**
+             * Description
+             * @description The engine's own words: quality, cost, or a retirement date.
+             */
+            description?: string | null;
+            /** Display Name */
+            display_name?: string | null;
+            /**
+             * Is Default
+             * @description The model a request that names none gets, unless `voice.model` names another; `default_model` says which.
+             */
+            is_default: boolean;
+            /**
+             * Name
+             * @description The value to send as `model` to /v1/speech.
+             */
+            name: string;
         };
     };
     responses: never;
@@ -4777,6 +4835,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -5394,6 +5461,7 @@ export interface operations {
         parameters: {
             query?: {
                 locale?: string | null;
+                model?: string | null;
             };
             header?: never;
             path?: never;
@@ -5410,8 +5478,26 @@ export interface operations {
                     "application/json": components["schemas"]["VoiceCatalogResponse"];
                 };
             };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Unauthorized */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

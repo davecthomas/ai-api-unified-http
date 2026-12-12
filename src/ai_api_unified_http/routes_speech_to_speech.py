@@ -58,7 +58,11 @@ from starlette.websockets import WebSocketDisconnect
 
 from .auth import authenticate_websocket
 from .caller_context import observability_context_for
-from .clients import describe_speech_to_speech_client, get_speech_to_speech_client
+from .clients import (
+    describe_speech_to_speech_client,
+    get_speech_to_speech_client,
+    model_denial,
+)
 from .cors import CORS_ORIGINS_ENV, origin_allowed
 from .errors import error_for
 from .profiles import ProfileScope
@@ -225,19 +229,8 @@ def _refused_from(response: JSONResponse) -> SessionRefusedError:
 
 
 def _denial(error: BaseException) -> AiModelDeniedError | None:
-    """The allow/deny refusal behind a failure, if one is.
-
-    The client pool wraps the factory's errors, so the denial is found on
-    the chain of causes rather than as the exception itself.
-    """
-    seen: BaseException | None = error
-    for _ in range(5):
-        if seen is None:
-            return None
-        if isinstance(seen, AiModelDeniedError):
-            return seen
-        seen = seen.__cause__ or seen.__context__
-    return None
+    """The allow/deny refusal behind a failure, if one is."""
+    return model_denial(error)
 
 
 async def _refusal_for(

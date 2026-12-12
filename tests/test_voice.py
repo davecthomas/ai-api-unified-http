@@ -60,7 +60,18 @@ def _capabilities(**overrides) -> SimpleNamespace:
     return SimpleNamespace(**base)
 
 
-def _client(voices=None, **capability_overrides) -> MagicMock:
+def _model(name: str, is_default: bool = False, **overrides) -> SimpleNamespace:
+    """A library speech model, with its own capabilities (library 4.13.0)."""
+    return SimpleNamespace(
+        name=name,
+        display_name=name.upper(),
+        description=f"{name} speech",
+        is_default=is_default,
+        capabilities=_capabilities(**overrides),
+    )
+
+
+def _client(voices=None, model: str = "tts-1-hd", **capability_overrides) -> MagicMock:
     fake = MagicMock()
     fake.engine = "openai"
     fake.list_available_voices = voices or [_voice("alloy"), _voice("nova")]
@@ -69,6 +80,17 @@ def _client(voices=None, **capability_overrides) -> MagicMock:
         _format("flac_24000", ".flac"),
     ]
     fake.common_vendor_capabilities = _capabilities(**capability_overrides)
+    fake.selected_model = _model(
+        model, is_default=model == "tts-1-hd", **capability_overrides
+    )
+    fake.list_models_capabilities = [
+        fake.selected_model if model == "tts-1-hd" else _model("tts-1-hd", True),
+        (
+            fake.selected_model
+            if model == "gpt-4o-mini-tts"
+            else _model("gpt-4o-mini-tts", supports_emotion_control=True)
+        ),
+    ]
     fake.selected_voice = fake.list_available_voices[0]
     fake.default_audio_format = fake.list_output_formats[0]
     fake.text_to_voice = MagicMock(return_value=AUDIO)
@@ -376,3 +398,114 @@ class TestSurface:
         paths = client.get("/openapi.json").json()["paths"]
         assert "/v1/transcriptions" in paths
         assert "/v1/transcriptions/engines" in paths
+
+
+class TestModelChoice:
+    """From 1.46.0 a speech request chooses its model (library 4.13.0)."""
+
+    @staticmethod
+    def _by_model(**clients: MagicMock):
+        """Patch the pool to hand out one fake per model; None is the default."""
+
+        def pick(model: str | None = None, *, scope=None) -> MagicMock:
+            return clients[model or "default"]
+
+        return patch("ai_api_unified_http.routes_v1.get_voice_client", side_effect=pick)
+
+    def test_the_catalogue_lists_each_model_with_its_own_capabilities(
+        self, client: TestClient
+    ) -> None:
+        with self._by_model(default=_client()):
+            body = client.get("/v1/voices", headers=_auth()).json()
+        assert body["model"] == "tts-1-hd"
+        assert body["default_model"] == "tts-1-hd"
+        assert body["model_selectable"] is True
+        by_name = {m["name"]: m for m in body["models"]}
+        assert list(by_name) == ["tts-1-hd", "gpt-4o-mini-tts"]
+        assert by_name["tts-1-hd"]["is_default"] is True
+        assert by_name["tts-1-hd"]["capabilities"]["supports_emotion_control"] is False
+        assert by_name["gpt-4o-mini-tts"]["capabilities"]["supports_emotion_control"]
+        assert by_name["gpt-4o-mini-tts"]["display_name"] == "GPT-4O-MINI-TTS"
+
+    def test_a_named_model_is_described_and_the_default_still_named(
+        self, client: TestClient
+    ) -> None:
+        mini = _client(model="gpt-4o-mini-tts", supports_emotion_control=True)
+        with self._by_model(default=_client(), **{"gpt-4o-mini-tts": mini}) as pool:
+            body = client.get(
+                "/v1/voices?model=gpt-4o-mini-tts", headers=_auth()
+            ).json()
+        assert pool.call_args_list[0].args == ("gpt-4o-mini-tts",)
+        assert body["model"] == "gpt-4o-mini-tts"
+        assert body["default_model"] == "tts-1-hd"
+        assert body["capabilities"]["supports_emotion_control"] is True
+
+    def test_speech_speaks_with_the_named_model(self, client: TestClient) -> None:
+        mini = _client(model="gpt-4o-mini-tts", supports_emotion_control=True)
+        with self._by_model(default=_client(), **{"gpt-4o-mini-tts": mini}):
+            response = client.post(
+                "/v1/speech",
+                json={
+                    "text": "hi",
+                    "model": "gpt-4o-mini-tts",
+                    "emotion_prompt": "sound cheerful",
+                },
+                headers=_auth(),
+            )
+        assert response.status_code == 200, response.text
+        assert response.json()["model"] == "gpt-4o-mini-tts"
+        mini.text_to_voice_with_emotion_prompt.assert_called_once()
+
+    def test_a_model_without_emotion_control_refuses_a_prompt(
+        self, client: TestClient
+    ) -> None:
+        # The engine as a whole has a model that takes prompts; this one does
+        # not, and it is this one that would speak.
+        with self._by_model(default=_client()):
+            response = client.post(
+                "/v1/speech",
+                json={"text": "hi", "emotion_prompt": "sound cheerful"},
+                headers=_auth(),
+            )
+        assert response.status_code == 400
+        assert "speech model tts-1-hd" in response.json()["detail"]
+
+    def test_a_response_without_a_model_still_names_the_default(
+        self, client: TestClient
+    ) -> None:
+        with self._by_model(default=_client()):
+            response = client.post("/v1/speech", json={"text": "hi"}, headers=_auth())
+        assert response.status_code == 200, response.text
+        assert response.json()["model"] == "tts-1-hd"
+
+    def test_an_engine_that_picks_its_own_model_says_so(
+        self, client: TestClient
+    ) -> None:
+        # Azure lists its models but takes the model from the voice.
+        azure = _client()
+        azure.engine = "azure"
+        with self._by_model(default=azure):
+            body = client.get("/v1/voices", headers=_auth()).json()
+        assert body["models"]
+        assert body["model_selectable"] is False
+
+    def test_a_voice_denied_when_it_is_used_is_a_403(self, client: TestClient) -> None:
+        # Library 4.13.0 checks the allow/deny lists on every call too; on
+        # azure a rule like azure:neural_hd refuses that family's voices.
+        from ai_api_unified import AiModelDeniedError
+
+        fake = _client()
+        fake.text_to_voice.side_effect = AiModelDeniedError(
+            "The voice model azure:neural_hd is denied by policy pattern "
+            "'azure:neural_hd' (models.json allow/deny).",
+            engine="azure",
+            model="neural_hd",
+            reason="denied",
+        )
+        with self._by_model(default=fake):
+            response = client.post("/v1/speech", json={"text": "hi"}, headers=_auth())
+        assert response.status_code == 403, response.text
+        body = response.json()
+        assert body["error"] == "model_denied"
+        assert body["engine"] == "azure"
+        assert "neural_hd" in body["detail"]

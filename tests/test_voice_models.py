@@ -1,0 +1,143 @@
+# tests/test_voice_models.py
+
+"""
+Choosing a speech model, through the real library and with no network call.
+
+Library 4.13.0 builds the openai voice client for a named model without
+calling OpenAI, once the model check is off. A model the engine does not
+list is the caller's 400; one the allow/deny lists refuse is a 403; one
+`voice.model` names wrongly is the deployment's 503.
+"""
+
+import json
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+from ai_api_unified.ai_models_config import clear_models_config_cache
+from ai_api_unified.ai_provider_exceptions import (
+    AiProviderConfigurationError,
+    AiProviderConfigurationValueError,
+)
+from fastapi.testclient import TestClient
+
+from ai_api_unified_http import clients, cost
+from ai_api_unified_http.profiles import ProfileCredentialError
+
+REPO_ROOT: Path = Path(__file__).resolve().parent.parent
+VOICES: str = "/v1/voices"
+
+
+@pytest.fixture
+def models_document(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
+    """Install the shipped configuration, changed, with no model check.
+
+    The check would call the provider; off, building a client sends nothing.
+    """
+
+    def install(**changes: Any) -> None:
+        document: dict[str, Any] = json.loads(
+            (REPO_ROOT / "config" / "models.json").read_text()
+        )
+        document["model_check"]["mode"] = "off"
+        document.update(changes)
+        monkeypatch.setenv(cost.MODELS_CONFIG_ENV, json.dumps(document))
+        clear_models_config_cache()
+
+    monkeypatch.setenv("OPENAI_API_KEY", "placeholder-not-a-key")
+    install()
+    return install
+
+
+@pytest.fixture(autouse=True)
+def empty_pools() -> Iterator[None]:
+    clients.reset_pools()
+    yield
+    clients.reset_pools()
+    clear_models_config_cache()
+
+
+def test_the_catalogue_reports_openais_three_models(
+    client: TestClient, models_document: Callable[..., None]
+) -> None:
+    response = client.get(VOICES)
+    assert response.status_code == 200, response.text
+    body: dict[str, Any] = response.json()
+    by_name: dict[str, Any] = {m["name"]: m for m in body["models"]}
+    assert set(by_name) == {"tts-1-hd", "tts-1", "gpt-4o-mini-tts"}
+    assert body["model"] == body["default_model"] == "tts-1-hd"
+    assert by_name["gpt-4o-mini-tts"]["capabilities"]["supports_emotion_control"]
+    assert not by_name["tts-1"]["capabilities"]["supports_emotion_control"]
+
+
+def test_a_named_model_gets_its_own_client(
+    client: TestClient, models_document: Callable[..., None]
+) -> None:
+    response = client.get(VOICES, params={"model": "gpt-4o-mini-tts"})
+    assert response.status_code == 200, response.text
+    body: dict[str, Any] = response.json()
+    assert body["model"] == "gpt-4o-mini-tts"
+    assert body["default_model"] == "tts-1-hd"
+    assert body["capabilities"]["supports_emotion_control"] is True
+    # Never one client whose model is switched under a request sharing it.
+    assert clients.get_voice_client("gpt-4o-mini-tts") is not clients.get_voice_client()
+
+
+def test_a_model_the_engine_does_not_list_is_the_callers_400(
+    client: TestClient, models_document: Callable[..., None]
+) -> None:
+    response = client.post("/v1/speech", json={"text": "hi", "model": "tts-9"})
+    assert response.status_code == 400, response.text
+    assert "tts-9" in response.json()["detail"]
+
+
+def test_a_denied_model_is_a_403(
+    client: TestClient, models_document: Callable[..., None]
+) -> None:
+    models_document(deny=["openai:tts-1"])
+    response = client.get(VOICES, params={"model": "tts-1"})
+    assert response.status_code == 403, response.text
+    assert "tts-1" in response.json()["detail"]
+    # The default is not denied, so the catalogue still answers.
+    assert client.get(VOICES).status_code == 200
+
+
+def test_a_wrong_voice_model_setting_is_the_deployments_503(
+    client: TestClient, models_document: Callable[..., None]
+) -> None:
+    models_document(voice={"engine": "openai", "model": "tts-9"})
+    response = client.get(VOICES)
+    assert response.status_code == 503, response.text
+    assert response.json()["error"] == "provider_not_configured"
+
+
+def _scope() -> MagicMock:
+    """A model profile scope with just what the pool key and refusal read."""
+    scope: MagicMock = MagicMock()
+    scope.issuer = "tests"
+    scope.content_hash = "hash"
+    scope.credential_id = "cred"
+    scope.profile_id = "user-42"
+    return scope
+
+
+def test_under_a_profile_a_named_model_is_still_the_callers() -> None:
+    def build() -> Any:
+        raise AiProviderConfigurationError("Voice engine 'openai' has no 'tts-9'.")
+
+    with pytest.raises(AiProviderConfigurationError):
+        clients._get_profile_client(
+            _scope(), "voice", "openai", "tts-9", build, model_named=True
+        )
+
+
+def test_under_a_profile_its_own_voice_model_is_the_profiles() -> None:
+    def build() -> Any:
+        raise AiProviderConfigurationValueError("voice.model 'tts-9' is unknown.")
+
+    with pytest.raises(ProfileCredentialError):
+        clients._get_profile_client(
+            _scope(), "voice", "openai", None, build, model_named=False
+        )

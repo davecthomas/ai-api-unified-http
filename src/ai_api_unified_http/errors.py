@@ -28,6 +28,7 @@ import ai_api_unified
 from ai_api_unified import (
     AiFallbackReason,
     AiGuardrailBlockedError,
+    AiModelDeniedError,
     AiProviderCapabilityUnsupportedError,
     AiProviderConfigurationValueError,
     AiProviderRequestError,
@@ -462,6 +463,22 @@ async def handle_invalid_tags(request: Request, exc: Exception) -> JSONResponse:
     )
 
 
+async def handle_model_denied(request: Request, exc: Exception) -> JSONResponse:
+    """Map an allow/deny refusal raised during a call onto 403.
+
+    From library 4.13.0 a voice call checks the lists again, so on azure a
+    voice from a denied model family is refused when it is used rather than
+    when the client is built. The message names the model and the pattern.
+    """
+    logger.info("refusing a denied model: %s", exc)
+    return _error_response(
+        status_code=403,
+        error_code="model_denied",
+        detail=str(exc),
+        engine=getattr(exc, "engine", None),
+    )
+
+
 async def handle_bad_request_error(request: Request, exc: Exception) -> JSONResponse:
     """Map caller-fixable library errors onto 400.
 
@@ -645,6 +662,7 @@ async def handle_provider_error(request: Request, exc: Exception) -> JSONRespons
 # walks the MRO, so the subclasses must be registered before their bases.
 EXCEPTION_HANDLERS: Final[list[tuple[type[Exception], object]]] = [
     (InvalidTagsError, handle_invalid_tags),
+    (AiModelDeniedError, handle_model_denied),
     (RunGrantSpendLimitError, handle_run_grant_spend_limit),
     (RunGrantConflictError, handle_run_grant_conflict),
     (RunGrantStoreUnavailableError, handle_run_grant_store_unavailable),
