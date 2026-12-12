@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.45.2
+# ai-api-unified-http 1.45.3
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -1222,6 +1222,16 @@ profile has no key for is skipped, and a main classifier without one sends
 every request to `default_tier`. Without a profile, the service's own keys
 are used. Run grant keys and user tokens cannot call this endpoint.
 
+### Structured output schemas
+
+`/v1/structured` and the OpenAI-compatible `response_format` pass your JSON
+schema to the engine unchanged, except where Claude refuses part of it. From
+1.45.3, with ai-api-unified 4.11.1, the limits Claude rejects (such as
+`minItems` above 1 and `maxItems` on arrays) are moved into the field's
+description as guidance rather than sent as constraints, so the request
+succeeds. The answer is then not checked against those limits: when the
+engine is Claude, check counts and ranges yourself.
+
 ### Prompt caching
 
 `/v1/completions` (buffered and streamed), `/v1/structured`,
@@ -1361,6 +1371,16 @@ as it did before. With the check off, or when it could not get an answer, the
 response is a 400 `provider_rejected_request`. Under a model profile either
 case is a 424 `profile_client_unavailable`. An unlisted model has no price, so
 `usd_cost` is null and a run grant refuses it.
+
+**An engine with no model.** From 1.45.3 (ai-api-unified 4.11.1) a request
+that names an engine but no model gets that engine's own default model,
+never the configured model of another engine. `azure-openai` and
+`openai-compatible` have no default, so name a model with them. Without one,
+the response is a 400 `invalid_request` ("needs a model") once the library
+is 4.12.0 or later, and a 503 `provider_not_configured` before. When the
+deployment picked the engine (`"engine": "auto"`), or a model profile's own
+default did, a missing model is the deployment's or the profile's fault: a
+503, or under a profile a 424 `profile_client_unavailable`.
 
 `/v1/completions` (buffered and streamed), `/v1/structured`, and
 `/v1/conversations/turn` take part. Responses name the model that actually

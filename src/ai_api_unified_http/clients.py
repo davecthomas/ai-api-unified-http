@@ -27,6 +27,7 @@ from collections import OrderedDict
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Final
 
+import ai_api_unified
 from ai_api_unified import (
     AIBaseCompletions,
     AIBaseEmbeddings,
@@ -201,6 +202,8 @@ def _get_profile_completions_client(
             credential_id=scope.credential_id,
         ),
         fallback=fallback,
+        # The request always names a completions engine here; auto is routed.
+        engine_named=True,
     )
 
 
@@ -258,6 +261,7 @@ def _get_profile_client(
     build: Callable[[], Any],
     *,
     fallback: bool = False,
+    engine_named: bool = False,
 ) -> Any:
     """Return one profile's pooled client for a capability, engine, and model.
 
@@ -301,6 +305,10 @@ def _get_profile_client(
     try:
         built: Any = build()
     except (RuntimeError, ValueError) as error:
+        # Library 4.12.0: an engine the caller named, with no model it can
+        # use, is the caller's 400, as without a profile.
+        if engine_named and isinstance(error, _model_required_types()):
+            raise
         # A retired or denied model, or a model the key cannot reach. The
         # library's message names the model and the reason and holds no key.
         # Any other RuntimeError keeps its own handling.
@@ -389,6 +397,7 @@ def get_embeddings_client(
                 api_keys=scope.api_keys,
                 credential_id=scope.credential_id,
             ),
+            engine_named=True,
         )
     key: PoolKey = (engine, model)
     cached: AIBaseEmbeddings | None = _embeddings_pool.get(key)
@@ -476,6 +485,7 @@ def get_video_client(
                 api_keys=scope.api_keys,
                 credential_id=scope.credential_id,
             ),
+            engine_named=engine is not None,
         )
     key: PoolKey = (f"video:{engine or 'default'}", model)
     cached: Any = _media_pool.get(key)
@@ -582,6 +592,7 @@ def get_speech_to_speech_client(
                 api_keys=scope.api_keys,
                 credential_id=scope.credential_id,
             ),
+            engine_named=engine is not None,
         )
     key: PoolKey = (_speech_pool_name("speech_to_speech", engine), model)
     cached: Any = _media_pool.get(key)
@@ -668,6 +679,7 @@ def describe_speech_to_speech_client(
                 api_keys=scope.api_keys,
                 credential_id=scope.credential_id,
             ),
+            engine_named=engine is not None,
         )
     config: AIModelsConfig | None = deployment_models_config()
     if config is None:
@@ -722,6 +734,16 @@ def _build(factory: Any, engine: str, **kwargs: Any) -> Any:
                 str(error), engine=engine, missing_variable=None
             ) from error
         raise
+    except _model_required_types() as error:
+        # Library 4.12.0: the engine has no default model and none was named.
+        # A caller that named the engine names the model too: the handlers
+        # answer it 400. An engine the deployment picked is the deployment's
+        # to configure, so the deployment's 503.
+        if _requested_engine(kwargs):
+            raise
+        raise ProviderNotConfiguredError(
+            str(error), engine=engine, missing_variable=None
+        ) from error
     except AiProviderConfigurationValueError as error:
         # Library 3.26.0: a configuration value the provider rejected while
         # the client was built (a retired model, a base URL that would send
@@ -751,6 +773,29 @@ def _is_build_404(error: BaseException) -> bool:
     which `_is_model_not_found` leaves alone as one of the library's own.
     """
     return isinstance(error, AiProviderRequestError) and error.status_code == 404
+
+
+# The factory arguments through which a request names its engine.
+_ENGINE_ARGUMENTS: Final[tuple[str, ...]] = (
+    "completions_engine",
+    "embedding_engine",
+    "video_engine",
+    "speech_to_speech_engine",
+)
+
+
+def _model_required_types() -> tuple[type[BaseException], ...]:
+    """Library 4.12.0's error for an engine built with no model it can use.
+
+    Looked up per call, so a library without it catches nothing here.
+    """
+    found: Any = getattr(ai_api_unified, "AiModelRequiredError", None)
+    return (found,) if isinstance(found, type) else ()
+
+
+def _requested_engine(kwargs: dict[str, Any]) -> bool:
+    """Whether a client build was asked for an engine by name."""
+    return any(kwargs.get(name) for name in _ENGINE_ARGUMENTS)
 
 
 def _requested_model(kwargs: dict[str, Any]) -> str | None:
