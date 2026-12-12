@@ -277,7 +277,10 @@ def create_app() -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_origins(),
-        allow_methods=["GET", "POST", "OPTIONS"],
+        # Every method a route serves. PUT and DELETE are the model profile,
+        # run grant revocation and admin cache routes; a page is no more
+        # trusted with them than curl is, since each still needs its key.
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         # Any request header: a browser holding a user token sends the
         # service's own headers (X-Session-Id and the rest), and OpenAI's
         # JavaScript SDK adds x-stainless-* headers that change by release.

@@ -33,6 +33,51 @@ def test_preflight_allows_post_with_json(client: TestClient) -> None:
     assert "POST" in response.headers.get("access-control-allow-methods", "")
 
 
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("PUT", "/v1/model-profiles/user-42"),
+        ("DELETE", "/v1/model-profiles/user-42"),
+        ("DELETE", "/v1/run-grants/run-a"),
+        ("DELETE", "/v1/admin/cache"),
+    ],
+)
+def test_preflight_allows_put_and_delete(
+    client: TestClient, method: str, path: str
+) -> None:
+    # A browser console manages profiles, grants and the cache too.
+    response = client.options(
+        path,
+        headers={
+            "origin": "http://localhost:3000",
+            "access-control-request-method": method,
+            "access-control-request-headers": "authorization,content-type",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert method in response.headers.get("access-control-allow-methods", "")
+
+
+def test_every_method_a_route_serves_is_allowed(client: TestClient) -> None:
+    allowed: set[str] = set()
+    for method in ("GET", "POST", "PUT", "DELETE", "PATCH"):
+        response = client.options(
+            "/v1/completions",
+            headers={
+                "origin": "http://localhost:3000",
+                "access-control-request-method": method,
+            },
+        )
+        if response.status_code == 200:
+            allowed.add(method)
+    served: set[str] = {
+        method.upper()
+        for operations in client.get("/openapi.json").json()["paths"].values()
+        for method in operations
+    }
+    assert served <= allowed
+
+
 def test_preflight_allows_the_openai_js_sdk_and_service_headers(
     client: TestClient,
 ) -> None:
