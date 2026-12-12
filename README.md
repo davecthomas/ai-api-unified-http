@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.47.0
+# ai-api-unified-http 2.0.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -1637,13 +1637,13 @@ and its own `capabilities`; `default_model` names the one a request without
 `model` gets. `/v1/voices?model=<name>` describes that model, and its
 `capabilities`, voices and formats become the top-level ones. A speech request
 chooses one with `model`, and the response names the model that spoke. On
-`openai`, from 1.47.0 (ai-api-unified 4.14.0):
+`openai`, from 2.0.0 (ai-api-unified 4.14.0):
 
 | Model | Notes |
 |---|---|
 | `gpt-realtime-2.1-mini` | The default. Takes `emotion_prompt`. Speaking rate 0.25 to 1.5. |
 | `gpt-realtime-2.1` | The larger Realtime model, at about three times the price. Same limits. |
-| `tts-1-hd` | Until 2027-01-06. The default before 1.47.0. Speaking rate 0.25 to 4.0. |
+| `tts-1-hd` | Until 2027-01-06. The default before 2.0.0. Speaking rate 0.25 to 4.0. |
 | `tts-1` | Until 2027-01-06. Standard quality. |
 | `gpt-4o-mini-tts` | Until 2027-01-06. Takes `emotion_prompt`. |
 
@@ -1658,11 +1658,11 @@ have there is a 503.
 
 **OpenAI shuts down `tts-1-hd`, `tts-1` and `gpt-4o-mini-tts` on
 2027-01-06.** The models it names to replace them, `gpt-realtime-2.1-mini` and
-`gpt-realtime-2.1`, speak only over a Realtime connection, and from 1.47.0 the
+`gpt-realtime-2.1`, speak only over a Realtime connection, and from 2.0.0 the
 `openai` engine speaks with the mini model unless a request or `voice.model`
 names another. What changes for a caller that names no model:
 
-| | Before 1.47.0 | From 1.47.0 |
+| | Before 2.0.0 | From 2.0.0 |
 |---|---|---|
 | Default model | `tts-1-hd` | `gpt-realtime-2.1-mini` |
 | Default format | `flac_24000` | `wav_linear16_24000` |

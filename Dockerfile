@@ -27,7 +27,7 @@ RUN python -m venv /venv \
 # under a versioned name; this link puts it on PATH under the name pydub and
 # the library look for. Without it those models offer only WAV.
 RUN ln -s "$(/venv/bin/python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')" /venv/bin/ffmpeg \
-    && /venv/bin/ffmpeg -hide_banner -version | head -1
+    && /venv/bin/ffmpeg -hide_banner -version >/dev/null
 
 FROM python:3.13-slim AS runtime
 
