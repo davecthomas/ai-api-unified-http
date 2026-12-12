@@ -2,14 +2,14 @@
 
 [[package]]
 name = "ai-api-unified"
-version = "4.13.0"
+version = "4.14.0"
 description = "Unified access layer for AI completions (LLM), embedding (semantic), image, video, and voice services"
 optional = false
 python-versions = "<3.14,>=3.11"
 groups = ["main"]
 files = [
-    {file = "ai_api_unified-4.13.0-py3-none-any.whl", hash = "sha256:16ee3d811ac56ee9b114ede8c5822098d1349fa0d68d37be3a636952068fbb9d"},
-    {file = "ai_api_unified-4.13.0.tar.gz", hash = "sha256:e2a63796b60da6ccf775e5d3876480e9ccca96367f16bdb620ee48e891321215"},
+    {file = "ai_api_unified-4.14.0-py3-none-any.whl", hash = "sha256:59f75a63aa7bc345d1fe7883e43b589c1b1c757a8bfef33e92a627d2eccceabf"},
+    {file = "ai_api_unified-4.14.0.tar.gz", hash = "sha256:f4e4d2dacdb0d26a705187d86442ef8175fb56f11b21cd89ce326d0446b67e96"},
 ]
 
 [package.dependencies]
@@ -33,7 +33,7 @@ pydub = {version = ">=0.25.1,<0.26.0", optional = true, markers = "extra == \"vo
 PyYAML = ">=6.0.1,<7.0.0"
 spacy = {version = ">=3.4.4,<3.7.0 || >3.7.0,<4.0.0", optional = true, markers = "extra == \"middleware-pii-redaction\""}
 usaddress = {version = ">=0.5.16,<0.6.0", optional = true, markers = "extra == \"middleware-pii-redaction\""}
-websockets = {version = ">=13.0,<18.0", optional = true, markers = "extra == \"openai-speech\""}
+websockets = {version = ">=14.0,<18.0", optional = true, markers = "extra == \"openai\" and extra == \"openai-speech\""}
 
 [package.extras]
 anthropic = ["anthropic (>=2.0.0,<3.0.0)"]
@@ -47,7 +47,7 @@ google-gemini = ["google-cloud-speech (>=2.25.0,<3.0.0)", "google-cloud-texttosp
 middleware-pii-redaction = ["presidio-analyzer (>=2.2.35)", "presidio-anonymizer (>=2.2.35)", "spacy (>=3.4.4,!=3.7.0,<4.0.0)", "usaddress (>=0.5.16,<0.6.0)"]
 middleware-pii-redaction-large = ["presidio-analyzer (>=2.2.35)", "presidio-anonymizer (>=2.2.35)", "spacy (>=3.4.4,!=3.7.0,<4.0.0)", "usaddress (>=0.5.16,<0.6.0)"]
 middleware-pii-redaction-small = ["presidio-analyzer (>=2.2.35)", "presidio-anonymizer (>=2.2.35)", "spacy (>=3.4.4,!=3.7.0,<4.0.0)", "usaddress (>=0.5.16,<0.6.0)"]
-openai = ["openai (>=2.0.0,<4.0.0)"]
+openai = ["openai (>=2.0.0,<4.0.0)", "websockets (>=14.0,<18.0)"]
 openai-speech = ["openai (>=2.32.0,<4.0.0)", "websockets (>=13.0,<18.0)"]
 otel = ["opentelemetry-api (>=1.27.0,<2.0.0)"]
 similarity-score = ["numpy (==2.2.6)"]
@@ -5155,4 +5155,4 @@ dev = ["black", "fakeredis", "httpx", "pytest", "ruff"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<3.14"
-content-hash = "dc6a34488d28f6a229a65bb28a130c40509c8c90f7809dbd763906fb3628d5bc"
+content-hash = "156084b06d54bde4034fe888503840e7a26abd426e3fccd31ab870041e5767a7"
