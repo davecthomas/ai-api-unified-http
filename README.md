@@ -1372,6 +1372,16 @@ response is a 400 `provider_rejected_request`. Under a model profile either
 case is a 424 `profile_client_unavailable`. An unlisted model has no price, so
 `usd_cost` is null and a run grant refuses it.
 
+**An engine with no model.** From 1.45.3 (ai-api-unified 4.11.1) a request
+that names an engine but no model gets that engine's own default model,
+never the configured model of another engine. `azure-openai` and
+`openai-compatible` have no default, so name a model with them. Without one,
+the response is a 400 `invalid_request` ("needs a model") once the library
+is 4.12.0 or later, and a 503 `provider_not_configured` before. When the
+deployment picked the engine (`"engine": "auto"`), or a model profile's own
+default did, a missing model is the deployment's or the profile's fault: a
+503, or under a profile a 424 `profile_client_unavailable`.
+
 `/v1/completions` (buffered and streamed), `/v1/structured`, and
 `/v1/conversations/turn` take part. Responses name the model that actually
 answered:
