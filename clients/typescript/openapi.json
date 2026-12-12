@@ -3862,7 +3862,7 @@
           },
           "response_schema": {
             "additionalProperties": true,
-            "description": "JSON schema the completion must validate against.",
+            "description": "JSON schema the completion must validate against. Claude refuses some limits, such as minItems above 1 and maxItems; from ai-api-unified 4.11.1 they are moved into the field's description as guidance, and the answer is not checked against them. Check counts and ranges yourself when the engine is Claude.",
             "title": "Response Schema",
             "type": "object"
           },
@@ -5274,7 +5274,7 @@
   "info": {
     "description": "HTTP interface to the ai-api-unified Python library. Breaking API changes bump the URI version (/v1 -> /v2); the service itself follows semantic versioning independently.",
     "title": "ai-api-unified-http",
-    "version": "1.45.2"
+    "version": "1.45.3"
   },
   "openapi": "3.1.0",
   "paths": {

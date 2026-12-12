@@ -1107,6 +1107,9 @@ class TestCapabilitiesRoute:
         assert response.status_code == 200, response.text
         body = response.json()
         assert body["engine"] == "openai-realtime"
+        # Library 4.11.1: the engine's own default, never the configured
+        # Nova Sonic model, which belongs to another engine.
+        assert body["model"].startswith("gpt-realtime"), body["model"]
         assert body["voices"]
         assert "semantic" in body["turn_detection_modes"]
         assert body["supports_image_input"] is True

@@ -2667,7 +2667,7 @@ export interface components {
             request_timeout_seconds?: number | null;
             /**
              * Response Schema
-             * @description JSON schema the completion must validate against.
+             * @description JSON schema the completion must validate against. Claude refuses some limits, such as minItems above 1 and maxItems; from ai-api-unified 4.11.1 they are moved into the field's description as guidance, and the answer is not checked against them. Check counts and ranges yourself when the engine is Claude.
              */
             response_schema: {
                 [key: string]: unknown;

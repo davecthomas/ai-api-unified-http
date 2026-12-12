@@ -325,7 +325,13 @@ class StructuredRequest(EngineSelection, TaggedRequest):
     )
     system_prompt: str | None = Field(default=None, max_length=MAX_SYSTEM_PROMPT_CHARS)
     response_schema: dict[str, Any] = Field(
-        description="JSON schema the completion must validate against."
+        description=(
+            "JSON schema the completion must validate against. Claude refuses "
+            "some limits, such as minItems above 1 and maxItems; from "
+            "ai-api-unified 4.11.1 they are moved into the field's description "
+            "as guidance, and the answer is not checked against them. Check "
+            "counts and ranges yourself when the engine is Claude."
+        )
     )
     temperature: float | None = Field(
         default=None, ge=0, le=2, description=TEMPERATURE_DESCRIPTION
