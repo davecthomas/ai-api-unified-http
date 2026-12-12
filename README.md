@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.45.2
+# ai-api-unified-http 1.45.3
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -1221,6 +1221,16 @@ keys (`typesafe` for Jev), and the cost goes to the profile. A fallback the
 profile has no key for is skipped, and a main classifier without one sends
 every request to `default_tier`. Without a profile, the service's own keys
 are used. Run grant keys and user tokens cannot call this endpoint.
+
+### Structured output schemas
+
+`/v1/structured` and the OpenAI-compatible `response_format` pass your JSON
+schema to the engine unchanged, except where Claude refuses part of it. From
+1.45.3, with ai-api-unified 4.11.1, the limits Claude rejects (such as
+`minItems` above 1 and `maxItems` on arrays) are moved into the field's
+description as guidance rather than sent as constraints, so the request
+succeeds. The answer is then not checked against those limits: when the
+engine is Claude, check counts and ranges yourself.
 
 ### Prompt caching
 
