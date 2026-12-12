@@ -3,7 +3,7 @@
 """
 Choosing a speech model, through the real library and with no network call.
 
-Library 4.13.0 builds the openai voice client for a named model without
+Library 4.14.0 builds the openai voice client for a named model without
 calling OpenAI, once the model check is off. A model the engine does not
 list is the caller's 400; one the allow/deny lists refuse is a 403; one
 `voice.model` names wrongly is the deployment's 503.
@@ -59,17 +59,48 @@ def empty_pools() -> Iterator[None]:
     clear_models_config_cache()
 
 
-def test_the_catalogue_reports_openais_three_models(
+def test_the_catalogue_reports_openais_five_models(
     client: TestClient, models_document: Callable[..., None]
 ) -> None:
     response = client.get(VOICES)
     assert response.status_code == 200, response.text
     body: dict[str, Any] = response.json()
     by_name: dict[str, Any] = {m["name"]: m for m in body["models"]}
-    assert set(by_name) == {"tts-1-hd", "tts-1", "gpt-4o-mini-tts"}
-    assert body["model"] == body["default_model"] == "tts-1-hd"
-    assert by_name["gpt-4o-mini-tts"]["capabilities"]["supports_emotion_control"]
+    assert set(by_name) == {
+        "gpt-realtime-2.1-mini",
+        "gpt-realtime-2.1",
+        "tts-1-hd",
+        "tts-1",
+        "gpt-4o-mini-tts",
+    }
+    assert body["model"] == body["default_model"] == "gpt-realtime-2.1-mini"
+    realtime: dict[str, Any] = by_name["gpt-realtime-2.1-mini"]["capabilities"]
+    assert realtime["supports_emotion_control"]
+    assert realtime["max_speaking_rate"] == 1.5
+    assert by_name["tts-1-hd"]["capabilities"]["max_speaking_rate"] == 4.0
     assert not by_name["tts-1"]["capabilities"]["supports_emotion_control"]
+
+
+def test_the_default_model_has_its_own_voices_and_formats(
+    client: TestClient, models_document: Callable[..., None]
+) -> None:
+    body: dict[str, Any] = client.get(VOICES).json()
+    voices: set[str] = {v["voice_id"] for v in body["voices"]}
+    assert "marin" in voices and "nova" not in voices
+    assert body["default_audio_format"] == "wav_linear16_24000"
+    older: dict[str, Any] = client.get(VOICES, params={"model": "tts-1-hd"}).json()
+    assert "nova" in {v["voice_id"] for v in older["voices"]}
+
+
+def test_a_realtime_rate_over_its_limit_is_the_callers_400(
+    client: TestClient, models_document: Callable[..., None]
+) -> None:
+    # The library would refuse it with a ValueError; the gateway answers
+    # first, from the capabilities the model reports.
+    response = client.post("/v1/speech", json={"text": "hi", "speaking_rate": 2.0})
+    assert response.status_code == 400, response.text
+    detail: str = response.json()["detail"]
+    assert "gpt-realtime-2.1-mini" in detail and "speaking_rate" in detail
 
 
 def test_a_named_model_gets_its_own_client(
@@ -79,7 +110,7 @@ def test_a_named_model_gets_its_own_client(
     assert response.status_code == 200, response.text
     body: dict[str, Any] = response.json()
     assert body["model"] == "gpt-4o-mini-tts"
-    assert body["default_model"] == "tts-1-hd"
+    assert body["default_model"] == "gpt-realtime-2.1-mini"
     assert body["capabilities"]["supports_emotion_control"] is True
     # Never one client whose model is switched under a request sharing it.
     assert clients.get_voice_client("gpt-4o-mini-tts") is not clients.get_voice_client()
