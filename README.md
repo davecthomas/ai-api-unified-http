@@ -1635,14 +1635,17 @@ paged, because one engine publishes several thousand.
 speech models, each with `name`, `display_name`, `description`, `is_default`
 and its own `capabilities`; `default_model` names the one a request without
 `model` gets. `/v1/voices?model=<name>` describes that model, and its
-`capabilities` become the top-level `capabilities`. A speech request chooses
-one with `model`, and the response names the model that spoke. On `openai`:
+`capabilities`, voices and formats become the top-level ones. A speech request
+chooses one with `model`, and the response names the model that spoke. On
+`openai`, from 1.47.0 (ai-api-unified 4.14.0):
 
 | Model | Notes |
 |---|---|
-| `tts-1-hd` | The default. Highest quality; twice the price of `tts-1`. |
-| `tts-1` | Standard quality. |
-| `gpt-4o-mini-tts` | Takes `emotion_prompt` (a delivery instruction). |
+| `gpt-realtime-2.1-mini` | The default. Takes `emotion_prompt`. Speaking rate 0.25 to 1.5. |
+| `gpt-realtime-2.1` | The larger Realtime model, at about three times the price. Same limits. |
+| `tts-1-hd` | Until 2027-01-06. The default before 1.47.0. Speaking rate 0.25 to 4.0. |
+| `tts-1` | Until 2027-01-06. Standard quality. |
+| `gpt-4o-mini-tts` | Until 2027-01-06. Takes `emotion_prompt`. |
 
 A name the engine does not list is a 400 that lists its models; a model the
 allow/deny lists refuse is a 403. The lists are checked again on each call, so
@@ -1653,27 +1656,47 @@ the voice, and refuses `model` with a 400. `voice.model` in
 `config/models.json` sets the deployment's default; a name the engine does not
 have there is a 503.
 
-**OpenAI retires all three models on 2027-01-06** and names no replacement for
-its speech endpoint. Until then the library logs a deprecation warning when it
-builds the client, and refuses to build it when `strict_deprecations` is on.
-After that date the `openai` voice engine stops working: set `voice.engine` to
-another engine before then.
+**OpenAI shuts down `tts-1-hd`, `tts-1` and `gpt-4o-mini-tts` on
+2027-01-06.** The models it names to replace them, `gpt-realtime-2.1-mini` and
+`gpt-realtime-2.1`, speak only over a Realtime connection, and from 1.47.0 the
+`openai` engine speaks with the mini model unless a request or `voice.model`
+names another. What changes for a caller that names no model:
+
+| | Before 1.47.0 | From 1.47.0 |
+|---|---|---|
+| Default model | `tts-1-hd` | `gpt-realtime-2.1-mini` |
+| Default format | `flac_24000` | `wav_linear16_24000` |
+| Voices | include `fable`, `nova`, `onyx` | those three are gone; `ballad`, `cedar`, `marin`, `verse` are new |
+| `speaking_rate` | 0.25 to 4.0 | 0.25 to 1.5; outside it is a 400 |
+| Cost report | no dollar cost | tokens and dollars |
+
+The Realtime models are conversation models, so the library reads a text in
+pieces of up to 500 characters, compares each piece's transcript with the
+text, and reads a piece again when they differ, up to five tries. A reading
+that stays wrong is a 502. A 4,000-character text takes about 25 seconds, where
+`tts-1-hd` took 20. These models return raw audio: WAV needs no encoder, and
+MP3, Opus, AAC and FLAC are encoded with ffmpeg, which the service image
+carries (the `imageio-ffmpeg` dependency, linked into PATH as `ffmpeg`). A
+deployment run without an `ffmpeg` on PATH offers only WAV on these models,
+and `/v1/voices?model=<name>` says so. The older models report a deprecation
+warning when their client is built until their shutdown date.
 
 ```bash
 curl -X POST "$BASE/v1/speech" -H "Authorization: Bearer $KEY" \
   -H 'content-type: application/json' \
-  -d '{"text": "The quick brown fox.", "model": "tts-1", "voice_id": "nova",
+  -d '{"text": "The quick brown fox.", "voice_id": "marin",
        "audio_format": "mp3_24000"}'
 # -> {"artifact": {"artifact_id": "...", "mime_type": "audio/mpeg",
 #                  "size_bytes": 48213, "url_path": "/v1/artifacts/.../content"},
-#     "model": "tts-1", "duration_seconds": 1.8, ...}
+#     "model": "gpt-realtime-2.1-mini", "duration_seconds": 1.8, ...}
 ```
 
 The clip is stored rather than inlined, like a generated image, so it is
 fetched with a progress bar and a resumable range.
 
 `emotion_prompt` and `use_ssml` are refused with a 400 when the model that
-would speak reports no support for them. Sending them anyway would be
+would speak reports no support for them, and so is a `speaking_rate` outside
+the model's `min_speaking_rate` to `max_speaking_rate`. Sending them anyway would be
 synthesized, billed, and the instruction silently dropped.
 
 `voice.engine` in `config/models.json` selects the engine and has no default;

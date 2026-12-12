@@ -22,6 +22,13 @@ RUN python -m venv /venv \
     && poetry export --format requirements.txt --output requirements.txt --without-hashes \
     && /venv/bin/pip install --no-cache-dir -r requirements.txt
 
+# The OpenAI Realtime speech models return raw audio, which pydub encodes to
+# MP3, Opus, AAC or FLAC by running `ffmpeg`. imageio-ffmpeg carries the binary
+# under a versioned name; this link puts it on PATH under the name pydub and
+# the library look for. Without it those models offer only WAV.
+RUN ln -s "$(/venv/bin/python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')" /venv/bin/ffmpeg \
+    && /venv/bin/ffmpeg -hide_banner -version | head -1
+
 FROM python:3.13-slim AS runtime
 
 # Non-root. Cloud Run does not require it, but a container that never needs

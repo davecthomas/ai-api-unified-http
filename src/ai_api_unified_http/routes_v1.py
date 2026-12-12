@@ -2247,11 +2247,14 @@ def _audio_format_info(audio_format: Any) -> AudioFormatInfo:
     )
 
 
-def _resolve_voice(client: Any, voice_id: str | None) -> Any:
+def _resolve_voice(client: Any, voice_id: str | None, speaker: str) -> Any:
     """Find the requested voice, or fall back to the engine's default.
 
+    The client's voices are its model's: on `openai` the Realtime models and
+    the older ones offer different voices.
+
     Raises:
-        HTTPException: 400 when the id names no voice this engine has, listing
+        HTTPException: 400 when the id names no voice this model has, listing
             where to find the ones it does.
     """
     if voice_id is None:
@@ -2262,14 +2265,18 @@ def _resolve_voice(client: Any, voice_id: str | None) -> Any:
     raise HTTPException(
         status_code=400,
         detail=(
-            f"voice_id {voice_id!r} is not offered by this engine. "
-            f"GET /v1/voices lists the ones that are."
+            f"voice_id {voice_id!r} is not offered by {speaker[0].lower()}"
+            f"{speaker[1:]}. GET /v1/voices?model=<name> lists each model's."
         ),
     )
 
 
-def _resolve_audio_format(client: Any, key: str | None) -> Any:
-    """Find the requested output format, or fall back to the default."""
+def _resolve_audio_format(client: Any, key: str | None, speaker: str) -> Any:
+    """Find the requested output format, or fall back to the default.
+
+    The client's formats are its model's: on `openai` a Realtime model offers
+    only WAV where ffmpeg is missing.
+    """
     if key is None:
         return getattr(client, "default_audio_format", None)
     for audio_format in getattr(client, "list_output_formats", None) or []:
@@ -2278,10 +2285,34 @@ def _resolve_audio_format(client: Any, key: str | None) -> Any:
     raise HTTPException(
         status_code=400,
         detail=(
-            f"audio_format {key!r} is not produced by this engine. "
-            f"GET /v1/voices lists the ones that are."
+            f"audio_format {key!r} is not produced by {speaker[0].lower()}"
+            f"{speaker[1:]}. GET /v1/voices?model=<name> lists each model's."
         ),
     )
+
+
+def _check_speaking_rate(capabilities: Any, speaker: str, rate: float) -> None:
+    """Refuse a speaking rate outside the model's own range.
+
+    Library 4.14.0 gives the OpenAI Realtime models 0.25 to 1.5, under the
+    request's own 4.0 ceiling, and its refusal is a plain ValueError that
+    would reach the caller as a 500.
+
+    Raises:
+        HTTPException: 400 naming the model's range.
+    """
+    low: Any = getattr(capabilities, "min_speaking_rate", None)
+    high: Any = getattr(capabilities, "max_speaking_rate", None)
+    too_low: bool = isinstance(low, (int, float)) and rate < low
+    too_high: bool = isinstance(high, (int, float)) and rate > high
+    if too_low or too_high:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"{speaker} takes a speaking_rate from {low} to {high}, not "
+                f"{rate}. GET /v1/voices reports each model's range."
+            ),
+        )
 
 
 @router.get(
@@ -2398,8 +2429,9 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
             detail=f"{speaker} reports no SSML support. Send plain text instead.",
         )
 
-    voice: Any = _resolve_voice(client, request.voice_id)
-    audio_format: Any = _resolve_audio_format(client, request.audio_format)
+    _check_speaking_rate(capabilities, speaker, request.speaking_rate)
+    voice: Any = _resolve_voice(client, request.voice_id, speaker)
+    audio_format: Any = _resolve_audio_format(client, request.audio_format, speaker)
 
     # The base class defaults both to None; every concrete provider makes them
     # required keyword arguments. A deployment whose engine published neither a
