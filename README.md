@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.45.3
+# ai-api-unified-http 1.45.4
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -1376,8 +1376,9 @@ case is a 424 `profile_client_unavailable`. An unlisted model has no price, so
 that names an engine but no model gets that engine's own default model,
 never the configured model of another engine. `azure-openai` and
 `openai-compatible` have no default, so name a model with them. Without one,
-the response is a 400 `invalid_request` ("needs a model") once the library
-is 4.12.0 or later, and a 503 `provider_not_configured` before. When the
+the response is a 400 `invalid_request` ("needs a model") from 1.45.4
+(ai-api-unified 4.12.0); 1.45.3 and earlier answered 503
+`provider_not_configured`. When the
 deployment picked the engine (`"engine": "auto"`), or a model profile's own
 default did, a missing model is the deployment's or the profile's fault: a
 503, or under a profile a 424 `profile_client_unavailable`.
