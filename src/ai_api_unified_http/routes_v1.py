@@ -18,7 +18,7 @@ from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Iterator
 from decimal import Decimal
 from functools import partial
-from typing import Any
+from typing import Annotated, Any
 
 from ai_api_unified import (
     AIBaseImageProperties,
@@ -46,7 +46,8 @@ from ai_api_unified import (
 from ai_api_unified.ai_credentials import credential_provider_for_engine
 from ai_api_unified.middleware.observability_runtime import push_observability_tags
 from ai_api_unified.pricing import DICT_MODEL_INFO
-from fastapi import APIRouter, HTTPException, Request
+from ai_api_unified.voice.ai_voice_factory import FROZENSET_MODEL_NAME_VOICE_ENGINES
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import HTTPConnection
@@ -69,6 +70,7 @@ from .clients import (
     get_images_client,
     get_video_client,
     get_voice_client,
+    model_denial,
 )
 from .conversation_token import (
     InvalidConversationTokenError,
@@ -140,6 +142,7 @@ from .schemas import (
     VoiceCapabilities,
     VoiceCatalogResponse,
     VoiceInfo,
+    VoiceModelInfo,
 )
 from .streaming import (
     EVENT_CHUNK,
@@ -2147,6 +2150,93 @@ def _voice_info(voice: Any) -> VoiceInfo:
     )
 
 
+def _voice_capabilities(capabilities: Any) -> VoiceCapabilities:
+    """Convert a library voice capabilities object into the response model."""
+    return VoiceCapabilities(
+        supports_ssml=getattr(capabilities, "supports_ssml", None),
+        supports_streaming=getattr(capabilities, "supports_streaming", None),
+        supports_speech_to_text=getattr(capabilities, "supports_speech_to_text", None),
+        supports_emotion_control=getattr(
+            capabilities, "supports_emotion_control", None
+        ),
+        supports_word_timestamps=getattr(
+            capabilities, "supports_word_timestamps", None
+        ),
+        min_speaking_rate=getattr(capabilities, "min_speaking_rate", None),
+        max_speaking_rate=getattr(capabilities, "max_speaking_rate", None),
+    )
+
+
+def _voice_model_info(model: Any) -> VoiceModelInfo:
+    """Convert a library speech model into the response model."""
+    return VoiceModelInfo(
+        name=str(getattr(model, "name", "")),
+        display_name=getattr(model, "display_name", None),
+        description=getattr(model, "description", None),
+        is_default=bool(getattr(model, "is_default", False)),
+        capabilities=_voice_capabilities(getattr(model, "capabilities", None)),
+    )
+
+
+def _speech_model_name(client: Any) -> str | None:
+    """The name of the model a voice client speaks with, if it reports one."""
+    name: Any = getattr(getattr(client, "selected_model", None), "name", None)
+    return name if isinstance(name, str) and name else None
+
+
+def _speech_capabilities(client: Any) -> Any:
+    """What the client's own model supports.
+
+    From library 4.13.0 each model reports its own; a model that reports
+    nothing falls back to what the engine reports for all of them.
+    """
+    model_capabilities: Any = getattr(
+        getattr(client, "selected_model", None), "capabilities", None
+    )
+    if model_capabilities is not None:
+        return model_capabilities
+    return getattr(client, "common_vendor_capabilities", None)
+
+
+def _speaker(client: Any) -> str:
+    """The engine and model a voice client speaks with, for a message."""
+    engine: str = str(getattr(client, "engine", "") or "configured")
+    model: str | None = _speech_model_name(client)
+    if model is None:
+        return f"The {engine} voice engine"
+    return f"The {engine} speech model {model}"
+
+
+def _default_speech_model(client: Any, scope: ProfileScope | None) -> str | None:
+    """The model a speech request that names none gets.
+
+    That is `voice.model` or the engine's default, which only the default
+    client knows. When it cannot be built, the engine's flagged default.
+    """
+    try:
+        return _speech_model_name(get_voice_client(None, scope=scope))
+    except Exception:  # noqa: BLE001 - the catalog of a named model still answers
+        for model in getattr(client, "list_models_capabilities", None) or []:
+            if getattr(model, "is_default", False):
+                return str(getattr(model, "name", "")) or None
+        return None
+
+
+def _voice_client(model: str | None, scope: ProfileScope | None) -> Any:
+    """The pooled voice client for a model, with a denied model refused as 403.
+
+    Raises:
+        HTTPException: 403 when the allow/deny lists refuse the model.
+    """
+    try:
+        return get_voice_client(model, scope=scope)
+    except Exception as error:
+        denied: Any = model_denial(error)
+        if denied is None:
+            raise
+        raise HTTPException(status_code=403, detail=str(denied)) from error
+
+
 def _audio_format_info(audio_format: Any) -> AudioFormatInfo:
     """Convert a library audio format into the response model."""
     return AudioFormatInfo(
@@ -2197,27 +2287,34 @@ def _resolve_audio_format(client: Any, key: str | None) -> Any:
 @router.get(
     "/voices",
     responses={
+        400: {"model": ErrorResponse},
         401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
         502: {"model": ErrorResponse},
         503: {"model": ErrorResponse},
     },
-    summary="Voices, output formats, and what this engine supports",
+    summary="Voices, models, output formats, and what each model supports",
 )
 async def voices(
-    http_request: Request, locale: str | None = None
+    http_request: Request,
+    locale: str | None = None,
+    model: Annotated[str | None, Query(max_length=200)] = None,
 ) -> VoiceCatalogResponse:
-    """List the voices and formats available, with the engine's capabilities.
+    """List the voices, models and formats available, with capabilities.
 
     Args:
         locale: Restrict to one locale, e.g. `en-US`. Worth using: an engine
             may publish thousands of voices, and the response returns a page
             while reporting the true total.
+        model: Describe this speech model rather than the default; one of
+            the response's `models`. Its capabilities become `capabilities`.
 
     Returns:
-        VoiceCatalogResponse: Voices, formats, capabilities, and defaults.
+        VoiceCatalogResponse: Voices, models, formats, capabilities, and
+            defaults.
     """
     scope: ProfileScope | None = await _profile_scope(http_request, None, "voice")
-    client = get_voice_client(scope=scope)
+    client = _voice_client(model, scope)
 
     if locale:
         available: list[Any] = await run_in_threadpool(
@@ -2226,30 +2323,24 @@ async def voices(
     else:
         available = list(getattr(client, "list_available_voices", None) or [])
 
-    capabilities: Any = getattr(client, "common_vendor_capabilities", None)
+    models: list[Any] = list(getattr(client, "list_models_capabilities", None) or [])
+    default_model: str | None = (
+        _default_speech_model(client, scope) if model else _speech_model_name(client)
+    )
     return VoiceCatalogResponse(
         engine=str(getattr(client, "engine", "")),
+        model=_speech_model_name(client),
+        models=[_voice_model_info(m) for m in models],
+        model_selectable=str(getattr(client, "engine", "")).lower()
+        in FROZENSET_MODEL_NAME_VOICE_ENGINES,
+        default_model=default_model,
         voices=[_voice_info(v) for v in available[:MAX_VOICES_RETURNED]],
         total_voices=len(available),
         audio_formats=[
             _audio_format_info(f)
             for f in getattr(client, "list_output_formats", None) or []
         ],
-        capabilities=VoiceCapabilities(
-            supports_ssml=getattr(capabilities, "supports_ssml", None),
-            supports_streaming=getattr(capabilities, "supports_streaming", None),
-            supports_speech_to_text=getattr(
-                capabilities, "supports_speech_to_text", None
-            ),
-            supports_emotion_control=getattr(
-                capabilities, "supports_emotion_control", None
-            ),
-            supports_word_timestamps=getattr(
-                capabilities, "supports_word_timestamps", None
-            ),
-            min_speaking_rate=getattr(capabilities, "min_speaking_rate", None),
-            max_speaking_rate=getattr(capabilities, "max_speaking_rate", None),
-        ),
+        capabilities=_voice_capabilities(_speech_capabilities(client)),
         default_voice_id=getattr(
             getattr(client, "selected_voice", None), "voice_id", None
         ),
@@ -2264,6 +2355,7 @@ async def voices(
     responses={
         400: {"model": ErrorResponse},
         401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
         502: {"model": ErrorResponse},
         503: {"model": ErrorResponse},
     },
@@ -2282,10 +2374,11 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
     """
     apply_request_tags(request.tags)
     scope: ProfileScope | None = await _profile_scope(http_request, None, "voice")
-    client = get_voice_client(scope=scope)
-    capabilities: Any = getattr(client, "common_vendor_capabilities", None)
+    client = _voice_client(request.model, scope)
+    capabilities: Any = _speech_capabilities(client)
+    speaker: str = _speaker(client)
 
-    # These two are refused here rather than sent, because the engine publishes
+    # These two are refused here rather than sent, because the model publishes
     # the answer and a request it cannot honour would otherwise be synthesized
     # and billed with the instruction silently dropped.
     if request.emotion_prompt and not getattr(
@@ -2294,18 +2387,15 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
         raise HTTPException(
             status_code=400,
             detail=(
-                f"The {getattr(client, 'engine', 'configured')} voice engine "
-                f"reports no emotion control, so emotion_prompt cannot be "
-                f"honoured. GET /v1/voices reports what it supports."
+                f"{speaker} reports no emotion control, so emotion_prompt "
+                f"cannot be honoured. GET /v1/voices reports what each model "
+                f"supports."
             ),
         )
     if request.use_ssml and not getattr(capabilities, "supports_ssml", False):
         raise HTTPException(
             status_code=400,
-            detail=(
-                f"The {getattr(client, 'engine', 'configured')} voice engine "
-                f"reports no SSML support. Send plain text instead."
-            ),
+            detail=f"{speaker} reports no SSML support. Send plain text instead.",
         )
 
     voice: Any = _resolve_voice(client, request.voice_id)
@@ -2388,6 +2478,7 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
     return SpeechResponse(
         artifact=_artifact_ref(stored),
         engine=str(getattr(client, "engine", "")),
+        model=_speech_model_name(client),
         voice_id=getattr(voice, "voice_id", None),
         audio_format=getattr(audio_format, "key", None),
         duration_seconds=duration,

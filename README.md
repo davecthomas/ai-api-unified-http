@@ -1,4 +1,4 @@
-# ai-api-unified-http 1.45.5
+# ai-api-unified-http 1.46.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -973,7 +973,7 @@ standard runners on public repositories.
 | GET | `/v1/videos/{id}` | Job status and progress |
 | GET | `/v1/videos/{id}/events` | Progress as it changes (SSE) |
 | GET | `/v1/artifacts/{id}/content` | Stream the bytes, resumably |
-| GET | `/v1/voices` | Voices, formats, and what this engine supports |
+| GET | `/v1/voices` | Voices, models, formats, and what each model supports |
 | POST | `/v1/speech` | Synthesize speech; returns a reference, not bytes |
 | GET | `/v1/transcriptions/engines` | Engines that transcribe, and which this caller has keys for |
 | POST | `/v1/transcriptions` | Speech to text, falling back across engines |
@@ -1631,21 +1631,50 @@ and has no emotion control, Google has emotion control and speech to text and
 does not stream. `total_voices` reports the real count even when the list is
 paged, because one engine publishes several thousand.
 
+**Models.** From 1.46.0 (ai-api-unified 4.13.0) `models` lists the engine's
+speech models, each with `name`, `display_name`, `description`, `is_default`
+and its own `capabilities`; `default_model` names the one a request without
+`model` gets. `/v1/voices?model=<name>` describes that model, and its
+`capabilities` become the top-level `capabilities`. A speech request chooses
+one with `model`, and the response names the model that spoke. On `openai`:
+
+| Model | Notes |
+|---|---|
+| `tts-1-hd` | The default. Highest quality; twice the price of `tts-1`. |
+| `tts-1` | Standard quality. |
+| `gpt-4o-mini-tts` | Takes `emotion_prompt` (a delivery instruction). |
+
+A name the engine does not list is a 400 that lists its models; a model the
+allow/deny lists refuse is a 403. The lists are checked again on each call, so
+on `azure`, where the voice decides the model, a voice from a denied family is
+a 403 `model_denied` when it is used. `model_selectable` says whether the engine
+takes `model` at all: the `azure` engine lists its models but chooses one from
+the voice, and refuses `model` with a 400. `voice.model` in
+`config/models.json` sets the deployment's default; a name the engine does not
+have there is a 503.
+
+**OpenAI retires all three models on 2027-01-06** and names no replacement for
+its speech endpoint. Until then the library logs a deprecation warning when it
+builds the client, and refuses to build it when `strict_deprecations` is on.
+After that date the `openai` voice engine stops working: set `voice.engine` to
+another engine before then.
+
 ```bash
 curl -X POST "$BASE/v1/speech" -H "Authorization: Bearer $KEY" \
   -H 'content-type: application/json' \
-  -d '{"text": "The quick brown fox.", "voice_id": "nova", "audio_format": "mp3_24000"}'
+  -d '{"text": "The quick brown fox.", "model": "tts-1", "voice_id": "nova",
+       "audio_format": "mp3_24000"}'
 # -> {"artifact": {"artifact_id": "...", "mime_type": "audio/mpeg",
 #                  "size_bytes": 48213, "url_path": "/v1/artifacts/.../content"},
-#     "duration_seconds": 1.8, ...}
+#     "model": "tts-1", "duration_seconds": 1.8, ...}
 ```
 
 The clip is stored rather than inlined, like a generated image, so it is
 fetched with a progress bar and a resumable range.
 
-`emotion_prompt` and `use_ssml` are refused with a 400 when the engine reports
-no support for them. Sending them anyway would be synthesized, billed, and the
-instruction silently dropped.
+`emotion_prompt` and `use_ssml` are refused with a 400 when the model that
+would speak reports no support for them. Sending them anyway would be
+synthesized, billed, and the instruction silently dropped.
 
 `voice.engine` in `config/models.json` selects the engine and has no default;
 without it both endpoints answer 503 naming the setting. The shipped file sets

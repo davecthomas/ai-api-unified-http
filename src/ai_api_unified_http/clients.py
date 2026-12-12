@@ -33,8 +33,8 @@ from ai_api_unified import (
     AIBaseEmbeddings,
     AIFactory,
     AIFallbackCandidate,
+    AiModelDeniedError,
     AiProviderConfigurationValueError,
-    AIVoiceFactory,
 )
 from ai_api_unified.ai_models_config import (
     AIModelCheckSelection,
@@ -262,6 +262,7 @@ def _get_profile_client(
     *,
     fallback: bool = False,
     engine_named: bool = False,
+    model_named: bool = False,
 ) -> Any:
     """Return one profile's pooled client for a capability, engine, and model.
 
@@ -276,6 +277,10 @@ def _get_profile_client(
         model: The model, or None for the default.
         build: Builds the client with the profile's document and keys.
         fallback: Whether a completions client carries its chain.
+        engine_named: Whether the request named the engine, so that an engine
+            with no model it can use is the caller's mistake.
+        model_named: Whether the request named the model, so that a model
+            the engine does not list is the caller's mistake.
 
     Raises:
         ProfileCredentialError: The profile names no key for the engine's
@@ -308,6 +313,15 @@ def _get_profile_client(
         # Library 4.12.0: an engine the caller named, with no model it can
         # use, is the caller's 400, as without a profile.
         if engine_named and isinstance(error, _model_required_types()):
+            raise
+        # Library 4.13.0: a model the caller named that the engine does not
+        # list. The library raises the plain configuration error for the
+        # caller's mistake and the ValueError subclass for the document's.
+        if (
+            model_named
+            and isinstance(error, AiProviderConfigurationError)
+            and not isinstance(error, AiProviderConfigurationValueError)
+        ):
             raise
         # A retired or denied model, or a model the key cannot reach. The
         # library's message names the model and the reason and holds no key.
@@ -502,26 +516,36 @@ def get_video_client(
         return _media_pool.setdefault(key, built)
 
 
-def get_voice_client(*, scope: "ProfileScope | None" = None) -> Any:
-    """Return the pooled voice client for the configured engine.
+def get_voice_client(
+    model: str | None = None, *, scope: "ProfileScope | None" = None
+) -> Any:
+    """Return the pooled voice client for the configured engine and a model.
 
-    Voice is constructed through its own factory, which takes no arguments and
-    reads `voice.engine` from models.json itself (or the deprecated
-    `AI_VOICE_ENGINE`), so there is one client per process rather than one
-    per engine and model. Changing engine needs a restart, which is true of
-    every other setting the library reads from its configuration.
+    The engine is `voice.engine` from models.json (or the deprecated
+    `AI_VOICE_ENGINE`); changing it needs a restart. A client speaks with the
+    one model it was built for, so there is one client per model, never one
+    whose model is switched under a request that shares it.
 
     Args:
+        model: The speech model, one of the engine's models, or None for
+            `voice.model` or the engine's default.
         scope: The model profile the call runs under, or None. Under a
             profile, the engine is the profile's `voice.engine`, and there is
-            one client per profile version and set of keys.
+            one client per profile version, set of keys and model.
 
     Returns:
         Any: The pooled client, built on first use.
 
     Raises:
-        ProviderNotConfiguredError: When no voice engine is configured or the
-            configured one cannot be loaded.
+        AiProviderConfigurationError: The engine has no model by that name,
+            or retired it. The handlers answer it 400.
+        AiProviderCapabilityUnsupportedError: The engine decides its own
+            model (azure), so a model cannot be named.
+        ProviderNotConfiguredError: When no voice engine is configured, the
+            configured one cannot be loaded, or `voice.model` names a model
+            the engine does not have. A denied model is the cause, as
+            `model_denial` finds it.
+        ProfileCredentialError: Under a profile, as for completions.
     """
     if scope is not None:
         engine: str | None = scope.engine_for("voice", None)
@@ -529,22 +553,42 @@ def get_voice_client(*, scope: "ProfileScope | None" = None) -> Any:
             scope,
             "voice",
             engine,
-            None,
+            model,
             lambda: AIFactory.get_ai_voice_client(
                 voice_engine=engine,
+                model_name=model,
                 config=scope.factory_config,
                 api_keys=scope.api_keys,
                 credential_id=scope.credential_id,
             ),
+            model_named=model is not None,
         )
-    key: PoolKey = ("voice", None)
+    key: PoolKey = ("voice", model)
     cached: Any = _media_pool.get(key)
     if cached is not None:
         return cached
 
-    built: Any = _build(AIVoiceFactory.create, "voice")
+    # Through AIFactory rather than AIVoiceFactory: it applies the
+    # deployment's allow/deny lists and model check to the voice model.
+    built: Any = _build(AIFactory.get_ai_voice_client, "voice", model_name=model)
     with _pool_lock:
         return _media_pool.setdefault(key, built)
+
+
+def model_denial(error: BaseException) -> AiModelDeniedError | None:
+    """The allow/deny refusal behind a failure, if one is.
+
+    The client pool wraps the factory's errors, so the denial is found on
+    the chain of causes rather than as the exception itself.
+    """
+    seen: BaseException | None = error
+    for _ in range(5):
+        if seen is None:
+            return None
+        if isinstance(seen, AiModelDeniedError):
+            return seen
+        seen = seen.__cause__ or seen.__context__
+    return None
 
 
 def get_speech_to_speech_client(

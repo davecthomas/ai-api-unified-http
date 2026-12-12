@@ -3338,8 +3338,21 @@
                 "type": "null"
               }
             ],
-            "description": "Direction for delivery, e.g. 'sound cheerful'. Refused when the engine reports no emotion control.",
+            "description": "Direction for delivery, e.g. 'sound cheerful'. Refused when the model reports no emotion control.",
             "title": "Emotion Prompt"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A `models.name` from /v1/voices; omit for `default_model`. A name the engine does not list is refused with a 400, and one the deployment's allow/deny lists refuse with a 403. The azure engine chooses its own model and refuses this field.",
+            "title": "Model"
           },
           "speaking_rate": {
             "default": 1.0,
@@ -3395,7 +3408,7 @@
           },
           "use_ssml": {
             "default": false,
-            "description": "Treat the text as SSML. Refused when the engine reports no SSML support.",
+            "description": "Treat the text as SSML. Refused when the model reports no SSML support.",
             "title": "Use Ssml",
             "type": "boolean"
           },
@@ -3450,6 +3463,18 @@
           "engine": {
             "title": "Engine",
             "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The speech model that spoke the clip.",
+            "title": "Model"
           },
           "voice_id": {
             "anyOf": [
@@ -5162,6 +5187,18 @@
             ],
             "title": "Default Audio Format"
           },
+          "default_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The model a speech request that names none gets.",
+            "title": "Default Model"
+          },
           "default_voice_id": {
             "anyOf": [
               {
@@ -5176,6 +5213,32 @@
           "engine": {
             "title": "Engine",
             "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The model this catalog describes: the `model` query parameter, or `default_model`. `capabilities` are this model's.",
+            "title": "Model"
+          },
+          "model_selectable": {
+            "default": false,
+            "description": "Whether a speech request may name `model`. False when the engine chooses the model from the voice (azure), which refuses `model`.",
+            "title": "Model Selectable",
+            "type": "boolean"
+          },
+          "models": {
+            "description": "The engine's speech models, each with its own capabilities. When `model_selectable` is true, a speech request chooses one with `model`.",
+            "items": {
+              "$ref": "#/components/schemas/VoiceModelInfo"
+            },
+            "title": "Models",
+            "type": "array"
           },
           "total_voices": {
             "description": "How many voices the engine has, which may exceed the number returned. Narrow with the `locale` query parameter.",
@@ -5268,13 +5331,61 @@
         ],
         "title": "VoiceInfo",
         "type": "object"
+      },
+      "VoiceModelInfo": {
+        "description": "One speech model the engine offers, and what it supports.",
+        "properties": {
+          "capabilities": {
+            "$ref": "#/components/schemas/VoiceCapabilities"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The engine's own words: quality, cost, or a retirement date.",
+            "title": "Description"
+          },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "is_default": {
+            "description": "The model a request that names none gets, unless `voice.model` names another; `default_model` says which.",
+            "title": "Is Default",
+            "type": "boolean"
+          },
+          "name": {
+            "description": "The value to send as `model` to /v1/speech.",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "is_default",
+          "capabilities"
+        ],
+        "title": "VoiceModelInfo",
+        "type": "object"
       }
     }
   },
   "info": {
     "description": "HTTP interface to the ai-api-unified Python library. Breaking API changes bump the URI version (/v1 -> /v2); the service itself follows semantic versioning independently.",
     "title": "ai-api-unified-http",
-    "version": "1.45.5"
+    "version": "1.46.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -7255,6 +7366,16 @@
             },
             "description": "Unauthorized"
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -7997,7 +8118,7 @@
     },
     "/v1/voices": {
       "get": {
-        "description": "List the voices and formats available, with the engine's capabilities.\n\nArgs:\n    locale: Restrict to one locale, e.g. `en-US`. Worth using: an engine\n        may publish thousands of voices, and the response returns a page\n        while reporting the true total.\n\nReturns:\n    VoiceCatalogResponse: Voices, formats, capabilities, and defaults.",
+        "description": "List the voices, models and formats available, with capabilities.\n\nArgs:\n    locale: Restrict to one locale, e.g. `en-US`. Worth using: an engine\n        may publish thousands of voices, and the response returns a page\n        while reporting the true total.\n    model: Describe this speech model rather than the default; one of\n        the response's `models`. Its capabilities become `capabilities`.\n\nReturns:\n    VoiceCatalogResponse: Voices, models, formats, capabilities, and\n        defaults.",
         "operationId": "voices_v1_voices_get",
         "parameters": [
           {
@@ -8015,6 +8136,23 @@
               ],
               "title": "Locale"
             }
+          },
+          {
+            "in": "query",
+            "name": "model",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Model"
+            }
           }
         ],
         "responses": {
@@ -8028,6 +8166,16 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
           "401": {
             "content": {
               "application/json": {
@@ -8037,6 +8185,16 @@
               }
             },
             "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
           },
           "422": {
             "content": {
@@ -8069,7 +8227,7 @@
             "description": "Service Unavailable"
           }
         },
-        "summary": "Voices, output formats, and what this engine supports"
+        "summary": "Voices, models, output formats, and what each model supports"
       }
     }
   }
