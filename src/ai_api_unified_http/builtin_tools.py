@@ -71,6 +71,7 @@ from ai_api_unified.builtin_tools import (
 from fastapi import HTTPException
 from pydantic import ValidationError
 
+from .errors import has_own_handler
 from .sandbox_ids import sandbox_ids_kept
 from .schemas import (
     BUILTIN_TOOL_RESOURCE_PATTERN,
@@ -530,12 +531,23 @@ def _require_library_accepts(client: Any, tools: tuple[AIBuiltinTool, ...]) -> N
     """
     serving: Any = _serving(client)
     adapter: Any = getattr(serving, "TOOL_ADAPTER", None)
+    model: str = str(getattr(serving, "model_name", "") or "")
     try:
         checked: tuple[AIBuiltinTool, ...] = normalize_builtin_tools(list(tools))
         if adapter is not None:
-            adapter.builtin_request(checked, str(getattr(serving, "model_name", "")))
+            # A kind outside the model's catalog is the library's to refuse
+            # at call time (403 by policy, else 400); its adapter has no
+            # entry for one and would fail on the lookup.
+            catalog: Any = adapter.specs(model)
+            known: tuple[AIBuiltinTool, ...] = tuple(
+                tool
+                for tool in checked
+                if isinstance(catalog, dict) and tool.kind in catalog
+            )
+            if known:
+                adapter.builtin_request(known, model)
     except ValueError as error:
-        if isinstance(error, AiBuiltinToolDeniedError):
+        if has_own_handler(error):
             raise
         reason: str = str(error)
         for tool in tools:

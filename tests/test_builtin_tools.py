@@ -658,6 +658,23 @@ def test_a_kind_other_than_mcp_is_listed_once(fake_client: MagicMock) -> None:
     assert "twice" in refused.value.detail
 
 
+@pytest.mark.parametrize(
+    ("adapter", "specs", "model", "kind"),
+    [
+        (AIToolAdapterAnthropic, CLAUDE_SPECS, "claude-sonnet-5-5", "maps"),
+        (AIToolAdapterGoogleGemini, {}, "gemini-3.8-flash", "shell"),
+    ],
+)
+def test_a_kind_outside_the_catalog_is_left_to_the_library(
+    adapter: Any, specs: dict[str, Any], model: str, kind: BuiltinToolKind
+) -> None:
+    """Its adapter has no entry for it; the library refuses it by type."""
+    tools: tuple[AIBuiltinTool, ...] | None = requested_builtin_tools(
+        [kind], _fake(adapter, specs, model), profile=False, one_shot=False
+    )
+    assert tools is not None and tools[0].kind == kind
+
+
 def test_a_value_the_library_refuses_is_a_400(fake_client: MagicMock) -> None:
     """Refused while the library builds the call, it was a 500 on a turn."""
     with pytest.raises(HTTPException) as refused:
