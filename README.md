@@ -1685,8 +1685,8 @@ Raw audio is large: a 20,000-character text is about 20 minutes, or 64 MB of
 WAV, and synthesis holds several copies of it. So each worker synthesizes at
 most 20,000 characters of text at once, on every engine. A request that would
 go over waits for the ones ahead of it, first come first served; short texts
-run side by side. A request that has not started after 120 seconds is answered
-503 with `Retry-After: 30`, and one whose caller disconnects while it waits is
+run side by side. A request that has not started after 10 minutes is answered
+503 with `Retry-After: 60`, and one whose caller disconnects while it waits is
 dropped without being synthesized. Blank `text` is a 400.
 
 ```bash

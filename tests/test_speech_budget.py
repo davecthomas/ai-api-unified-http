@@ -11,14 +11,27 @@ the whole synthesis and lets it go on a failure.
 """
 
 import asyncio
+import io
+import json
+import shutil
+import tempfile
 from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
 from test_voice import KEY, _client, _pooled
 
-from ai_api_unified_http import artifacts, clients, rate_limit, routes_v1, speech_budget
+from ai_api_unified_http import (
+    artifacts,
+    clients,
+    rate_limit,
+    routes_v1,
+    speech_budget,
+    speech_tmp,
+)
 from ai_api_unified_http.app import create_app
 from ai_api_unified_http.auth import API_KEYS_ENV
 from ai_api_unified_http.speech_budget import (
@@ -247,3 +260,79 @@ class TestTheRoute:
         assert response.status_code == 503, response.text
         assert response.headers["Retry-After"] == str(speech_budget.RETRY_AFTER_SECONDS)
         fake.text_to_voice.assert_not_called()
+
+    def test_a_caller_who_disconnects_while_waiting_is_never_synthesized(
+        self, http: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Through the app's whole middleware stack, not a stand-in for it."""
+        monkeypatch.setattr(routes_v1, "MAX_WAIT_SECONDS", 30.0)
+        monkeypatch.setattr(SPEECH_BUDGET, "in_use", SPEECH_BUDGET.capacity)
+        body: bytes = json.dumps({"text": "hello"}).encode()
+        scope: dict[str, Any] = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/v1/speech",
+            "raw_path": b"/v1/speech",
+            "root_path": "",
+            "query_string": b"",
+            "headers": [
+                (b"host", b"testserver"),
+                (b"authorization", f"Bearer {KEY}".encode()),
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode()),
+            ],
+            "client": ("127.0.0.1", 50000),
+            "server": ("testserver", 80),
+        }
+        sent_body: list[bool] = []
+
+        async def receive() -> dict[str, Any]:
+            if not sent_body:
+                sent_body.append(True)
+                return {"type": "http.request", "body": body, "more_body": False}
+            # The caller has gone.
+            return {"type": "http.disconnect"}
+
+        statuses: list[int] = []
+
+        async def send(message: dict[str, Any]) -> None:
+            if message["type"] == "http.response.start":
+                statuses.append(message["status"])
+
+        fake: MagicMock = _client()
+        with _pooled(fake):
+            app = http.app
+            asyncio.run(asyncio.wait_for(app(scope, receive, send), timeout=10))
+        fake.text_to_voice.assert_not_called()
+        assert statuses == [499]
+
+
+class TestTemporaryFiles:
+    def test_a_failed_encode_leaves_no_files_behind(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        from pydub import AudioSegment
+        from pydub.exceptions import CouldntEncodeError
+
+        assert speech_tmp.INSTALLED
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+        # An ffmpeg that always fails, as one killed mid-encode would.
+        monkeypatch.setattr(AudioSegment, "converter", shutil.which("false"))
+        segment: AudioSegment = AudioSegment.silent(duration=100, frame_rate=24000)
+
+        def encode() -> None:
+            segment.export(io.BytesIO(), format="mp3")
+
+        with pytest.raises(CouldntEncodeError):
+            encode()
+        left_behind: list[Path] = list(tmp_path.iterdir())
+        # pydub on its own leaves the clip and its encoding behind.
+        assert len(left_behind) == 2
+        for path in left_behind:
+            path.unlink()
+        with pytest.raises(CouldntEncodeError):
+            speech_tmp.in_own_tmp(encode)
+        assert list(tmp_path.iterdir()) == []

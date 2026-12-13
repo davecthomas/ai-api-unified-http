@@ -10,8 +10,9 @@ a WAV file or hands them to ffmpeg. Measured through the speech route, one
 request at MAX_SPEECH_CHARS peaks at about 245 MB over the worker's baseline
 for WAV. MP3 and Opus peak lower in the worker (about 190 MB), and ffmpeg
 then adds its own process (about 20 MB) and two temporary files, the raw
-clip and its encoding (about 85 MB), which Cloud Run keeps in memory. The
-service runs on a 512 MiB instance that takes many requests at once.
+clip and its encoding (about 85 MB), which Cloud Run keeps in memory
+(speech_tmp.py removes them with the request). The service runs on a 512 MiB
+instance that takes many requests at once.
 
 So a worker synthesizes at most SPEECH_CHAR_BUDGET characters at a time. A
 request that would go over waits its turn, first come first served, rather
@@ -43,9 +44,11 @@ SPEECH_CHAR_BUDGET: Final[int] = MAX_SPEECH_CHARS
 # How often a waiting request checks again.
 POLL_SECONDS: Final[float] = 0.1
 # The longest a request waits for its turn before it is asked to come back.
-MAX_WAIT_SECONDS: Final[float] = 120.0
+# Cloud Run ends a request at 900 seconds; one that waited this long still has
+# 300 for its own synthesis, about twice what a text at the limit takes.
+MAX_WAIT_SECONDS: Final[float] = 600.0
 # What a request that waited too long is told: try again after this long.
-RETRY_AFTER_SECONDS: Final[int] = 30
+RETRY_AFTER_SECONDS: Final[int] = 60
 
 
 class BudgetWaitTimeout(Exception):

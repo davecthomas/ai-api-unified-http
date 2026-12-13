@@ -152,6 +152,7 @@ from .speech_budget import (
     BudgetWaitTimeout,
     CallerLeft,
 )
+from .speech_tmp import in_own_tmp
 from .streaming import (
     EVENT_CHUNK,
     EVENT_DONE,
@@ -2398,10 +2399,28 @@ async def _speech_turn(http_request: Request, chars: int) -> AsyncIterator[None]
             MAX_WAIT_SECONDS; 499 when the caller disconnected while waiting,
             which no one receives.
     """
+    # Request.is_disconnected cannot see a disconnect through the app's
+    # BaseHTTPMiddleware layers: each drops the message under its cancelled
+    # scope. A task that reads the request's messages until the disconnect
+    # does see it. It starts only when the request has to wait, and stops
+    # once the request is admitted.
+    watcher: asyncio.Task[bool] | None = None
+
+    async def left() -> bool:
+        nonlocal watcher
+        if watcher is None:
+            watcher = asyncio.create_task(_disconnected(http_request))
+            return False
+        return (
+            watcher.done()
+            and not watcher.cancelled()
+            and watcher.exception() is None
+            and watcher.result()
+        )
+
     try:
-        async with SPEECH_BUDGET.hold(
-            chars, left=http_request.is_disconnected, max_wait=MAX_WAIT_SECONDS
-        ):
+        async with SPEECH_BUDGET.hold(chars, left=left, max_wait=MAX_WAIT_SECONDS):
+            await _stopped(watcher)
             yield
     except BudgetWaitTimeout:
         raise HTTPException(
@@ -2416,6 +2435,27 @@ async def _speech_turn(http_request: Request, chars: int) -> AsyncIterator[None]
         raise HTTPException(
             status_code=499, detail="The caller disconnected while waiting."
         ) from None
+    finally:
+        await _stopped(watcher)
+
+
+async def _disconnected(http_request: Request) -> bool:
+    """Read the request's messages until the caller disconnects."""
+    while True:
+        message: dict[str, Any] = await http_request.receive()
+        if message.get("type") == "http.disconnect":
+            return True
+
+
+async def _stopped(task: "asyncio.Task[bool] | None") -> None:
+    """Cancel a disconnect watcher and wait for it to end."""
+    if task is None or task.done():
+        return
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
 
 
 @router.post(
@@ -2500,6 +2540,7 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
         # Synthesis blocks and is the slow part, so it runs on a worker thread.
         if request.emotion_prompt:
             audio: bytes = await run_in_threadpool(
+                in_own_tmp,
                 partial(
                     client.text_to_voice_with_emotion_prompt,
                     emotion_prompt=request.emotion_prompt,
@@ -2507,12 +2548,15 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
                     voice=voice,
                     audio_format=audio_format,
                     speaking_rate=request.speaking_rate,
-                )
+                ),
             )
         else:
             # Keyword-only: the concrete providers narrow the base signature and
             # accept nothing positionally.
+            # pydub's temporary files go in a directory removed with the call
+            # (speech_tmp.py).
             audio = await run_in_threadpool(
+                in_own_tmp,
                 partial(
                     client.text_to_voice,
                     text_to_convert=request.text,
@@ -2520,7 +2564,7 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
                     audio_format=audio_format,
                     speaking_rate=request.speaking_rate,
                     use_ssml=request.use_ssml,
-                )
+                ),
             )
 
         if not audio:
@@ -2545,7 +2589,9 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
 
         duration: float | None
         try:
-            duration = await run_in_threadpool(client.get_audio_duration, audio)
+            duration = await run_in_threadpool(
+                in_own_tmp, partial(client.get_audio_duration, audio)
+            )
         except Exception:  # noqa: BLE001 - a missing duration must not fail the call
             # The clip exists and has been paid for; reporting its length is a
             # convenience, not the result.
