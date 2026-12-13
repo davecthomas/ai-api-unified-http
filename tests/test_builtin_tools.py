@@ -943,6 +943,18 @@ class TestCompletions:
         name, data = _events(response.text)[-1]
         assert (name, data["error"]) == ("error", "provider_refused")
 
+    def test_a_prompt_with_nothing_attached_goes_as_plain_text(
+        self, client: TestClient, pooled: MagicMock, fake_client: MagicMock
+    ) -> None:
+        """A list of text parts alone is Claude's shape; the others refuse it."""
+        body: dict[str, Any] = _completion(["web_search"])
+        response = client.post(COMPLETIONS, json=body)
+        assert response.status_code == 200, response.text
+        messages: list[dict[str, Any]] = fake_client.asend_conversation.call_args.args[
+            1
+        ]
+        assert messages == [{"role": "user", "content": body["prompt"]}]
+
     def test_a_completion_without_tools_keeps_the_prompt_call(
         self, client: TestClient, pooled: MagicMock, fake_client: MagicMock
     ) -> None:

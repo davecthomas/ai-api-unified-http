@@ -452,13 +452,18 @@ async def _completion_as_turn(
             provider paused a built-in tool run before the model answered.
     """
     try:
-        content: list[dict[str, Any]] = [
-            {"type": "text", "text": request.prompt},
-            *(media_part(blob, mime, filename=name) for blob, mime, name in documents),
+        media: list[dict[str, Any]] = [
+            media_part(blob, mime, filename=name) for blob, mime, name in documents
         ]
     except ValueError as error:
         # The library refuses a type it cannot take, or media over its cap.
         raise HTTPException(status_code=400, detail=str(error)) from error
+    # A list is neutral only with a media part in it; a list of text parts
+    # alone is Claude's own shape, which the other engines refuse. So a
+    # prompt with nothing attached goes as a plain string.
+    content: str | list[dict[str, Any]] = (
+        [{"type": "text", "text": request.prompt}, *media] if media else request.prompt
+    )
     messages: list[dict[str, Any]] = [{"role": "user", "content": content}]
     call_kwargs: dict[str, Any] = {
         "max_response_tokens": request.max_response_tokens,
