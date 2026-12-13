@@ -640,6 +640,24 @@ class TestOptions:
 
 
 class TestMcpServersAndStores:
+    def test_allowed_tools_that_are_not_names_are_a_400(
+        self, fake_client: MagicMock, mcp_docs: None
+    ) -> None:
+        with pytest.raises(HTTPException) as refused:
+            requested_builtin_tools(
+                [
+                    BuiltinTool(
+                        kind="mcp",
+                        server="docs",
+                        options={"allowed_tools": [["search"]]},
+                    )
+                ],
+                fake_client,
+                profile=False,
+                one_shot=False,
+            )
+        assert refused.value.status_code == 400
+
     def test_the_deployment_supplies_the_servers_address_and_token(
         self,
         client: TestClient,
@@ -1316,6 +1334,36 @@ class TestSandboxIds:
         monkeypatch.setenv("HTTP_USER_TOKEN_SECRETS", SIGNING_KEY)
         assert not pins_first_model(["code_execution"], profile=False)
 
+    def test_a_seal_holds_only_where_it_was_issued(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("HTTP_USER_TOKEN_SECRETS", SIGNING_KEY)
+        sealed: list[dict[str, Any]] = seal_sandbox_ids(
+            [{"role": "assistant", "content": "ran it", "container_id": "cntr_1"}],
+            "tests",
+        )
+        moved: dict[str, Any] = {
+            "type": "code_interpreter_call",
+            "container_id": "cntr_1",
+            SEAL_KEY: sealed[0][SEAL_KEY],
+        }
+        with pytest.raises(SandboxIdError):
+            verified_sandbox_ids([moved], "tests")
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            {"role": [], "content": "x", "container_id": "c"},
+            {"type": {}, "container_id": "c"},
+            {"role": "assistant", "content": [{"type": ["x"], "container_id": "c"}]},
+        ],
+    )
+    def test_a_malformed_entry_is_not_a_crash(self, entry: dict[str, Any]) -> None:
+        try:
+            verified_sandbox_ids([entry], "tests")
+        except SandboxIdError:
+            pass
+
     def test_openai_code_execution_needs_a_signing_key(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1428,13 +1476,27 @@ class TestOneModel:
         assert response.status_code == 200, response.text
         assert pooled.call_args.kwargs["fallback"] is falls_back
 
-    def test_an_unreadable_models_json_allows_no_tool_on_a_profile(self) -> None:
+    @pytest.mark.parametrize(
+        "config",
+        [None, parse_models_document({"completions": {"engine": "claude"}})],
+        ids=["unreadable", "no section"],
+    )
+    def test_a_models_json_without_a_policy_allows_no_tool(
+        self, fake_client: MagicMock, config: Any
+    ) -> None:
         with patch(
-            "ai_api_unified_http.clients.deployment_models_config", return_value=None
+            "ai_api_unified_http.clients.deployment_models_config", return_value=config
         ):
             policy: AIBuiltinToolPolicy = deployment_policy()
+            # The library would read a missing section as allowing all.
+            with pytest.raises(AiBuiltinToolDeniedError) as refused:
+                requested_builtin_tools(
+                    ["web_search"], fake_client, profile=False, one_shot=False
+                )
         assert not policy.is_allowed("claude", "web_search")
         assert not policy.is_allowed("openai-responses", "code_execution")
+        assert refused.value.kind == "web_search"
+        assert "completions.builtin_tools" in refused.value.reason
 
     @pytest.mark.parametrize(
         ("advisor", "allowed"),

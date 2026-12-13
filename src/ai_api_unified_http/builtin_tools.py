@@ -268,23 +268,34 @@ def file_search_store_names(engine: str | None) -> list[str]:
     )
 
 
-# What a deployment allows when its models.json cannot be read: no tool.
+# What a deployment allows when its models.json sets no policy: no tool.
 _DENY_ALL: Final[AIBuiltinToolPolicy] = AIBuiltinToolPolicy(deny=["*"])
+_NO_POLICY: Final[str] = "models.json sets no completions.builtin_tools"
+
+
+def _deployment_section() -> AIBuiltinToolPolicy | None:
+    """The deployment's `completions.builtin_tools`, or None without one.
+
+    None too when models.json is unset or cannot be read.
+    """
+    from .clients import deployment_models_config
+
+    config: Any = deployment_models_config()
+    completions: Any = getattr(config, "completions", None)
+    section: Any = getattr(completions, "builtin_tools", None)
+    return section if isinstance(section, AIBuiltinToolPolicy) else None
 
 
 def deployment_policy() -> AIBuiltinToolPolicy:
     """The deployment's built-in tool policy, from its models.json.
 
-    A model profile's call is held to it. When the deployment's models.json
-    is unset or cannot be read, the policy denies every tool, so a profile
-    call is never let through on a file the service could not check.
+    The library reads a missing section as allowing every tool. The service
+    reads it, and a models.json that is unset or cannot be read, as allowing
+    none: tools are billed and what they read skips the input guardrails, so
+    they stay off until a deployment opens them.
     """
-    from .clients import deployment_models_config
-
-    config: Any = deployment_models_config()
-    if config is None:
-        return _DENY_ALL
-    return config.builtin_tool_policy
+    section: AIBuiltinToolPolicy | None = _deployment_section()
+    return _DENY_ALL if section is None else section
 
 
 def log_builtin_tools_config() -> None:
@@ -296,7 +307,9 @@ def log_builtin_tools_config() -> None:
     servers: dict[str, McpServer] = mcp_servers()
     stores: dict[str, dict[str, tuple[str, ...]]] = file_search_stores()
     policy: AIBuiltinToolPolicy = deployment_policy()
-    if "*:*" in policy.deny:
+    if _deployment_section() is None:
+        logger.info("built-in tools: none allowed (%s)", _NO_POLICY)
+    elif "*:*" in policy.deny:
         logger.info(
             "built-in tools: none allowed (completions.builtin_tools denies '*')"
         )
@@ -439,6 +452,16 @@ def requested_builtin_tools(
     """
     if not entries:
         return None
+    if not profile and _deployment_section() is None:
+        # The library would read the missing section as allowing every tool.
+        kind_first: str = _kind_of(entries[0])
+        raise AiBuiltinToolDeniedError(
+            f"This deployment does not allow the built-in tool {kind_first}: "
+            f"its {_NO_POLICY}.",
+            engine=tool_engine(client) or "",
+            kind=kind_first,
+            reason=_NO_POLICY,
+        )
     if pins_first_model(entries, profile=profile):
         _require_one_model(client, profile=profile)
     engine: str | None = tool_engine(client)
@@ -688,7 +711,11 @@ def _mcp_options(entry: BuiltinTool) -> dict[str, Any]:
     wanted: Any = (entry.options or {}).get("allowed_tools")
     if wanted is None:
         options["allowed_tools"] = list(server.allowed_tools)
-    elif not isinstance(wanted, list) or not set(wanted) <= set(server.allowed_tools):
+    elif (
+        not isinstance(wanted, list)
+        or not all(isinstance(name, str) for name in wanted)
+        or not set(wanted) <= set(server.allowed_tools)
+    ):
         raise _bad(
             f"MCP server {server.name!r} allows only "
             f"{', '.join(server.allowed_tools)}."

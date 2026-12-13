@@ -74,9 +74,15 @@ _SANDBOX_TYPES: Final[frozenset[str]] = frozenset(
 _SHELL_CALL: Final[str] = "shell_call"
 _ENVIRONMENT: Final[str] = "environment"
 # Fields that hold a tool call's arguments, as the caller's tool defines them.
-_ARGUMENT_KEYS: Final[frozenset[str]] = frozenset({"input", "args", "arguments"})
+_ARGUMENT_KEYS: Final[frozenset[str]] = frozenset(
+    {"input", "args", "arguments", "action"}
+)
 # Keeps a sandbox seal from ever matching a user token's signature.
-_DOMAIN: Final[bytes] = b"ai-api-unified-http sandbox id v1\x00"
+# v2 binds the seal to where the id sits, so it cannot be moved elsewhere.
+_DOMAIN: Final[bytes] = b"ai-api-unified-http sandbox id v2\x00"
+# Where an id sits: on an assistant message (Claude's), or in an OpenAI object.
+_ON_ASSISTANT: Final[bytes] = b"assistant"
+_IN_OPENAI_ITEM: Final[bytes] = b"openai"
 
 logger: Final[logging.Logger] = logging.getLogger(__name__)
 
@@ -94,10 +100,11 @@ def sandbox_ids_kept() -> bool:
     return bool(signing_keys())
 
 
-def _seal(key: bytes, caller: str, container_id: str) -> str:
-    """The seal for one caller's sandbox id under one key."""
-    message: bytes = (
-        _DOMAIN + caller.encode("utf-8") + b"\x00" + container_id.encode("utf-8")
+def _seal(key: bytes, caller: str, on_assistant: bool, container_id: str) -> str:
+    """The seal for one caller's sandbox id, where it sits, under one key."""
+    place: bytes = _ON_ASSISTANT if on_assistant else _IN_OPENAI_ITEM
+    message: bytes = b"\x00".join(
+        (_DOMAIN + caller.encode("utf-8"), place, container_id.encode("utf-8"))
     )
     return hmac.new(key, message, sha256).hexdigest()
 
@@ -108,6 +115,9 @@ def _read(item: Any) -> bool:
         return False
     role: Any = item.get("role")
     kind: Any = item.get("type")
+    if not isinstance(role, str | None) or not isinstance(kind, str | None):
+        # Malformed: read it, and let the library refuse its shape.
+        return True
     if role in _CALLER_ROLES:
         return kind not in _PLAIN_TYPES
     return not (role is None and kind in _CALLER_TYPES)
@@ -117,10 +127,11 @@ def _at_sandbox(node: Node, top: bool, action: Action) -> Node:
     """Apply `action` where a provider reads a sandbox id, and nowhere else."""
     if top and node.get("role") == _ASSISTANT:
         return action(node, True)
-    if node.get("type") in _SANDBOX_TYPES:
+    kind: Any = node.get("type")
+    if isinstance(kind, str) and kind in _SANDBOX_TYPES:
         return action(node, False)
     environment: Any = node.get(_ENVIRONMENT)
-    if node.get("type") == _SHELL_CALL and isinstance(environment, dict):
+    if kind == _SHELL_CALL and isinstance(environment, dict):
         return {**node, _ENVIRONMENT: action(environment, False)}
     return node
 
@@ -186,7 +197,7 @@ def seal_sandbox_ids(
         return {
             **rest,
             CONTAINER_ID_KEY: container_id,
-            SEAL_KEY: _seal(keys[0], caller, container_id),
+            SEAL_KEY: _seal(keys[0], caller, on_assistant, container_id),
         }
 
     return _each_entry(messages, seal)
@@ -223,7 +234,9 @@ def verified_sandbox_ids(
             container_id is not None
             and isinstance(seal, str)
             and any(
-                hmac.compare_digest(_seal(key, caller, container_id), seal)
+                hmac.compare_digest(
+                    _seal(key, caller, on_assistant, container_id), seal
+                )
                 for key in keys
             )
         ):
