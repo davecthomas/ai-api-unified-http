@@ -466,6 +466,11 @@ async def _completion_as_turn(
         [{"type": "text", "text": request.prompt}, *media] if media else request.prompt
     )
     messages: list[dict[str, Any]] = [{"role": "user", "content": content}]
+    # The prompt call gives a completion without one the library's default;
+    # an empty one is refused by Bedrock's Converse ("system[0].text").
+    system_prompt: str = (
+        request.system_prompt or AICompletionsPromptParamsBase.DEFAULT_SYSTEM_PROMPT
+    )
     call_kwargs: dict[str, Any] = {
         "max_response_tokens": request.max_response_tokens,
         "request_timeout_seconds": request.request_timeout_seconds,
@@ -479,7 +484,7 @@ async def _completion_as_turn(
             # An error before the first event is answered as a buffered one.
             events: AsyncIterator[Any] = await peek_first_event(
                 client.asend_conversation_streaming(
-                    request.system_prompt or "", messages, **call_kwargs
+                    system_prompt, messages, **call_kwargs
                 )
             )
         except ValueError as error:
@@ -491,7 +496,7 @@ async def _completion_as_turn(
         )
     try:
         turn: AITurnResult = await client.asend_conversation(
-            request.system_prompt or "", messages, **call_kwargs
+            system_prompt, messages, **call_kwargs
         )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error

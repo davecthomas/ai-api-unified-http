@@ -983,6 +983,15 @@ class TestCompletions:
         ]
         assert messages == [{"role": "user", "content": body["prompt"]}]
 
+    def test_a_completion_without_a_system_prompt_gets_the_default(
+        self, client: TestClient, pooled: MagicMock, fake_client: MagicMock
+    ) -> None:
+        """As on the prompt call; Bedrock's Converse refuses an empty one."""
+        response = client.post(COMPLETIONS, json=_completion(["web_search"]))
+        assert response.status_code == 200, response.text
+        system: str = fake_client.asend_conversation.call_args.args[0]
+        assert system == "You are a helpful assistant."
+
     def test_a_completion_without_tools_keeps_the_prompt_call(
         self, client: TestClient, pooled: MagicMock, fake_client: MagicMock
     ) -> None:
