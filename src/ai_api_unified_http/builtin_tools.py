@@ -753,8 +753,9 @@ def _mcp_options(entry: BuiltinTool) -> dict[str, Any]:
     """The options for the MCP server an entry names.
 
     Raises:
-        HTTPException: 400 for a server the deployment does not name, or
-            tools beyond the ones it allows on that server.
+        HTTPException: 400 for a server the deployment does not name, an
+            allowed_tools that is not a non-empty list of names, or tools
+            beyond the ones the server allows.
     """
     servers: dict[str, McpServer] = mcp_servers()
     server: McpServer | None = servers.get(entry.server or "")

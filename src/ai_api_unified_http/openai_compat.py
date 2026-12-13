@@ -96,7 +96,12 @@ from .run_grants import (
     run_grant_store,
 )
 from .sandbox_ids import SandboxIdError, verified_sandbox_ids
-from .streaming import SSE_HEADERS, SSE_MEDIA_TYPE, iterate_in_one_context
+from .streaming import (
+    SSE_HEADERS,
+    SSE_MEDIA_TYPE,
+    iterate_in_one_context,
+    stream_error_detail,
+)
 from .tool_results import (
     InvalidToolResultError,
     shape_tool_results,
@@ -1328,7 +1333,7 @@ async def _turn_stream(
     except Exception as error:  # noqa: BLE001 - the status line is already sent
         logger.warning("openai-compatible turn stream failed: %s", type(error).__name__)
         yield "data: " + json.dumps(
-            openai_error_body(502, f"The stream failed: {type(error).__name__}.")
+            openai_error_body(502, stream_error_detail(error, "The stream"))
         ) + "\n\n"
         return
     yield _DONE

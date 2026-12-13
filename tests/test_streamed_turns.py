@@ -18,6 +18,7 @@ import pytest
 from ai_api_unified import (
     AIConversationStreamEvent,
     AIFinishReason,
+    AiProviderRequestError,
     AITokenUsage,
     AIToolCall,
     AITurnResult,
@@ -163,6 +164,26 @@ class TestNativeTurn:
         assert events[-1][1]["error"] == "stream_failed"
         # The type only, never the message, which can quote the prompt.
         assert "boom" not in events[-1][1]["detail"]
+
+    def test_a_provider_failure_after_output_says_what_it_was(
+        self, client: TestClient, pooled: None, fake_client: MagicMock
+    ) -> None:
+        """From library 4.16.0 every engine can fail after text, as Claude
+        could: a stream cut short, a tool call stopped partway. The detail
+        is the provider's message, as the buffered error body has it."""
+
+        async def _cut_short(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+            yield AIConversationStreamEvent(text="hello")
+            raise AiProviderRequestError(
+                "The stream ended before the turn finished.", status_code=None
+            )
+
+        fake_client.asend_conversation_streaming = _cut_short
+        events = _events(client.post("/v1/conversations/turn", json=TURN_BODY).text)
+        assert events[-1][0] == "error"
+        assert events[-1][1]["error"] == "stream_failed"
+        assert events[-1][1]["detail"] == "The stream ended before the turn finished."
+        assert events[-1][1]["chunks_delivered"] == 1
 
     def test_output_guardrails_keep_it_buffered_and_checked(
         self, client: TestClient, pooled: None, fake_client: MagicMock

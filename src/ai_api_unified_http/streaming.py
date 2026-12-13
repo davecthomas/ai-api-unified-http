@@ -39,6 +39,7 @@ from ai_api_unified import (
     AIRequestCostReport,
     request_cost_scope,
 )
+from ai_api_unified.ai_provider_exceptions import AiProviderError
 from starlette.concurrency import run_in_threadpool
 
 from .errors import guardrail_block_detail
@@ -124,6 +125,20 @@ def stream_error_code(error: BaseException) -> str:
     if isinstance(error, AiProviderTurnPausedError):
         return "turn_paused"
     return "stream_failed"
+
+
+def stream_error_detail(error: BaseException, what: str) -> str:
+    """The detail of a stream's `error` event.
+
+    A provider failure says what it is, as its buffered error body does. From
+    library 4.16.0 every engine streams a turn as the model writes it, so one
+    (a stream cut short, a tool call stopped partway) can follow text on any
+    of them. Any other failure names only its type: its message is the
+    service's own.
+    """
+    if isinstance(error, AiProviderError):
+        return str(error)
+    return f"{what} failed: {type(error).__name__}."
 
 
 async def sse_from_sync_iterator(

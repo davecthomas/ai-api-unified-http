@@ -191,6 +191,8 @@ from .streaming import (
     guardrail_block_detail,
     sse_from_sync_iterator,
     sse_job_progress,
+    stream_error_code,
+    stream_error_detail,
 )
 from .tool_results import (
     InvalidToolResultError,
@@ -564,8 +566,8 @@ async def _streamed_document_completion(
         yield format_sse(
             EVENT_ERROR,
             {
-                "error": "stream_failed",
-                "detail": f"The completion failed: {type(error).__name__}.",
+                "error": stream_error_code(error),
+                "detail": stream_error_detail(error, "The completion"),
                 "engine": request.engine,
                 "chunks_delivered": chunk_count,
             },
@@ -1652,8 +1654,8 @@ async def _streamed_turn(
         yield format_sse(
             EVENT_ERROR,
             {
-                "error": "stream_failed",
-                "detail": f"The turn failed: {type(error).__name__}.",
+                "error": stream_error_code(error),
+                "detail": stream_error_detail(error, "The turn"),
                 "engine": engine,
                 "chunks_delivered": chunk_count,
             },
