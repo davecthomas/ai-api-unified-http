@@ -37,6 +37,7 @@ from turn_stream_fake import wire_turn_stream
 from ai_api_unified_http.app import create_app
 from ai_api_unified_http.builtin_tools import (
     BUILTIN_TOOLS_ENV,
+    builtin_tool_fields,
     enabled_builtin_tools,
     requested_builtin_tools,
     with_builtin_fee,
@@ -44,6 +45,7 @@ from ai_api_unified_http.builtin_tools import (
 from ai_api_unified_http.schemas import BuiltinToolKind, BuiltinToolOption
 
 COMPLETIONS: str = "/v1/completions"
+STRUCTURED: str = "/v1/structured"
 TURN: str = "/v1/conversations/turn"
 MODELS: str = "/v1/models"
 
@@ -246,6 +248,39 @@ class TestRefusals:
         )
         assert response.status_code == 400
         assert reason in response.json()["detail"]
+        pooled.assert_not_called()
+
+    @pytest.mark.parametrize("field", ["allowed_domains", "blocked_domains"])
+    def test_an_empty_domain_list_is_refused(
+        self, client: TestClient, pooled: MagicMock, offered: None, field: str
+    ) -> None:
+        # The library reads an empty list as no filter: an empty allow list
+        # would search everywhere.
+        response = client.post(
+            COMPLETIONS,
+            json={
+                "engine": "claude",
+                "prompt": "hi",
+                "builtin_tools": [{"kind": "web_fetch", field: []}],
+            },
+        )
+        assert response.status_code == 422
+        pooled.assert_not_called()
+
+    def test_structured_output_refuses_rather_than_ignores_them(
+        self, client: TestClient, pooled: MagicMock, offered: None
+    ) -> None:
+        response = client.post(
+            STRUCTURED,
+            json={
+                "engine": "claude",
+                "prompt": "latest release?",
+                "response_schema": {"type": "object"},
+                "builtin_tools": ["web_search"],
+            },
+        )
+        assert response.status_code == 400
+        assert "runs no built-in tools" in response.json()["detail"]
         pooled.assert_not_called()
 
     def test_a_max_uses_below_one_is_a_validation_error(
@@ -586,6 +621,76 @@ class TestModelCapabilities:
 
 
 class TestTheFee:
+    @staticmethod
+    def _item(
+        call_id: str,
+        uses: dict[str, int],
+        fee: str | None,
+        *,
+        served: bool = False,
+        model: str = "claude-sonnet-5-5",
+        outcome: str = "ok",
+        role: str = "attempt",
+    ) -> AIRequestCostLineItem:
+        return AIRequestCostLineItem(
+            call_id=call_id,
+            provider="anthropic",
+            provider_engine="claude",
+            model=model,
+            operation="asend_conversation",
+            role=role,
+            outcome=outcome,
+            served=served,
+            builtin_tool_uses=uses,
+            builtin_tool_usd=Decimal(fee) if fee is not None else None,
+        )
+
+    def _fee(self, items: list[AIRequestCostLineItem]) -> str | None:
+        report: AIRequestCostReport = _report(SEARCH_FEE).model_copy(
+            update={"calls": items}
+        )
+        turn: AITurnResult = _searched_turn().model_copy(update={"cost": report})
+        return builtin_tool_fields(turn)["builtin_tool_usd"]
+
+    def test_a_resumed_turn_counts_every_resumes_fee(self) -> None:
+        # Claude resumes a paused turn as further calls, and only the last
+        # is marked served, while the turn's uses add up all of them.
+        assert (
+            self._fee(
+                [
+                    self._item("c1", {"web_search": 1}, "0.01"),
+                    self._item("c2", {"web_search": 1}, "0.01"),
+                    self._item("c3", {}, None, served=True),
+                ]
+            )
+            == "0.02"
+        )
+
+    def test_a_failed_attempt_and_another_model_are_not_the_answers(
+        self,
+    ) -> None:
+        assert (
+            self._fee(
+                [
+                    self._item("c1", {"web_search": 3}, "0.03", model="other"),
+                    self._item("c2", {"web_search": 1}, "0.01", outcome="error"),
+                    self._item("c3", {"web_search": 1}, "0.01", served=True),
+                ]
+            )
+            == "0.01"
+        )
+
+    def test_an_unpriced_resume_makes_the_fee_unknown(self) -> None:
+        assert (
+            self._fee(
+                [
+                    self._item("c1", {"web_search": 1}, None),
+                    self._item("c2", {"web_search": 1}, "0.01", served=True),
+                ]
+            )
+            is None
+        )
+
     def test_no_uses_leave_the_cost_alone(self) -> None:
         fields: dict[str, Any] = {"builtin_tool_uses": {}, "builtin_tool_usd": None}
         assert with_builtin_fee("0.01", fields) == "0.01"

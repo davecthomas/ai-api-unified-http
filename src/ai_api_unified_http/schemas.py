@@ -323,6 +323,7 @@ class BuiltinTool(BaseModel):
     )
     allowed_domains: list[str] | None = Field(
         default=None,
+        min_length=1,
         max_length=MAX_BUILTIN_TOOL_DOMAINS,
         description=(
             "Only these domains are searched or fetched. Bare domains such "
@@ -332,8 +333,12 @@ class BuiltinTool(BaseModel):
     )
     blocked_domains: list[str] | None = Field(
         default=None,
+        min_length=1,
         max_length=MAX_BUILTIN_TOOL_DOMAINS,
-        description="These domains are never searched or fetched.",
+        description=(
+            "These domains are never searched or fetched. Neither list may be "
+            "empty: an empty allow list would mean no filter at all."
+        ),
     )
 
 
@@ -446,6 +451,15 @@ class StructuredRequest(EngineSelection, TaggedRequest):
     fallback: bool = Field(default=True, description=FALLBACK_DESCRIPTION)
     retry_policy: Literal["default", "none"] | None = Field(
         default=None, description=RETRY_POLICY_DESCRIPTION
+    )
+    builtin_tools: list[BuiltinToolKind | BuiltinTool] | None = Field(
+        default=None,
+        description=(
+            "Not taken here, and a request that sets it is a 400: the library "
+            "runs no built-in tool on a structured call. Search with "
+            "/v1/completions or /v1/conversations/turn, then pass the answer "
+            "here. Accepted as a field so it is refused, not silently ignored."
+        ),
     )
 
 

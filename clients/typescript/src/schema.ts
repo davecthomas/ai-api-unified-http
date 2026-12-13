@@ -1211,7 +1211,7 @@ export interface components {
             allowed_domains?: string[] | null;
             /**
              * Blocked Domains
-             * @description These domains are never searched or fetched.
+             * @description These domains are never searched or fetched. Neither list may be empty: an empty allow list would mean no filter at all.
              */
             blocked_domains?: string[] | null;
             /**
@@ -2748,6 +2748,11 @@ export interface components {
         };
         /** StructuredRequest */
         StructuredRequest: {
+            /**
+             * Builtin Tools
+             * @description Not taken here, and a request that sets it is a 400: the library runs no built-in tool on a structured call. Search with /v1/completions or /v1/conversations/turn, then pass the answer here. Accepted as a field so it is refused, not silently ignored.
+             */
+            builtin_tools?: (("web_search" | "web_fetch") | components["schemas"]["BuiltinTool"])[] | null;
             /**
              * Engine
              * @description Completions engine token, e.g. 'openai', 'claude', 'google-gemini'. On completions, structured output, and conversation turns, 'auto' lets the difficulty router pick the model: the router of the request's model profile, else the deployment's. `model` is then ignored. With no router configured, 'auto' runs on the configured default model. The response names the model that answered and the tier it was placed in.

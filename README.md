@@ -1644,8 +1644,9 @@ curl "$BASE/v1/completions" -H "Authorization: Bearer $KEY" -H "Content-Type: ap
 ```
 
 The options are `max_uses` (at least 1), and `allowed_domains` or
-`blocked_domains` (not both, at most 100 bare domains with no scheme). A kind
-may appear once.
+`blocked_domains` (not both; 1 to 100 bare domains with no scheme). A kind may
+appear once. An empty domain list is refused, because to the provider it
+means no filter at all.
 
 **Off until a deployment turns it on.** `HTTP_BUILTIN_TOOLS` lists the kinds
 the deployment offers, for example `web_search,web_fetch`. Unset offers none,
@@ -1677,9 +1678,9 @@ has. An option is never dropped.
 | `bedrock`: `us.amazon.nova-2-*` | web_search | with_own_tools |
 | `openai` (Chat Completions), Azure OpenAI, Claude on Bedrock | none | |
 
-`/v1/structured` does not take built-in tools: the library refuses them on a
-structured call.
-Search first, then pass the answer to it. A run grant's turns cannot use them
+`/v1/structured` does not take built-in tools, because the library runs none
+on a structured call. It answers `builtin_tools` with a 400 rather than ignore
+it. Search first, then pass the answer to it. A run grant's turns cannot use them
 (403).
 
 **What comes back.** Completions and conversation turns return
@@ -1701,9 +1702,14 @@ response cache.
 it up to five times, and a turn still paused after that comes back with
 `finish_reason: "paused"`. To continue it, send the conversation again with
 that turn's `conversation_token` as the last assistant message and no new
-user message. A completion cannot be continued, so a paused one is a 502 (an
-`error` event named `builtin_tools_paused` on a stream) that points to
-`/v1/conversations/turn`.
+user message. A completion cannot be continued, so a paused one is a 502 that
+points to `/v1/conversations/turn`. On a stream it is an `error` event named
+`builtin_tools_paused`, unless the deployment's output checks serve the stream
+buffered, which answers the same 502.
+
+**PII redaction.** A deployment with the PII redaction middleware on cannot use
+built-in tools: the conversation call refuses redaction, and both routes send
+built-in tools on it.
 
 The OpenAI-compatible routes do not take built-in tools yet;
 `/openai/v1/responses` still refuses a `web_search` tool by name.

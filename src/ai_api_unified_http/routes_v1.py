@@ -1261,6 +1261,16 @@ async def structured(
             status_code=400,
             detail="Provide either prompt or messages.",
         )
+    if request.builtin_tools:
+        # Ignored, it would return an answer that never searched.
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "/v1/structured runs no built-in tools. Search with "
+                "/v1/completions or /v1/conversations/turn, then pass the "
+                "answer here."
+            ),
+        )
 
     scope: ProfileScope | None = await _profile_scope(
         http_request, request.engine, model=request.model

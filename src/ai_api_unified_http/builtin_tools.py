@@ -205,19 +205,53 @@ def builtin_tool_fields(result: Any) -> dict[str, Any]:
             WebSource(url=source.url, title=source.title)
             for source in (sources if isinstance(sources, list) else [])
         ],
-        "builtin_tool_usd": _served_fee(result),
+        "builtin_tool_usd": _answer_fee(result),
     }
 
 
-def _served_fee(result: Any) -> str | None:
-    """The answering call's built-in tool fee, from the request's cost report."""
+def _answer_fee(result: Any) -> str | None:
+    """The built-in tool fee of the calls that produced the answer.
+
+    Read from the request's cost report. A paused Claude turn is resumed as
+    further calls on the same model, and the report marks only the last one
+    served, while the turn's uses and tokens add up all of them. So the fee
+    is summed over the served call and the unbroken run of successful calls
+    on its model just before it. An earlier failed attempt, another model's
+    attempt, or the router's classifier ends the run.
+
+    Returns:
+        str | None: The fee, or None when no tool ran or a call that ran one
+            has no price on record.
+    """
     report: Any = getattr(result, "cost", None)
     calls: Any = getattr(report, "calls", None)
     if not isinstance(calls, list):
         return None
-    served: Any = next((item for item in calls if getattr(item, "served", False)), None)
-    fee: Any = getattr(served, "builtin_tool_usd", None)
-    return str(fee) if fee is not None else None
+    index: int | None = next(
+        (
+            n
+            for n in range(len(calls) - 1, -1, -1)
+            if getattr(calls[n], "served", False)
+        ),
+        None,
+    )
+    if index is None:
+        return None
+    served: Any = calls[index]
+    fees: list[Any] = []
+    for item in reversed(calls[: index + 1]):
+        if item is not served and (
+            item.outcome != served.outcome
+            or item.role != served.role
+            or item.provider_engine != served.provider_engine
+            or item.model != served.model
+        ):
+            break
+        if item.builtin_tool_uses:
+            fees.append(item.builtin_tool_usd)
+    if not fees or any(fee is None for fee in fees):
+        return None
+    return str(sum(fees, Decimal(0)))
 
 
 def with_builtin_fee(usd_cost: str | None, fields: dict[str, Any]) -> str | None:
