@@ -38,6 +38,12 @@ This module adds the checks that are the service's own:
   (code_execution's `container`, shell's `environment`) are refused too:
   the provider key is shared, so another caller's sandbox id would reach its
   files. sandbox_ids.py guards the one a Claude turn carries in history.
+- A call is checked against the one model that serves it. A model
+  profile's call that offers built-in tools, and any call whose tools set
+  `options`, `server` or `store`, runs on its first model with no fallback
+  (pins_first_model), and is refused with no named engine (`auto`) to check.
+- The advisor consults the model its `model` option names, so a user token's
+  model list applies to that model too.
 - A completion has no turn for the caller to answer a tool call on, so it
   refuses a tool the caller would have to run.
 """
@@ -62,6 +68,7 @@ from ai_api_unified.builtin_tools import FROZENSET_POLICY_ENGINES
 from fastapi import HTTPException
 from pydantic import ValidationError
 
+from .sandbox_ids import sandbox_ids_kept
 from .schemas import (
     BUILTIN_TOOL_RESOURCE_PATTERN,
     BuiltinTool,
@@ -78,6 +85,7 @@ MCP_SERVERS_ENV: Final[str] = "HTTP_MCP_SERVERS"
 FILE_SEARCH_STORES_ENV: Final[str] = "HTTP_FILE_SEARCH_STORES"
 
 KIND_MCP: Final[str] = "mcp"
+KIND_ADVISOR: Final[str] = "advisor"
 KIND_FILE_SEARCH: Final[str] = "file_search"
 RUNS_ON_CALLER: Final[str] = "caller"
 ENGINE_GEMINI: Final[str] = "google-gemini"
@@ -94,6 +102,12 @@ _RESOURCE_OPTIONS: Final[dict[str, frozenset[str]]] = {
 _SANDBOX_OPTIONS: Final[dict[str, frozenset[str]]] = {
     "code_execution": frozenset({"container"}),
     "shell": frozenset({"environment"}),
+}
+# Kinds whose sandbox id the provider needs in history to replay a turn. The
+# service lets that id out only sealed for its caller (sandbox_ids.py), so on
+# a deployment with no signing key these are refused.
+_SEALED_SANDBOX_KINDS: Final[dict[str, frozenset[str]]] = {
+    "openai-responses": frozenset({"code_execution"}),
 }
 # Never an option: the provider's tool type is the library's to set.
 _NEVER_OPTIONS: Final[frozenset[str]] = frozenset({"type"})
@@ -251,13 +265,22 @@ def file_search_store_names(engine: str | None) -> list[str]:
     )
 
 
+# What a deployment allows when its models.json cannot be read: no tool.
+_DENY_ALL: Final[AIBuiltinToolPolicy] = AIBuiltinToolPolicy(deny=["*"])
+
+
 def deployment_policy() -> AIBuiltinToolPolicy:
-    """The deployment's built-in tool policy, from its models.json."""
+    """The deployment's built-in tool policy, from its models.json.
+
+    A model profile's call is held to it. When the deployment's models.json
+    is unset or cannot be read, the policy denies every tool, so a profile
+    call is never let through on a file the service could not check.
+    """
     from .clients import deployment_models_config
 
     config: Any = deployment_models_config()
     if config is None:
-        return AIBuiltinToolPolicy()
+        return _DENY_ALL
     return config.builtin_tool_policy
 
 
@@ -315,6 +338,34 @@ def model_specs(client: Any) -> dict[str, AIBuiltinToolSpec]:
     }
 
 
+def pins_first_model(entries: list[str | BuiltinTool] | None, *, profile: bool) -> bool:
+    """Whether a call's built-in tools keep it on its first model.
+
+    The service checks a call against the model that serves it: the
+    deployment's policy on a model profile's call, and each tool's options,
+    MCP server and file store everywhere. A fallback chain could move the
+    call to another model, even another engine, that was not checked, and
+    the library sends an option that model's spec does not list on to the
+    provider unchanged. So such a call runs with no fallback.
+
+    Args:
+        entries: The request's `builtin_tools`.
+        profile: True when the call runs under a model profile.
+
+    Returns:
+        bool: True when the call must not fall back.
+    """
+    if not entries:
+        return False
+    if profile:
+        return True
+    return any(
+        isinstance(entry, BuiltinTool)
+        and bool(entry.options or entry.server or entry.store)
+        for entry in entries
+    )
+
+
 def refuse_on_grant(entries: list[str | BuiltinTool] | None, grant: Any) -> None:
     """Refuse built-in tools on a run grant's turn, before anything is spent.
 
@@ -342,6 +393,7 @@ def requested_builtin_tools(
     *,
     profile: bool,
     one_shot: bool,
+    token: Any = None,
 ) -> tuple[AIBuiltinTool, ...] | None:
     """A request's built-in tools as the library's, once this service allows them.
 
@@ -355,6 +407,8 @@ def requested_builtin_tools(
             document, whose policy is not the deployment's.
         one_shot: True for a completion, which has no turn for a tool call
             the caller must answer.
+        token: The request's user token, whose model list the advisor's
+            model must be on; None without one.
 
     Returns:
         tuple[AIBuiltinTool, ...] | None: The tools, or None for none.
@@ -365,10 +419,14 @@ def requested_builtin_tools(
         HTTPException: 400 for a kind listed twice, an option the model's
             spec does not list or that names a resource, an MCP server or
             file store this deployment does not name, a tool the caller
-            would run on a completion, or a value the library refuses.
+            would run on a completion, a value the library refuses, or a
+            call that must run on one model and has none named to check.
+            403 for an advisor model the user token does not allow.
     """
     if not entries:
         return None
+    if pins_first_model(entries, profile=profile):
+        _require_one_model(client, profile=profile)
     engine: str | None = tool_engine(client)
     specs: dict[str, AIBuiltinToolSpec] = model_specs(client)
     policy: AIBuiltinToolPolicy | None = deployment_policy() if profile else None
@@ -381,9 +439,19 @@ def requested_builtin_tools(
         if (kind, resource) in seen:
             raise _bad(f"{kind!r} is listed twice.")
         seen.add((kind, resource))
+        if kind in _SEALED_SANDBOX_KINDS.get(engine or "", frozenset()) and (
+            not sandbox_ids_kept()
+        ):
+            raise _bad(
+                f"{kind!r} on {engine} keeps its sandbox in the conversation, "
+                "and this deployment has no HTTP_USER_TOKEN_SECRETS to seal it "
+                "to its caller with."
+            )
         spec: AIBuiltinToolSpec | None = _call_spec(client, specs, kind)
         options: dict[str, Any] = _caller_options(entry, spec)
         options.update(_resource_options(entry, engine, profile=profile))
+        if kind == KIND_ADVISOR:
+            _require_token_allows_advisor(token, engine, options)
         tool: AIBuiltinTool = _library_tool(entry, options)
         if policy is not None:
             _require_deployment_allows(client, policy, tool)
@@ -394,6 +462,49 @@ def requested_builtin_tools(
             )
         tools.append(tool)
     return tuple(tools)
+
+
+def _require_one_model(client: Any, *, profile: bool) -> None:
+    """Refuse a call that must run on one model when it has none to check.
+
+    Raises:
+        HTTPException: 400 for a router (`auto`), a client with no built-in
+            tools to check, or a chain that could still fall back.
+    """
+    chain: bool = (
+        isinstance(client, AiFallbackCompletions) and len(client.candidates) > 1
+    )
+    if chain or tool_engine(client) is None:
+        why: str = (
+            "a model profile's call"
+            if profile
+            else "a call whose tools set options, server or store"
+        )
+        raise _bad(
+            f"{why} is checked against the one model that serves it, so it "
+            "needs a named engine and model, not `auto` routing."
+        )
+
+
+def _require_token_allows_advisor(
+    token: Any, engine: str | None, options: dict[str, Any]
+) -> None:
+    """Hold the advisor's model to the user token's model list.
+
+    Raises:
+        HTTPException: 403 when the token does not allow that model.
+    """
+    model: Any = options.get("model")
+    if token is None or not isinstance(model, str) or engine is None:
+        return
+    if not token.allows_model(engine, model):
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                f"builtin_tools: this user token does not allow the advisor "
+                f"model {engine}:{model}."
+            ),
+        )
 
 
 def _call_spec(
@@ -434,8 +545,11 @@ def _require_deployment_allows(
     serving: Any = _serving(client)
     adapter: Any = getattr(serving, "TOOL_ADAPTER", None)
     if adapter is None:
-        # The library refuses a kind on a client with no built-in tools.
-        return
+        # Nothing to check the policy against, so nothing is let through.
+        raise _bad(
+            f"{tool.kind!r} cannot be checked against this deployment's "
+            "policy on a client with no built-in tools."
+        )
     reason: str | None = adapter.denial_reason(
         policy, tool, str(getattr(serving, "model_name", "") or "")
     )
@@ -454,8 +568,9 @@ def _caller_options(
 ) -> dict[str, Any]:
     """The entry's `options`, each one the model's spec lists.
 
-    A kind missing from the model's whole catalog has no spec here; the
-    library refuses it before any provider call, so its options go nowhere.
+    With no spec to check them against (a kind the model's catalog lacks, or
+    a client with no built-in tools), no option is taken: the library would
+    send an unlisted option on to the provider unchanged.
 
     Raises:
         HTTPException: 400 for an option that names a resource, a typed
@@ -478,7 +593,12 @@ def _caller_options(
             )
         if name in _TYPED_OPTIONS:
             raise _bad(f"set {name} on the entry itself, not in its options.")
-        if spec is not None and spec.option(name) is None:
+        if spec is None:
+            raise _bad(
+                f"{entry.kind!r} has no spec on this model to check {name!r} "
+                "against, so it takes no options here."
+            )
+        if spec.option(name) is None:
             listed: str = ", ".join(
                 option.name
                 for option in spec.options

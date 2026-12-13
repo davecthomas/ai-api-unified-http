@@ -14,8 +14,8 @@ runs the tools; these tests cover what the service adds around that:
 - a completion refuses a tool the caller would run, and maps a refusal and a
   paused run to their own codes, buffered and streamed;
 - a turn returns a caller-run tool as a tool call marked `builtin_tool`;
-- a Claude sandbox id in history survives only for the caller it was issued
-  to;
+- a sandbox id in history survives only for the caller it was issued to;
+- a call checked against one model stays on it;
 - what the tools did (uses, sources, calls and their files, the fee) reaches
   the caller on every path.
 
@@ -41,6 +41,7 @@ from ai_api_unified import (
     AIBuiltinToolKind,
     AIBuiltinToolPolicy,
     AIFactory,
+    AiFallbackCompletions,
     AIFinishReason,
     AiProviderRefusalError,
     AIRequestCostLineItem,
@@ -70,6 +71,7 @@ from ai_api_unified_http.builtin_tools import (
     MCP_SERVERS_ENV,
     builtin_tool_fields,
     deployment_policy,
+    pins_first_model,
     requested_builtin_tools,
     with_builtin_fee,
 )
@@ -77,6 +79,7 @@ from ai_api_unified_http.clients import _unchecked
 from ai_api_unified_http.conversation_token import decode_conversation_token
 from ai_api_unified_http.sandbox_ids import (
     SEAL_KEY,
+    SandboxIdError,
     seal_sandbox_ids,
     verified_sandbox_ids,
 )
@@ -605,14 +608,20 @@ class TestOptions:
         assert "sandbox" in response.json()["detail"]
         openai.asend_conversation.assert_not_called()
 
-    def test_the_route_endpoint_refuses_a_sandbox_too(self, client: TestClient) -> None:
+    @pytest.mark.parametrize(
+        "provider_options",
+        [
+            {"container": "cntr_other"},
+            {"extra_body": {"container": "cntr_other"}},
+            {"extra_body": {"tools": [{"container": {"id": "cntr_other"}}]}},
+        ],
+    )
+    def test_the_route_endpoint_refuses_a_sandbox_too(
+        self, client: TestClient, provider_options: dict[str, Any]
+    ) -> None:
         response = client.post(
             ROUTE,
-            json={
-                "router": {},
-                "prompt": "hi",
-                "provider_options": {"container": "cntr_other"},
-            },
+            json={"router": {}, "prompt": "hi", "provider_options": provider_options},
         )
         assert response.status_code == 400
         assert "sandbox" in response.json()["detail"]
@@ -1134,17 +1143,240 @@ class TestSandboxIds:
         messages: list[dict[str, Any]] = decode_conversation_token(token)["messages"]
         assert "container_id" not in messages[0]
 
-    def test_an_openai_items_own_container_field_is_left_alone(
+    @staticmethod
+    def _openai_turn() -> list[dict[str, Any]]:
+        """An OpenAI turn's output items that name sandbox cntr_1."""
+        return [
+            {"type": "code_interpreter_call", "id": "ci_1", "container_id": "cntr_1"},
+            {
+                "type": "shell_call",
+                "call_id": "sh_1",
+                "environment": {
+                    "type": "container_reference",
+                    "container_id": "cntr_1",
+                },
+            },
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "output_text",
+                        "text": "plot.png",
+                        "annotations": [
+                            {
+                                "type": "container_file_citation",
+                                "container_id": "cntr_1",
+                                "file_id": "cfile_1",
+                            }
+                        ],
+                    }
+                ],
+            },
+        ]
+
+    def test_an_openai_turns_sandbox_is_kept_for_its_caller(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("HTTP_USER_TOKEN_SECRETS", SIGNING_KEY)
-        item: dict[str, Any] = {
-            "type": "code_interpreter_call",
-            "id": "ci_1",
-            "container_id": "cntr_1",
-        }
-        assert seal_sandbox_ids([item], "tests") == [item]
-        assert verified_sandbox_ids([item], "tests") == [item]
+        sealed: list[dict[str, Any]] = seal_sandbox_ids(self._openai_turn(), "tests")
+        assert SEAL_KEY in sealed[0]
+        assert SEAL_KEY in sealed[1]["environment"]
+        assert SEAL_KEY in sealed[2]["content"][0]["annotations"][0]
+        # Back from its caller, every id stands and no seal reaches the library.
+        assert verified_sandbox_ids(sealed, "tests") == self._openai_turn()
+
+    def test_an_openai_turn_sealed_for_another_caller_is_refused(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("HTTP_USER_TOKEN_SECRETS", SIGNING_KEY)
+        sealed: list[dict[str, Any]] = seal_sandbox_ids(self._openai_turn(), "tests")
+        for item in sealed:
+            with pytest.raises(SandboxIdError):
+                verified_sandbox_ids([item], "other")
+
+    def test_an_openai_sandbox_the_caller_wrote_is_refused(
+        self,
+        two_callers: tuple[TestClient, TestClient],
+        pooled: MagicMock,
+        fake_client: MagicMock,
+    ) -> None:
+        owner, _ = two_callers
+        response = owner.post(
+            TURN,
+            json=_turn_body(
+                messages=[
+                    {"role": "user", "content": "plot it"},
+                    {
+                        "type": "code_interpreter_call",
+                        "id": "ci_1",
+                        "container_id": "cntr_someone_else",
+                    },
+                ],
+            ),
+        )
+        assert response.status_code == 400
+        assert "sandbox" in response.json()["detail"]
+        fake_client.asend_conversation.assert_not_called()
+
+    def test_what_the_caller_wrote_is_left_alone(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("HTTP_USER_TOKEN_SECRETS", SIGNING_KEY)
+        history: list[dict[str, Any]] = [
+            {"role": "user", "content": [{"type": "text", "container_id": "mine"}]},
+            {
+                "type": "function_call_output",
+                "call_id": "c",
+                "output": {"container_id": "x"},
+            },
+        ]
+        assert seal_sandbox_ids(history, "tests") == history
+        assert verified_sandbox_ids(history, "tests") == history
+
+    def test_openai_code_execution_needs_a_signing_key(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("HTTP_USER_TOKEN_SECRETS", raising=False)
+        openai: MagicMock = _fake(AIToolAdapterOpenAIResponses, OPENAI_SPECS, "gpt-5.5")
+        with pytest.raises(HTTPException) as refused:
+            requested_builtin_tools(
+                ["code_execution"], openai, profile=False, one_shot=False
+            )
+        assert refused.value.status_code == 400
+        assert "HTTP_USER_TOKEN_SECRETS" in refused.value.detail
+        monkeypatch.setenv("HTTP_USER_TOKEN_SECRETS", SIGNING_KEY)
+        assert requested_builtin_tools(
+            ["code_execution"], openai, profile=False, one_shot=False
+        )
+
+
+class TestOneModel:
+    """A call checked against one model runs on that model only."""
+
+    @staticmethod
+    def _chain(primary: MagicMock) -> MagicMock:
+        chain: MagicMock = MagicMock(spec=AiFallbackCompletions)
+        chain.primary = primary
+        chain.candidates = [object(), object()]
+        chain.capabilities = primary.capabilities
+        return chain
+
+    @staticmethod
+    def _router() -> MagicMock:
+        router: MagicMock = MagicMock()
+        router.TOOL_ADAPTER = None
+        router.capabilities.builtin_tool_specs = dict(CLAUDE_SPECS)
+        return router
+
+    def test_which_calls_stay_on_their_first_model(self) -> None:
+        assert not pins_first_model(None, profile=True)
+        assert not pins_first_model(["web_search"], profile=False)
+        assert not pins_first_model(
+            [BuiltinTool(kind="web_search", max_uses=2)], profile=False
+        )
+        assert pins_first_model(["web_search"], profile=True)
+        assert pins_first_model(
+            [BuiltinTool(kind="text_editor", options={"max_characters": 9})],
+            profile=False,
+        )
+        assert pins_first_model([BuiltinTool(kind="mcp", server="docs")], profile=False)
+        assert pins_first_model(
+            [BuiltinTool(kind="file_search", store="manuals")], profile=False
+        )
+
+    @pytest.mark.parametrize("serving", ["router", "chain"])
+    def test_a_profiles_call_needs_one_model_to_check(
+        self, fake_client: MagicMock, serving: str
+    ) -> None:
+        client: MagicMock = (
+            self._router() if serving == "router" else self._chain(fake_client)
+        )
+        with (
+            patch(
+                "ai_api_unified_http.builtin_tools.deployment_policy",
+                return_value=AIBuiltinToolPolicy(),
+            ),
+            pytest.raises(HTTPException) as refused,
+        ):
+            requested_builtin_tools(
+                ["web_search"], client, profile=True, one_shot=False
+            )
+        assert refused.value.status_code == 400
+        assert "auto" in refused.value.detail
+
+    def test_options_on_a_router_are_refused(self) -> None:
+        with pytest.raises(HTTPException) as refused:
+            requested_builtin_tools(
+                [BuiltinTool(kind="text_editor", options={"max_characters": 9})],
+                self._router(),
+                profile=False,
+                one_shot=False,
+            )
+        assert refused.value.status_code == 400
+
+    def test_options_with_no_spec_to_check_are_refused(
+        self, fake_client: MagicMock
+    ) -> None:
+        with pytest.raises(HTTPException) as refused:
+            requested_builtin_tools(
+                [BuiltinTool(kind="maps", options={"latitude": 1})],
+                fake_client,
+                profile=False,
+                one_shot=False,
+            )
+        assert refused.value.status_code == 400
+        assert "no spec" in refused.value.detail
+
+    @pytest.mark.parametrize(
+        ("builtin", "falls_back"),
+        [
+            (["text_editor"], True),
+            ([{"kind": "text_editor", "options": {"max_characters": 9}}], False),
+        ],
+    )
+    def test_a_turn_with_tool_options_does_not_fall_back(
+        self,
+        client: TestClient,
+        pooled: MagicMock,
+        builtin: list[Any],
+        falls_back: bool,
+    ) -> None:
+        response = client.post(TURN, json=_turn_body(builtin, fallback=True))
+        assert response.status_code == 200, response.text
+        assert pooled.call_args.kwargs["fallback"] is falls_back
+
+    def test_an_unreadable_models_json_allows_no_tool_on_a_profile(self) -> None:
+        with patch(
+            "ai_api_unified_http.clients.deployment_models_config", return_value=None
+        ):
+            policy: AIBuiltinToolPolicy = deployment_policy()
+        assert not policy.is_allowed("claude", "web_search")
+        assert not policy.is_allowed("openai-responses", "code_execution")
+
+    @pytest.mark.parametrize(
+        ("advisor", "allowed"),
+        [("claude-opus-5-5", False), ("claude-sonnet-5-5", True)],
+    )
+    def test_the_advisor_model_is_held_to_the_user_token(
+        self, fake_client: MagicMock, advisor: str, allowed: bool
+    ) -> None:
+        token: MagicMock = MagicMock()
+        token.allows_model.side_effect = (
+            lambda engine, model: f"{engine}:{model}" == "claude:claude-sonnet-5-5"
+        )
+        entry: BuiltinTool = BuiltinTool(kind="advisor", options={"model": advisor})
+        if allowed:
+            assert requested_builtin_tools(
+                [entry], fake_client, profile=False, one_shot=False, token=token
+            )
+            return
+        with pytest.raises(HTTPException) as refused:
+            requested_builtin_tools(
+                [entry], fake_client, profile=False, one_shot=False, token=token
+            )
+        assert refused.value.status_code == 403
+        assert advisor in refused.value.detail
 
 
 class TestTheFee:

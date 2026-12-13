@@ -66,6 +66,22 @@ def _router_config(document: dict[str, Any]) -> AIRouterConfig:
 _SANDBOX_OPTION: Final[str] = "container"
 
 
+def _names_sandbox(value: Any) -> bool:
+    """Whether a provider_options value names a sandbox at any depth.
+
+    The library passes nested sections such as `extra_body` into the
+    provider request, so a `container` there opens the sandbox as well.
+    """
+    if isinstance(value, dict):
+        return any(
+            key == _SANDBOX_OPTION or _names_sandbox(inner)
+            for key, inner in value.items()
+        )
+    if isinstance(value, list):
+        return any(_names_sandbox(inner) for inner in value)
+    return False
+
+
 def _build(config: AIRouterConfig, scope: ProfileScope | None) -> AiRouteClassifier:
     """The classify-only router, on the profile's keys when there is one."""
     if scope is None:
@@ -96,7 +112,7 @@ async def route(http_request: Request, request: RouteRequest) -> RouteResponse:
     default_tier, and `method` says so.
     """
     apply_request_tags(request.tags)
-    if request.provider_options and _SANDBOX_OPTION in request.provider_options:
+    if _names_sandbox(request.provider_options):
         # The library would open that provider sandbox for the call, and the
         # provider key is shared: another caller's id would reach its files.
         raise HTTPException(

@@ -76,6 +76,7 @@ from .builtin_tools import (
     capability_specs,
     file_search_store_names,
     mcp_servers,
+    pins_first_model,
     refuse_on_grant,
     requested_builtin_tools,
     tool_engine,
@@ -116,6 +117,7 @@ from .run_grants import (
     usd_to_picodollars,
 )
 from .sandbox_ids import (
+    SandboxIdError,
     seal_sandbox_ids,
     verified_sandbox_ids,
     without_sandbox_ids,
@@ -1209,11 +1211,21 @@ async def completions(
     scope: ProfileScope | None = await _profile_scope(
         http_request, request.engine, model=request.model
     )
-    client = _client_for(scope, request.engine, request.model, request.fallback)
+    client = _client_for(
+        scope,
+        request.engine,
+        request.model,
+        request.fallback
+        and not pins_first_model(request.builtin_tools, profile=scope is not None),
+    )
     # Checked against the model's specs before any provider call, so a tool
     # the deployment or the model refuses costs nothing.
     builtin_tools: tuple[AIBuiltinTool, ...] | None = requested_builtin_tools(
-        request.builtin_tools, client, profile=scope is not None, one_shot=True
+        request.builtin_tools,
+        client,
+        profile=scope is not None,
+        one_shot=True,
+        token=getattr(http_request.state, "user_token", None),
     )
 
     # A PDF or a text file goes on the conversation call, which takes them as
@@ -1430,7 +1442,11 @@ async def conversation_turn(
             _expand_conversation_tokens(request.messages), caller
         )
         validate_tool_results(messages)
-    except (InvalidConversationTokenError, InvalidToolResultError) as error:
+    except (
+        InvalidConversationTokenError,
+        InvalidToolResultError,
+        SandboxIdError,
+    ) as error:
         # Caller-fixable, and it must fail before the pool is touched so a bad
         # token or tool result costs no provider call.
         raise HTTPException(status_code=400, detail=str(error)) from error
@@ -1447,9 +1463,20 @@ async def conversation_turn(
             )
 
     scope: ProfileScope | None = await _profile_scope(http_request, engine, model=model)
-    client = _client_for(scope, engine, model, request.fallback)
+    # A call checked against one model stays on it: see pins_first_model.
+    client = _client_for(
+        scope,
+        engine,
+        model,
+        request.fallback
+        and not pins_first_model(request.builtin_tools, profile=scope is not None),
+    )
     builtin_tools: tuple[AIBuiltinTool, ...] | None = requested_builtin_tools(
-        request.builtin_tools, client, profile=scope is not None, one_shot=False
+        request.builtin_tools,
+        client,
+        profile=scope is not None,
+        one_shot=False,
+        token=getattr(http_request.state, "user_token", None),
     )
     # Neutral tool results take the shape of the engine that serves the turn.
     messages = shape_tool_results(client, messages)

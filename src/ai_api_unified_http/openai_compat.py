@@ -94,7 +94,7 @@ from .run_grants import (
     picodollars_to_usd,
     run_grant_store,
 )
-from .sandbox_ids import verified_sandbox_ids
+from .sandbox_ids import SandboxIdError, verified_sandbox_ids
 from .streaming import SSE_HEADERS, SSE_MEDIA_TYPE, iterate_in_one_context
 from .tool_results import (
     InvalidToolResultError,
@@ -944,13 +944,17 @@ async def chat_completions(
             param="response_format",
         )
     try:
-        # A token from /v1/conversations/turn can carry a sealed Claude
-        # sandbox id; it is kept only for the caller it was issued to.
+        # A token from /v1/conversations/turn can carry a sealed sandbox id;
+        # it is kept only for the caller it was issued to.
         history = verified_sandbox_ids(
             _expand_conversation_tokens(history), _caller_of(http_request)
         )
         validate_tool_results(history)
-    except (InvalidConversationTokenError, InvalidToolResultError) as error:
+    except (
+        InvalidConversationTokenError,
+        InvalidToolResultError,
+        SandboxIdError,
+    ) as error:
         raise OpenAIRequestError(400, str(error), param="messages") from error
 
     store: RunGrantStore | None = None

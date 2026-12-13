@@ -1674,7 +1674,8 @@ config/models.json`. They are off by default because:
 
 A model profile's document has its own lists. They can narrow the
 deployment's and never widen them: a tool the deployment denies is refused on
-a profile's call too. A run grant's turns cannot use built-in tools at all
+a profile's call too, and when the deployment's models.json cannot be read, a
+profile's call gets no tool. A run grant's turns cannot use built-in tools at all
 (403): web fetch reads any URL the conversation names, which would take the
 run past its sandbox.
 
@@ -1712,9 +1713,19 @@ options this service owns: an MCP server's `server_url`, `server_label` and
 tool's `type`; and the options that name a provider sandbox (`container` on
 `code_execution`, `environment` on `shell`). Every caller shares the
 deployment's provider key, so another caller's sandbox or store id would
-reach that caller's files. A kind is listed once, except `mcp`, once per
+reach that caller's files. A kind the model has no spec for takes no
+options. An `advisor`'s `model` must be on a user token's `models` list, as
+the call's own model must (403). A kind is listed once, except `mcp`, once per
 server. Gemini's tools cannot share a turn with the request's `tools`, and
 `maps` and `file_search` each need a call of their own.
+
+**One model per checked call.** These checks are made against the model that
+serves the call. So a model profile's call that offers built-in tools, and
+any call whose entries set `options`, `server` or `store`, runs on its first
+model with `fallback` off, and `engine: "auto"` cannot make one (400). A call
+that names only kinds and typed fields keeps its fallback chain: the library
+moves it only to a model that has the tools and that the deployment allows
+them on.
 
 **What a model offers.** `GET /v1/models?engine=<engine>&model=<model>`
 reports `capabilities.builtin_tool_specs`: the kinds the model has and this
@@ -1771,7 +1782,8 @@ keepalive comments.
 | 403 `model_denied` | An `advisor`'s `model` is a model the deployment denies. |
 | 403 | A run grant's turn offers a built-in tool. |
 | 400 `invalid_request` | The model lacks the kind or a typed option, or a completion's model asked the caller to run a tool. |
-| 400 | An option or name this section refuses, or a caller-run tool on a completion. `detail` says which. |
+| 403 | An `advisor`'s `model` is not on the user token's `models` list. |
+| 400 | An option or name this section refuses, a caller-run tool on a completion, a call that must run on one model routed with `auto`, OpenAI `code_execution` on a deployment without `HTTP_USER_TOKEN_SECRETS`, or a history naming a sandbox that was not issued to the caller. `detail` says which. |
 | 422 | A field the request schema refuses: an unknown kind or entry field, an empty domain list. |
 | 422 `provider_refused` | The model declined a completion. |
 | 502 `turn_paused` | A completion's tool run was still paused after the library's resumes (below). |
@@ -1794,18 +1806,24 @@ are still counted. The cost events name those kinds in
 `builtin_tool_unpriced`. A call that offers a built-in tool is never answered
 from the response cache.
 
-**Long runs and sandboxes on Claude.** Anthropic can pause a long tool run.
+**Long runs and sandboxes.** Anthropic can pause a long tool run.
 The library resumes it up to five times, and a turn still paused after that
 comes back with `finish_reason: "paused"`. To continue it, send the
 conversation again with that turn's `conversation_token` as the last
 assistant message, no new user message, and the same `builtin_tools`. A turn
 that ran code keeps its sandbox, and its files, for later turns. Every caller
-shares the provider key, so the sandbox id in a `conversation_token` is
+shares the provider key, so each sandbox id in a `conversation_token` is
 sealed for the caller it was issued to (HMAC under `HTTP_USER_TOKEN_SECRETS`)
-and works only for that caller; any other sandbox id in a history is
-dropped. A deployment without `HTTP_USER_TOKEN_SECRETS` keeps no sandbox
-between turns. A completion cannot be continued, so a paused one is a 502
-`turn_paused` that points to `/v1/conversations/turn`.
+and works only for that caller: the Claude assistant message's
+`container_id`, and on OpenAI the `container_id` of a `code_interpreter_call`,
+a hosted `shell_call`'s environment and a cited container file. Any other
+sandbox id on a Claude assistant message is dropped, and the next turn starts
+a fresh sandbox. Any other sandbox id in an OpenAI item makes the history a
+400, since OpenAI needs it to replay the item. A deployment without
+`HTTP_USER_TOKEN_SECRETS` keeps no Claude sandbox between turns and refuses
+OpenAI `code_execution`. `/v1/route` refuses a `provider_options` that names
+a `container` at any depth. A completion cannot be continued, so a paused one
+is a 502 `turn_paused` that points to `/v1/conversations/turn`.
 
 **Amazon Nova.** Web search runs in US regions only, on a US inference
 profile (`us.amazon.nova-2-lite-v1:0`). Nova can spend its token limit on
