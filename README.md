@@ -1767,7 +1767,12 @@ use either: they belong to the deployment's own provider keys.
 like any tool call, with a `tool_result` on the next turn. An MCP call on
 `openai-responses` with `"options": {"require_approval": "always"}` arrives
 the same way, marked `mcp`; answer it with `{"approve": true}`. A completion
-has no turn to answer on, so it refuses those tools with a 400.
+has no turn to answer on, so it refuses those tools with a 400, before any
+provider call. `shell`, `text_editor`, `memory` and `apply_patch` run on the
+caller on every engine that has them, so a completion refuses them under
+`auto` and behind a fallback chain too; only options that move one to the
+provider (OpenAI's `shell` with an `environment`) let it through, on the one
+model they are checked against.
 
 **What comes back.** Completions and turns return `builtin_tool_uses` (uses
 by kind), `sources` (the pages the answer cites, each once; on Gemini the
@@ -1838,7 +1843,9 @@ is a 502 `turn_paused` that points to `/v1/conversations/turn`.
 and the items that answer a call in it. It may not hold an item that would
 change the request rather than replay it: `additional_tools`,
 `item_reference`, `configuration_update` and any other type a response does
-not return are a 400, and so is a typed item with the `assistant` role. A
+not return are a 400, and so is a typed item with the `assistant` role, and
+an entry without a `type` that has no `role` or carries an `id` (OpenAI reads
+one as an `item_reference`). A
 `tool_search_output`, whether the caller wrote it or a tool result answering
 a `tool_search_call` became one, may load only `function` and `custom` tools
 and namespaces of them. The library sends history to OpenAI as written, so

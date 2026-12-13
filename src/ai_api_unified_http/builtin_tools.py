@@ -64,7 +64,10 @@ from ai_api_unified import (
     AIBuiltinToolSpec,
     AiFallbackCompletions,
 )
-from ai_api_unified.builtin_tools import FROZENSET_POLICY_ENGINES
+from ai_api_unified.builtin_tools import (
+    FROZENSET_POLICY_ENGINES,
+    normalize_builtin_tools,
+)
 from fastapi import HTTPException
 from pydantic import ValidationError
 
@@ -88,6 +91,12 @@ KIND_MCP: Final[str] = "mcp"
 KIND_ADVISOR: Final[str] = "advisor"
 KIND_FILE_SEARCH: Final[str] = "file_search"
 RUNS_ON_CALLER: Final[str] = "caller"
+# Kinds that run on the caller by default on every engine that has them
+# (library 4.15.0). Only options move one to the provider (OpenAI's shell
+# with an `environment`), and options keep a call on its first model.
+_CALLER_RUN_KINDS: Final[frozenset[str]] = frozenset(
+    {"shell", "text_editor", "memory", "apply_patch"}
+)
 ENGINE_GEMINI: Final[str] = "google-gemini"
 
 # Options that name a resource. The service fills them from its settings and
@@ -462,7 +471,8 @@ def requested_builtin_tools(
             kind=kind_first,
             reason=_NO_POLICY,
         )
-    if pins_first_model(entries, profile=profile):
+    pinned: bool = pins_first_model(entries, profile=profile)
+    if pinned:
         _require_one_model(client, profile=profile)
     engine: str | None = tool_engine(client)
     specs: dict[str, AIBuiltinToolSpec] = model_specs(client)
@@ -472,7 +482,8 @@ def requested_builtin_tools(
     for raw in entries:
         entry: BuiltinTool = BuiltinTool(kind=raw) if isinstance(raw, str) else raw
         kind: str = entry.kind
-        resource: str | None = entry.server or entry.store
+        # Only MCP repeats, once per server; the library refuses any other.
+        resource: str | None = entry.server if kind == KIND_MCP else None
         if (kind, resource) in seen:
             raise _bad(f"{kind!r} is listed twice.")
         seen.add((kind, resource))
@@ -492,13 +503,44 @@ def requested_builtin_tools(
         tool: AIBuiltinTool = _library_tool(entry, options)
         if policy is not None:
             _require_deployment_allows(client, policy, tool)
-        if one_shot and spec is not None and _needs_caller(client, tool, spec):
+        if one_shot and (
+            (spec is not None and _needs_caller(client, tool, spec))
+            # Unpinned, another model in the chain, or the one `auto`
+            # picks, may serve it, and it runs on the caller there.
+            or (not pinned and kind in _CALLER_RUN_KINDS)
+        ):
             raise _bad(
                 f"{kind!r} needs the caller to run it or approve it, and a "
                 "completion has no turn for that. Use /v1/conversations/turn."
             )
         tools.append(tool)
+    _require_library_accepts(client, tuple(tools))
     return tuple(tools)
+
+
+def _require_library_accepts(client: Any, tools: tuple[AIBuiltinTool, ...]) -> None:
+    """Build the serving model's request for the tools, and drop it.
+
+    The library refuses some values only while it builds the call (an option
+    value the provider does not take, a kind listed twice), and a refusal
+    there reached the caller as a 500 on a turn. Built here, it is a 400.
+
+    Raises:
+        HTTPException: 400 with the library's reason, tokens taken out.
+    """
+    serving: Any = _serving(client)
+    adapter: Any = getattr(serving, "TOOL_ADAPTER", None)
+    try:
+        checked: tuple[AIBuiltinTool, ...] = normalize_builtin_tools(list(tools))
+        if adapter is not None:
+            adapter.builtin_request(checked, str(getattr(serving, "model_name", "")))
+    except ValueError as error:
+        if isinstance(error, AiBuiltinToolDeniedError):
+            raise
+        reason: str = str(error)
+        for tool in tools:
+            reason = _redacted(reason, dict(tool.options))
+        raise _bad(reason) from None
 
 
 def _require_one_model(client: Any, *, profile: bool) -> None:

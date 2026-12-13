@@ -44,6 +44,7 @@ from ai_api_unified import (
     AIFactory,
     AiFallbackCompletions,
     AIFinishReason,
+    AiModelDeniedError,
     AiProviderRefusalError,
     AIRequestCostLineItem,
     AIRequestCostReport,
@@ -641,6 +642,35 @@ class TestOptions:
         assert "sandbox" in response.json()["detail"]
 
 
+def test_a_kind_other_than_mcp_is_listed_once(fake_client: MagicMock) -> None:
+    """The library refuses a repeat, which reached a turn as a 500."""
+    with pytest.raises(HTTPException) as refused:
+        requested_builtin_tools(
+            [
+                BuiltinTool(kind="web_search", max_uses=1),
+                BuiltinTool(kind="web_search", max_uses=2),
+            ],
+            fake_client,
+            profile=False,
+            one_shot=False,
+        )
+    assert refused.value.status_code == 400
+    assert "twice" in refused.value.detail
+
+
+def test_a_value_the_library_refuses_is_a_400(fake_client: MagicMock) -> None:
+    """Refused while the library builds the call, it was a 500 on a turn."""
+    with pytest.raises(HTTPException) as refused:
+        requested_builtin_tools(
+            [BuiltinTool(kind="tool_search", options={"variant": "bogus"})],
+            fake_client,
+            profile=False,
+            one_shot=False,
+        )
+    assert refused.value.status_code == 400
+    assert "bogus" in refused.value.detail
+
+
 class TestMcpServersAndStores:
     @pytest.mark.parametrize(
         "wanted", [[["search"]], []], ids=["not names", "empty, read as no filter"]
@@ -982,6 +1012,36 @@ class TestCompletions:
             1
         ]
         assert messages == [{"role": "user", "content": body["prompt"]}]
+
+    def test_a_denied_advisor_model_stays_a_403(
+        self, client: TestClient, pooled: MagicMock, fake_client: MagicMock
+    ) -> None:
+        fake_client.asend_conversation.side_effect = AiModelDeniedError(
+            "denied", engine="claude", model="claude-opus-5-5", reason="denied"
+        )
+        response = client.post(
+            COMPLETIONS,
+            json=_completion(
+                [{"kind": "advisor", "options": {"model": "claude-opus-5-5"}}]
+            ),
+        )
+        assert response.status_code == 403, response.text
+        assert response.json()["error"] == "model_denied"
+
+    @pytest.mark.parametrize("kind", ["shell", "memory", "text_editor", "apply_patch"])
+    def test_a_caller_run_kind_is_refused_whatever_model_serves(
+        self, client: TestClient, kind: str
+    ) -> None:
+        """Under `auto` the serving model, and so its spec, is not known."""
+        router: MagicMock = _fake(None, {}, "auto")
+        with patch(
+            "ai_api_unified_http.routes_v1.get_completions_client",
+            return_value=router,
+        ):
+            response = client.post(COMPLETIONS, json=_completion([kind]))
+        assert response.status_code == 400, response.text
+        assert "/v1/conversations/turn" in response.json()["detail"]
+        router.asend_conversation.assert_not_called()
 
     def test_a_completion_without_a_system_prompt_gets_the_default(
         self, client: TestClient, pooled: MagicMock, fake_client: MagicMock

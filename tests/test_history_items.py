@@ -40,6 +40,8 @@ FUNCTION: dict[str, Any] = {"type": "function", "name": "lookup", "parameters": 
             "environment": {"type": "container_reference", "container_id": "c"},
         },
         {"type": ["message"]},
+        {"id": "ci_someone_elses"},
+        {"role": "user", "id": "msg_someone_elses"},
     ],
     ids=[
         "adds tools",
@@ -52,6 +54,8 @@ FUNCTION: dict[str, Any] = {"type": "function", "name": "lookup", "parameters": 
         "a tool list that is not a list",
         "a typed item with the assistant role",
         "a type that is not a name",
+        "an untyped item reference",
+        "an untyped entry with an id",
     ],
 )
 def test_an_item_that_changes_the_request_is_refused(item: dict[str, Any]) -> None:

@@ -712,6 +712,15 @@ async def handle_provider_error(request: Request, exc: Exception) -> JSONRespons
     )
 
 
+def has_own_handler(error: BaseException) -> bool:
+    """Whether an error has a handler of its own in EXCEPTION_HANDLERS.
+
+    A route that answers a plain ValueError with a 400 re-raises these, so a
+    denied model stays a 403 `model_denied` and the like.
+    """
+    return any(isinstance(error, kind) for kind, _ in EXCEPTION_HANDLERS)
+
+
 # Ordered most specific first. FastAPI dispatches on exact exception type and
 # walks the MRO, so the subclasses must be registered before their bases.
 EXCEPTION_HANDLERS: Final[list[tuple[type[Exception], object]]] = [

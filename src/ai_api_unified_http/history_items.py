@@ -67,12 +67,23 @@ def require_known_items(messages: list[Any]) -> None:
     tokens are expanded and neutral tool results take the engine's shape.
 
     Raises:
-        HistoryItemError: An item type outside the list, a typed item that
-            claims the assistant's role, or a tool search result that loads
-            anything but function and custom tools.
+        HistoryItemError: An untyped entry with no role or with an id, an item
+            type outside the list, a typed item that claims the assistant's
+            role, or a tool search result that loads anything but function
+            and custom tools.
     """
     for index, entry in enumerate(messages):
-        if not isinstance(entry, dict) or "type" not in entry:
+        if not isinstance(entry, dict):
+            continue
+        if "type" not in entry:
+            if not isinstance(entry.get("role"), str) or "id" in entry:
+                # OpenAI can read an untyped entry with an id as an
+                # item_reference, whose type is optional. No engine's own
+                # message is untyped with an id, or without a role.
+                raise HistoryItemError(
+                    f"messages[{index}]: an entry without a type needs a role "
+                    "and carries no id."
+                )
             continue
         kind: Any = entry["type"]
         if not isinstance(kind, str) or kind not in _ITEM_TYPES:

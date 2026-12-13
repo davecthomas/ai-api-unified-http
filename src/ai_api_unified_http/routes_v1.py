@@ -98,6 +98,7 @@ from .conversation_token import (
     replay_messages,
 )
 from .delivery import artifact_response, not_found
+from .errors import has_own_handler
 from .fallback import (
     ServedRoute,
     outcome_fields,
@@ -488,6 +489,8 @@ async def _completion_as_turn(
                 )
             )
         except ValueError as error:
+            if has_own_handler(error):
+                raise
             raise HTTPException(status_code=400, detail=str(error)) from error
         return StreamingResponse(
             _streamed_document_completion(client, request, scope, events),
@@ -499,6 +502,9 @@ async def _completion_as_turn(
             system_prompt, messages, **call_kwargs
         )
     except ValueError as error:
+        if has_own_handler(error):
+            # A denied model is a 403 model_denied, and the like.
+            raise
         raise HTTPException(status_code=400, detail=str(error)) from error
     _require_answer(turn)
     response: CompletionResponse = _document_completion_response(
