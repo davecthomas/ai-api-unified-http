@@ -273,6 +273,17 @@ _CREDENTIAL_REASONS: Final[dict[AiFallbackReason, str]] = {
 _FAILED_DEPENDENCY: Final[int] = 424
 
 
+def is_credential_failure(exc: AiProviderRequestError) -> bool:
+    """Whether a provider refused the key or reported an exhausted account.
+
+    Its message can quote part of a key, so a response never carries it.
+    """
+    reason: AiFallbackReason | None = exc.fallback_reason
+    return bool(reason and reason in _CREDENTIAL_REASONS) or (
+        exc.status_code in _PROVIDER_AUTH_STATUSES
+    )
+
+
 def _profile_credential_failure(
     request: Request, exc: AiProviderRequestError
 ) -> JSONResponse | None:

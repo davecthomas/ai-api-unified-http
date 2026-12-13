@@ -35,6 +35,7 @@ from typing import Any, Final, TypeVar
 from ai_api_unified import (
     AiGuardrailBlockedError,
     AiProviderRefusalError,
+    AiProviderRequestError,
     AiProviderTurnPausedError,
     AIRequestCostReport,
     request_cost_scope,
@@ -42,7 +43,7 @@ from ai_api_unified import (
 from ai_api_unified.ai_provider_exceptions import AiProviderError
 from starlette.concurrency import run_in_threadpool
 
-from .errors import guardrail_block_detail
+from .errors import guardrail_block_detail, is_credential_failure
 from .fallback import ServedRoute, report_outcome_fields
 
 logger: Final[logging.Logger] = logging.getLogger(__name__)
@@ -133,9 +134,15 @@ def stream_error_detail(error: BaseException, what: str) -> str:
     A provider failure says what it is, as its buffered error body does. From
     library 4.16.0 every engine streams a turn as the model writes it, so one
     (a stream cut short, a tool call stopped partway) can follow text on any
-    of them. Any other failure names only its type: its message is the
-    service's own.
+    of them. Three never carry their message: a guardrail block is described
+    from its fields alone, as everywhere; a refused key or exhausted account
+    can quote part of the key; and any other failure is the service's own, so
+    it names only its type.
     """
+    if isinstance(error, AiGuardrailBlockedError):
+        return guardrail_block_detail(error)
+    if isinstance(error, AiProviderRequestError) and is_credential_failure(error):
+        return "The provider refused the credentials or reported no quota left."
     if isinstance(error, AiProviderError):
         return str(error)
     return f"{what} failed: {type(error).__name__}."
@@ -219,7 +226,7 @@ async def sse_from_sync_iterator(
             EVENT_ERROR,
             {
                 "error": stream_error_code(error),
-                "detail": str(error),
+                "detail": stream_error_detail(error, "The completion"),
                 "engine": engine,
                 "chunks_delivered": chunk_count,
             },

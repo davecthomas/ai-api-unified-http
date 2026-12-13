@@ -138,6 +138,8 @@ SECRET_KEYS = HTTP_API_KEYS ANTHROPIC_API_KEY OPENAI_API_KEY GOOGLE_GEMINI_API_K
 # from the local .env, and a developer's .env holds that developer's own AWS
 # keys, which must never replace these. gcp-deploy mounts them; deploy a
 # project without them with AWS_SECRETS= (empty).
+# The AWS user needs bedrock:InvokeModel and, for streamed completions and
+# (from 2.2.0, library 4.16.0) streamed turns, bedrock:InvokeModelWithResponseStream.
 AWS_SECRETS ?= AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
 AWS_REGION ?= us-east-1
 empty :=
