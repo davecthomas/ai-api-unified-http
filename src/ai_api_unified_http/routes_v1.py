@@ -16,6 +16,7 @@ import contextvars
 import logging
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Iterator
+from contextlib import asynccontextmanager
 from decimal import Decimal
 from functools import partial
 from typing import Annotated, Any
@@ -144,6 +145,14 @@ from .schemas import (
     VoiceInfo,
     VoiceModelInfo,
 )
+from .speech_budget import (
+    MAX_WAIT_SECONDS,
+    RETRY_AFTER_SECONDS,
+    SPEECH_BUDGET,
+    BudgetWaitTimeout,
+    CallerLeft,
+)
+from .speech_tmp import in_own_tmp
 from .streaming import (
     EVENT_CHUNK,
     EVENT_DONE,
@@ -2247,11 +2256,14 @@ def _audio_format_info(audio_format: Any) -> AudioFormatInfo:
     )
 
 
-def _resolve_voice(client: Any, voice_id: str | None) -> Any:
+def _resolve_voice(client: Any, voice_id: str | None, speaker: str) -> Any:
     """Find the requested voice, or fall back to the engine's default.
 
+    The client's voices are its model's: on `openai` the Realtime models and
+    the older ones offer different voices.
+
     Raises:
-        HTTPException: 400 when the id names no voice this engine has, listing
+        HTTPException: 400 when the id names no voice this model has, listing
             where to find the ones it does.
     """
     if voice_id is None:
@@ -2262,14 +2274,18 @@ def _resolve_voice(client: Any, voice_id: str | None) -> Any:
     raise HTTPException(
         status_code=400,
         detail=(
-            f"voice_id {voice_id!r} is not offered by this engine. "
-            f"GET /v1/voices lists the ones that are."
+            f"voice_id {voice_id!r} is not offered by {speaker[0].lower()}"
+            f"{speaker[1:]}. GET /v1/voices?model=<name> lists each model's."
         ),
     )
 
 
-def _resolve_audio_format(client: Any, key: str | None) -> Any:
-    """Find the requested output format, or fall back to the default."""
+def _resolve_audio_format(client: Any, key: str | None, speaker: str) -> Any:
+    """Find the requested output format, or fall back to the default.
+
+    The client's formats are its model's: on `openai` a Realtime model offers
+    only WAV where ffmpeg is missing.
+    """
     if key is None:
         return getattr(client, "default_audio_format", None)
     for audio_format in getattr(client, "list_output_formats", None) or []:
@@ -2278,10 +2294,34 @@ def _resolve_audio_format(client: Any, key: str | None) -> Any:
     raise HTTPException(
         status_code=400,
         detail=(
-            f"audio_format {key!r} is not produced by this engine. "
-            f"GET /v1/voices lists the ones that are."
+            f"audio_format {key!r} is not produced by {speaker[0].lower()}"
+            f"{speaker[1:]}. GET /v1/voices?model=<name> lists each model's."
         ),
     )
+
+
+def _check_speaking_rate(capabilities: Any, speaker: str, rate: float) -> None:
+    """Refuse a speaking rate outside the model's own range.
+
+    Library 4.14.0 gives the OpenAI Realtime models 0.25 to 1.5, under the
+    request's own 4.0 ceiling, and its refusal is a plain ValueError that
+    would reach the caller as a 500.
+
+    Raises:
+        HTTPException: 400 naming the model's range.
+    """
+    low: Any = getattr(capabilities, "min_speaking_rate", None)
+    high: Any = getattr(capabilities, "max_speaking_rate", None)
+    too_low: bool = isinstance(low, (int, float)) and rate < low
+    too_high: bool = isinstance(high, (int, float)) and rate > high
+    if too_low or too_high:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"{speaker} takes a speaking_rate from {low} to {high}, not "
+                f"{rate}. GET /v1/voices reports each model's range."
+            ),
+        )
 
 
 @router.get(
@@ -2350,6 +2390,81 @@ async def voices(
     )
 
 
+@asynccontextmanager
+async def _speech_turn(http_request: Request, chars: int) -> AsyncIterator[None]:
+    """Hold the worker's speech budget for a request, waiting its turn.
+
+    Raises:
+        HTTPException: 503 with Retry-After when the turn does not come within
+            MAX_WAIT_SECONDS; 499 when the caller disconnected while waiting,
+            which no one receives.
+    """
+    # Request.is_disconnected cannot see a disconnect through the app's
+    # BaseHTTPMiddleware layers: each drops the message under its cancelled
+    # scope. A task that reads the request's messages until the disconnect
+    # does see it. It starts only when the request has to wait, and stops
+    # once the request is admitted.
+    watcher: asyncio.Task[bool] | None = None
+
+    async def left() -> bool:
+        nonlocal watcher
+        if watcher is None:
+            watcher = asyncio.create_task(_disconnected(http_request))
+            return False
+        return watcher.done() and not watcher.cancelled() and watcher.result()
+
+    try:
+        async with SPEECH_BUDGET.hold(chars, left=left, max_wait=MAX_WAIT_SECONDS):
+            await _stopped(watcher)
+            yield
+    except BudgetWaitTimeout:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Speech is busy on this instance: other requests are being "
+                f"synthesized. Try again in {RETRY_AFTER_SECONDS} seconds."
+            ),
+            headers={"Retry-After": str(RETRY_AFTER_SECONDS)},
+        ) from None
+    except CallerLeft:
+        raise HTTPException(
+            status_code=499, detail="The caller disconnected while waiting."
+        ) from None
+    finally:
+        await _stopped(watcher)
+
+
+async def _disconnected(http_request: Request) -> bool:
+    """Read the request's messages until the caller disconnects.
+
+    Returns:
+        bool: True on a disconnect; False when reading failed, which says
+            nothing about the caller, so the request keeps its place.
+    """
+    try:
+        while True:
+            message: dict[str, Any] = await http_request.receive()
+            if message.get("type") == "http.disconnect":
+                return True
+    except Exception as error:  # noqa: BLE001 - a lost watch must not fail the call
+        logger.warning(
+            "speech: cannot watch for a disconnect: %s", type(error).__name__
+        )
+        return False
+
+
+async def _stopped(task: "asyncio.Task[bool] | None") -> None:
+    """Cancel a disconnect watcher and wait for it to end.
+
+    asyncio.wait catches nothing, so a cancellation of the route's own task
+    still goes through.
+    """
+    if task is None or task.done():
+        return
+    task.cancel()
+    await asyncio.wait({task})
+
+
 @router.post(
     "/speech",
     responses={
@@ -2373,6 +2488,12 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
         SpeechResponse: A reference to the stored clip.
     """
     apply_request_tags(request.tags)
+    # The library refuses blank text with a plain ValueError, which would
+    # reach the caller as a 500.
+    if not request.text.strip():
+        raise HTTPException(
+            status_code=400, detail="text is blank: there is nothing to speak."
+        )
     scope: ProfileScope | None = await _profile_scope(http_request, None, "voice")
     client = _voice_client(request.model, scope)
     capabilities: Any = _speech_capabilities(client)
@@ -2398,8 +2519,9 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
             detail=f"{speaker} reports no SSML support. Send plain text instead.",
         )
 
-    voice: Any = _resolve_voice(client, request.voice_id)
-    audio_format: Any = _resolve_audio_format(client, request.audio_format)
+    _check_speaking_rate(capabilities, speaker, request.speaking_rate)
+    voice: Any = _resolve_voice(client, request.voice_id, speaker)
+    audio_format: Any = _resolve_audio_format(client, request.audio_format, speaker)
 
     # The base class defaults both to None; every concrete provider makes them
     # required keyword arguments. A deployment whose engine published neither a
@@ -2416,64 +2538,79 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
             ),
         )
 
-    # Synthesis blocks and is the slow part, so it runs on a worker thread.
-    if request.emotion_prompt:
-        audio: bytes = await run_in_threadpool(
+    # The clip is held in memory, several times over, from synthesis until
+    # its duration is measured; the worker's character budget keeps the
+    # requests doing that at once within the instance's memory.
+    async with _speech_turn(
+        http_request, len(request.text) + len(request.emotion_prompt or "")
+    ):
+        # Synthesis blocks and is the slow part, so it runs on a worker thread.
+        if request.emotion_prompt:
+            audio: bytes = await run_in_threadpool(
+                in_own_tmp,
+                partial(
+                    client.text_to_voice_with_emotion_prompt,
+                    emotion_prompt=request.emotion_prompt,
+                    text_to_convert=request.text,
+                    voice=voice,
+                    audio_format=audio_format,
+                    speaking_rate=request.speaking_rate,
+                ),
+            )
+        else:
+            # Keyword-only: the concrete providers narrow the base signature and
+            # accept nothing positionally.
+            # pydub's temporary files go in a directory removed with the call
+            # (speech_tmp.py).
+            audio = await run_in_threadpool(
+                in_own_tmp,
+                partial(
+                    client.text_to_voice,
+                    text_to_convert=request.text,
+                    voice=voice,
+                    audio_format=audio_format,
+                    speaking_rate=request.speaking_rate,
+                    use_ssml=request.use_ssml,
+                ),
+            )
+
+        if not audio:
+            raise HTTPException(
+                status_code=502,
+                detail="The voice engine returned no audio for this request.",
+            )
+
+        extension: str = getattr(audio_format, "file_extension", "") or ""
+        stored = await run_in_threadpool(
             partial(
-                client.text_to_voice_with_emotion_prompt,
-                emotion_prompt=request.emotion_prompt,
-                text_to_convert=request.text,
-                voice=voice,
-                audio_format=audio_format,
-                speaking_rate=request.speaking_rate,
+                store_artifact,
+                _caller_of(http_request),
+                audio,
+                mime_type=_AUDIO_MIME_TYPES.get(
+                    extension.lower(), "application/octet-stream"
+                ),
+                kind="audio",
+                engine=str(getattr(client, "engine", "")) or None,
             )
         )
-    else:
-        # Keyword-only: the concrete providers narrow the base signature and
-        # accept nothing positionally.
-        audio = await run_in_threadpool(
-            partial(
-                client.text_to_voice,
-                text_to_convert=request.text,
-                voice=voice,
-                audio_format=audio_format,
-                speaking_rate=request.speaking_rate,
-                use_ssml=request.use_ssml,
+
+        duration: float | None
+        try:
+            duration = await run_in_threadpool(
+                in_own_tmp, partial(client.get_audio_duration, audio)
             )
-        )
-
-    if not audio:
-        raise HTTPException(
-            status_code=502,
-            detail="The voice engine returned no audio for this request.",
-        )
-
-    extension: str = getattr(audio_format, "file_extension", "") or ""
-    stored = await run_in_threadpool(
-        partial(
-            store_artifact,
-            _caller_of(http_request),
-            audio,
-            mime_type=_AUDIO_MIME_TYPES.get(
-                extension.lower(), "application/octet-stream"
-            ),
-            kind="audio",
-            engine=str(getattr(client, "engine", "")) or None,
-        )
-    )
-
-    duration: float | None
-    try:
-        duration = await run_in_threadpool(client.get_audio_duration, audio)
-    except Exception:  # noqa: BLE001 - a missing duration must not fail the call
-        # The clip exists and has been paid for; reporting its length is a
-        # convenience, not the result.
-        duration = None
-    if duration is not None and duration <= 0:
-        # The engine could not measure this format and answered zero. A clip
-        # with bytes has a length; zero here means unknown, and null says that
-        # where 0.0 would read as a measurement.
-        duration = None
+        except Exception:  # noqa: BLE001 - a missing duration must not fail the call
+            # The clip exists and has been paid for; reporting its length is a
+            # convenience, not the result.
+            duration = None
+        if duration is not None and duration <= 0:
+            # The engine could not measure this format and answered zero. A clip
+            # with bytes has a length; zero here means unknown, and null says that
+            # where 0.0 would read as a measurement.
+            duration = None
+        # Let go of the clip before the budget does, so the next request's
+        # synthesis does not start while this one still holds it.
+        del audio
 
     return SpeechResponse(
         artifact=_artifact_ref(stored),

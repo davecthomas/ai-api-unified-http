@@ -247,6 +247,58 @@ class TestSynthesisGuards:
         assert response.status_code == 400
         fake.text_to_voice.assert_not_called()
 
+    def test_an_unknown_voice_names_the_model_that_lacks_it(
+        self, client: TestClient
+    ) -> None:
+        # From library 4.14.0 the openai models offer different voices, so
+        # "not offered by this engine" would be wrong for a voice another
+        # model of the same engine has.
+        fake = _client(model="gpt-realtime-2.1-mini")
+        with _pooled(fake):
+            response = client.post(
+                "/v1/speech", json={"text": "hi", "voice_id": "onyx"}, headers=_auth()
+            )
+        assert response.status_code == 400
+        assert "the openai speech model gpt-realtime-2.1-mini" in (
+            response.json()["detail"]
+        )
+
+    @pytest.mark.parametrize("rate", [0.2, 1.6])
+    def test_a_rate_outside_the_models_range_is_refused(
+        self, client: TestClient, rate: float
+    ) -> None:
+        # Library 4.14.0's Realtime models take 0.25 to 1.5 and refuse the rest
+        # with a ValueError, which would otherwise be a 500.
+        fake = _client(model="gpt-realtime-2.1-mini", max_speaking_rate=1.5)
+        with _pooled(fake):
+            response = client.post(
+                "/v1/speech",
+                json={"text": "hi", "speaking_rate": rate},
+                headers=_auth(),
+            )
+        assert response.status_code == 400, response.text
+        assert "from 0.25 to 1.5" in response.json()["detail"]
+        fake.text_to_voice.assert_not_called()
+
+    def test_a_rate_at_the_models_limit_is_sent(self, client: TestClient) -> None:
+        fake = _client(model="gpt-realtime-2.1-mini", max_speaking_rate=1.5)
+        with _pooled(fake):
+            response = client.post(
+                "/v1/speech", json={"text": "hi", "speaking_rate": 1.5}, headers=_auth()
+            )
+        assert response.status_code == 200, response.text
+        assert fake.text_to_voice.call_args.kwargs["speaking_rate"] == 1.5
+
+    def test_a_model_that_reports_no_range_is_not_checked(
+        self, client: TestClient
+    ) -> None:
+        fake = _client(min_speaking_rate=None, max_speaking_rate=None)
+        with _pooled(fake):
+            response = client.post(
+                "/v1/speech", json={"text": "hi", "speaking_rate": 3.5}, headers=_auth()
+            )
+        assert response.status_code == 200, response.text
+
     def test_an_engine_with_no_defaults_is_503_not_a_type_error(
         self, client: TestClient
     ) -> None:
