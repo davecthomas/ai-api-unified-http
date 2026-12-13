@@ -104,6 +104,7 @@ from .fallback import (
     served_route_of_report,
     served_route_of_result,
 )
+from .history_items import HistoryItemError, require_known_items
 from .jobs import run_video_job
 from .media_limits import TextTooLargeError, check_text_within_limit
 from .profiles import ProfileScope, issuer_of, resolve_profile
@@ -1369,11 +1370,21 @@ async def structured(
         http_request, request.engine, model=request.model
     )
     client = _client_for(scope, request.engine, request.model, request.fallback)
+    try:
+        # The library reads a sandbox id off an assistant message here too.
+        messages: list[dict[str, Any]] | None = (
+            verified_sandbox_ids(request.messages, _caller_of(http_request))
+            if request.messages
+            else request.messages
+        )
+        require_known_items(messages or [])
+    except (SandboxIdError, HistoryItemError) as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     result = await client.asend_structured_output(
         request.prompt,
         response_schema=request.response_schema,
         system_prompt=request.system_prompt,
-        messages=request.messages,
+        messages=messages,
         **_optional(max_response_tokens=request.max_response_tokens),
         request_timeout_seconds=request.request_timeout_seconds,
         prompt_cache=_cache_hint(request.prompt_cache),
@@ -1485,6 +1496,11 @@ async def conversation_turn(
     )
     # Neutral tool results take the shape of the engine that serves the turn.
     messages = shape_tool_results(client, messages)
+    try:
+        # After shaping: a result answering a tool search becomes an item.
+        require_known_items(messages)
+    except HistoryItemError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     call_kwargs: dict[str, Any] = {
         "tools": _tools(request.tools),
         "tool_choice": request.tool_choice,

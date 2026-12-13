@@ -1716,8 +1716,8 @@ tool's `type`; and the options that name a provider sandbox (`container` on
 `code_execution`, `environment` on `shell`). Every caller shares the
 deployment's provider key, so another caller's sandbox or store id would
 reach that caller's files. A kind the model has no spec for takes no
-options. An `advisor`'s `model` must be on a user token's `models` list, as
-the call's own model must (403). A kind is listed once, except `mcp`, once per
+options. An `advisor` names its `model` (400 without one), and the model
+must be on a user token's `models` list, as the call's own model must (403). A kind is listed once, except `mcp`, once per
 server. Gemini's tools cannot share a turn with the request's `tools`, and
 `maps` and `file_search` each need a call of their own.
 
@@ -1741,7 +1741,9 @@ library adds later appears without a client change. `mcp` appears only when
 the deployment names a server, and `file_search` only when it names a store
 for the engine; `capabilities.mcp_servers` and
 `capabilities.file_search_stores` list their names. Options the service owns
-are not listed.
+are not listed. A kind every request would refuse is not listed either: none
+at all when models.json sets no `completions.builtin_tools`, and no OpenAI
+`code_execution` without `HTTP_USER_TOKEN_SECRETS`.
 
 **MCP servers and file stores.** The deployment names them; a caller picks
 one by name:
@@ -1754,7 +1756,8 @@ HTTP_FILE_SEARCH_STORES='{"handbook": {"openai-responses": ["vs_abc123"], "googl
 An MCP server takes an `https` `url`, the name of the environment variable
 holding its token (`authorization_env`; the token itself never goes in the
 setting), and optionally `allowed_tools`, which a request can narrow and
-never widen. A store maps each engine (`openai-responses`, `google-gemini`)
+never widen: a request's `allowed_tools` is a non-empty list of names from
+the server's. A store maps each engine (`openai-responses`, `google-gemini`)
 to its provider store ids. A malformed setting, or an `authorization_env`
 that is not set, stops the service at startup. A model profile's call cannot
 use either: they belong to the deployment's own provider keys.
@@ -1830,6 +1833,19 @@ sandbox between turns and refuses OpenAI `code_execution`. `/v1/route`
 refuses a `provider_options` that names a `container`, `container_id` or
 `environment` at any depth. A completion cannot be continued, so a paused one
 is a 502 `turn_paused` that points to `/v1/conversations/turn`.
+
+**History items.** An OpenAI history may replay the items a turn returned,
+and the items that answer a call in it. It may not hold an item that would
+change the request rather than replay it: `additional_tools`,
+`item_reference`, `configuration_update` and any other type a response does
+not return are a 400, and so is a typed item with the `assistant` role. A
+`tool_search_output`, whether the caller wrote it or a tool result answering
+a `tool_search_call` became one, may load only `function` and `custom` tools
+and namespaces of them. The library sends history to OpenAI as written, so
+any of these would otherwise reach the provider past the deployment's policy,
+the options allowlist and the sandbox seal. The check applies on
+`/v1/conversations/turn`, `/v1/structured` (which also checks sandbox ids)
+and the OpenAI-compatible routes.
 
 **Amazon Nova.** Web search runs in US regions only, on a US inference
 profile (`us.amazon.nova-2-lite-v1:0`). Nova can spend its token limit on

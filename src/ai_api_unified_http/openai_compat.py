@@ -69,6 +69,7 @@ from .fallback import (
     served_route_of_report,
     served_route_of_result,
 )
+from .history_items import HistoryItemError, require_known_items
 from .media_limits import TextTooLargeError, check_text_within_limit
 from .profiles import ProfileScope
 from .request_tags import apply_metadata_tags
@@ -992,6 +993,11 @@ async def chat_completions(
         )
 
     history = shape_tool_results(client, history)
+    try:
+        # After shaping: a result answering a tool search becomes an item.
+        require_known_items(history)
+    except HistoryItemError as error:
+        raise OpenAIRequestError(400, str(error), param="messages") from error
     # Streamed on the conversation call: history, tools, media, and sampling
     # included. A grant's spend is recorded per turn and a stream skips output
     # guardrail checks, so those run buffered and are sent as chunks below,

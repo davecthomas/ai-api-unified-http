@@ -125,9 +125,11 @@ def _read(item: Any) -> bool:
 
 def _at_sandbox(node: Node, top: bool, action: Action) -> Node:
     """Apply `action` where a provider reads a sandbox id, and nowhere else."""
-    if top and node.get("role") == _ASSISTANT:
-        return action(node, True)
     kind: Any = node.get("type")
+    if top and node.get("role") == _ASSISTANT:
+        # require_known_items refuses a typed item with this role, so an
+        # assistant message holds no OpenAI object of its own.
+        return action(node, True)
     if isinstance(kind, str) and kind in _SANDBOX_TYPES:
         return action(node, False)
     environment: Any = node.get(_ENVIRONMENT)

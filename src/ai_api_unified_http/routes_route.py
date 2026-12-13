@@ -73,8 +73,10 @@ _SANDBOX_OPTIONS: Final[frozenset[str]] = frozenset(
 def _names_sandbox(value: Any) -> bool:
     """Whether a provider_options value names a sandbox at any depth.
 
-    The library passes nested sections such as `extra_body` into the
-    provider request, so a `container` there opens the sandbox as well.
+    Library 4.15.0 reads only `route`, `route_floor` and `route_ceiling` here
+    and sends nothing else to the classifier's provider. The check is for a
+    later library that reads more: a sandbox named at any depth would then
+    reach the provider under the shared key.
     """
     if isinstance(value, dict):
         return any(

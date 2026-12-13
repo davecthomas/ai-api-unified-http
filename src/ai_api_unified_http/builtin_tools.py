@@ -533,7 +533,11 @@ def _require_token_allows_advisor(
         HTTPException: 403 when the token does not allow that model.
     """
     model: Any = options.get("model")
-    if token is None or not isinstance(model, str) or engine is None:
+    if not isinstance(model, str) or not model:
+        # The library would send it without one, and a model the token
+        # cannot be checked against must not be left to the provider.
+        raise _bad("an advisor entry names its model in options.model.")
+    if token is None or engine is None:
         return
     if not token.allows_model(engine, model):
         raise HTTPException(
@@ -713,9 +717,11 @@ def _mcp_options(entry: BuiltinTool) -> dict[str, Any]:
         options["allowed_tools"] = list(server.allowed_tools)
     elif (
         not isinstance(wanted, list)
+        or not wanted
         or not all(isinstance(name, str) for name in wanted)
         or not set(wanted) <= set(server.allowed_tools)
     ):
+        # An empty list could read as no filter at all, so it is refused too.
         raise _bad(
             f"MCP server {server.name!r} allows only "
             f"{', '.join(server.allowed_tools)}."
@@ -743,13 +749,17 @@ def _library_tool(entry: BuiltinTool, options: dict[str, Any]) -> AIBuiltinTool:
             str(detail.get("msg", "")).removeprefix("Value error, ")
             for detail in error.errors(include_input=False)
         )
-        raise _bad(reason) from None
+        raise _bad(_redacted(reason, options)) from None
     except ValueError as error:
-        reason: str = str(error)
-        token: Any = options.get("authorization")
-        if isinstance(token, str) and token and token in reason:
-            reason = reason.replace(token, "[redacted]")
-        raise _bad(reason) from None
+        raise _bad(_redacted(str(error), options)) from None
+
+
+def _redacted(reason: str, options: dict[str, Any]) -> str:
+    """A library reason with an MCP server's token taken out."""
+    token: Any = options.get("authorization")
+    if isinstance(token, str) and token and token in reason:
+        return reason.replace(token, "[redacted]")
+    return reason
 
 
 def _needs_caller(client: Any, tool: AIBuiltinTool, spec: AIBuiltinToolSpec) -> bool:
@@ -771,7 +781,17 @@ def capability_specs(client: Any, engine: str | None) -> dict[str, BuiltinToolSp
     third.
     """
     reported: dict[str, BuiltinToolSpec] = {}
+    if _deployment_section() is None:
+        # Every request is refused, whatever the library would list.
+        return reported
+    sealed: frozenset[str] = (
+        frozenset()
+        if sandbox_ids_kept()
+        else _SEALED_SANDBOX_KINDS.get(engine or "", frozenset())
+    )
     for kind, spec in model_specs(client).items():
+        if kind in sealed:
+            continue
         if kind == KIND_MCP and not mcp_servers():
             continue
         if kind == KIND_FILE_SEARCH and not file_search_store_names(engine):
