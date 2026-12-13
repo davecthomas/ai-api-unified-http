@@ -53,8 +53,10 @@ permissions:
 
 concurrency:
   # One run per tag, so two runs for one version cannot both pass the
-  # already-published check and push.
-  group: publish-image-${{ inputs.tag || github.ref }}
+  # already-published check and push. ref_name, not ref: a tag push's ref is
+  # refs/tags/v2.1.0 and a manual run's input is v2.1.0, and the two must
+  # share a group.
+  group: publish-image-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
