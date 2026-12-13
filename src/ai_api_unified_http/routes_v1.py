@@ -16,6 +16,7 @@ import contextvars
 import logging
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Iterator
+from contextlib import asynccontextmanager
 from decimal import Decimal
 from functools import partial
 from typing import Annotated, Any
@@ -144,7 +145,13 @@ from .schemas import (
     VoiceInfo,
     VoiceModelInfo,
 )
-from .speech_budget import SPEECH_BUDGET
+from .speech_budget import (
+    MAX_WAIT_SECONDS,
+    RETRY_AFTER_SECONDS,
+    SPEECH_BUDGET,
+    BudgetWaitTimeout,
+    CallerLeft,
+)
 from .streaming import (
     EVENT_CHUNK,
     EVENT_DONE,
@@ -2382,6 +2389,35 @@ async def voices(
     )
 
 
+@asynccontextmanager
+async def _speech_turn(http_request: Request, chars: int) -> AsyncIterator[None]:
+    """Hold the worker's speech budget for a request, waiting its turn.
+
+    Raises:
+        HTTPException: 503 with Retry-After when the turn does not come within
+            MAX_WAIT_SECONDS; 499 when the caller disconnected while waiting,
+            which no one receives.
+    """
+    try:
+        async with SPEECH_BUDGET.hold(
+            chars, left=http_request.is_disconnected, max_wait=MAX_WAIT_SECONDS
+        ):
+            yield
+    except BudgetWaitTimeout:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Speech is busy on this instance: other requests are being "
+                f"synthesized. Try again in {RETRY_AFTER_SECONDS} seconds."
+            ),
+            headers={"Retry-After": str(RETRY_AFTER_SECONDS)},
+        ) from None
+    except CallerLeft:
+        raise HTTPException(
+            status_code=499, detail="The caller disconnected while waiting."
+        ) from None
+
+
 @router.post(
     "/speech",
     responses={
@@ -2405,6 +2441,12 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
         SpeechResponse: A reference to the stored clip.
     """
     apply_request_tags(request.tags)
+    # The library refuses blank text with a plain ValueError, which would
+    # reach the caller as a 500.
+    if not request.text.strip():
+        raise HTTPException(
+            status_code=400, detail="text is blank: there is nothing to speak."
+        )
     scope: ProfileScope | None = await _profile_scope(http_request, None, "voice")
     client = _voice_client(request.model, scope)
     capabilities: Any = _speech_capabilities(client)
@@ -2452,8 +2494,8 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
     # The clip is held in memory, several times over, from synthesis until
     # its duration is measured; the worker's character budget keeps the
     # requests doing that at once within the instance's memory.
-    async with SPEECH_BUDGET.hold(
-        len(request.text) + len(request.emotion_prompt or "")
+    async with _speech_turn(
+        http_request, len(request.text) + len(request.emotion_prompt or "")
     ):
         # Synthesis blocks and is the slow part, so it runs on a worker thread.
         if request.emotion_prompt:

@@ -18,10 +18,15 @@ import pytest
 from fastapi.testclient import TestClient
 from test_voice import KEY, _client, _pooled
 
-from ai_api_unified_http import artifacts, clients, rate_limit, speech_budget
+from ai_api_unified_http import artifacts, clients, rate_limit, routes_v1, speech_budget
 from ai_api_unified_http.app import create_app
 from ai_api_unified_http.auth import API_KEYS_ENV
-from ai_api_unified_http.speech_budget import SPEECH_BUDGET, CharBudget
+from ai_api_unified_http.speech_budget import (
+    SPEECH_BUDGET,
+    BudgetWaitTimeout,
+    CallerLeft,
+    CharBudget,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -138,6 +143,50 @@ class TestTheBudget:
 
         asyncio.run(scenario())
 
+    def test_a_wait_that_runs_out_leaves_the_line(self) -> None:
+        async def scenario() -> None:
+            budget: CharBudget = CharBudget(10)
+            async with budget.hold(10):
+                with pytest.raises(BudgetWaitTimeout):
+                    async with budget.hold(5, max_wait=0.01):
+                        pytest.fail("admitted while the budget was full")
+            async with budget.hold(10, max_wait=0.01):
+                assert budget.in_use == 10
+            assert budget.in_use == 0
+
+        asyncio.run(scenario())
+
+    def test_a_caller_who_left_leaves_the_line(self) -> None:
+        async def scenario() -> None:
+            budget: CharBudget = CharBudget(10)
+            asked: list[bool] = []
+
+            async def left() -> bool:
+                asked.append(True)
+                return len(asked) >= 3
+
+            async with budget.hold(10):
+                with pytest.raises(CallerLeft):
+                    async with budget.hold(5, left=left):
+                        pytest.fail("admitted while the budget was full")
+            assert len(asked) == 3
+            async with budget.hold(10):
+                assert budget.in_use == 10
+
+        asyncio.run(scenario())
+
+    def test_a_request_that_fits_starts_without_asking(self) -> None:
+        async def scenario() -> None:
+            budget: CharBudget = CharBudget(10)
+
+            async def left() -> bool:
+                raise AssertionError("asked while there was room")
+
+            async with budget.hold(10, left=left, max_wait=0.0):
+                assert budget.in_use == 10
+
+        asyncio.run(scenario())
+
     def test_the_worker_budget_is_one_request_at_the_limit(self) -> None:
         assert SPEECH_BUDGET.capacity == speech_budget.MAX_SPEECH_CHARS
 
@@ -175,3 +224,26 @@ class TestTheRoute:
             response = http.post("/v1/speech", json={"text": "x" * 500})
         assert response.status_code >= 500
         assert SPEECH_BUDGET.in_use == 0
+
+    @pytest.mark.parametrize("text", ["", "   ", "\n\t "])
+    def test_blank_text_is_a_400_before_synthesis(
+        self, http: TestClient, text: str
+    ) -> None:
+        fake: MagicMock = _client()
+        with _pooled(fake):
+            response = http.post("/v1/speech", json={"text": text})
+        assert response.status_code == 400, response.text
+        assert "blank" in response.text
+        fake.text_to_voice.assert_not_called()
+
+    def test_a_request_whose_turn_does_not_come_is_a_503_to_retry(
+        self, http: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(routes_v1, "MAX_WAIT_SECONDS", 0.01)
+        monkeypatch.setattr(SPEECH_BUDGET, "in_use", SPEECH_BUDGET.capacity)
+        fake: MagicMock = _client()
+        with _pooled(fake):
+            response = http.post("/v1/speech", json={"text": "hello"})
+        assert response.status_code == 503, response.text
+        assert response.headers["Retry-After"] == str(speech_budget.RETRY_AFTER_SECONDS)
+        fake.text_to_voice.assert_not_called()
