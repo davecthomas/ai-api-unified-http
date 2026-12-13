@@ -445,6 +445,20 @@ class TestOptions:
                 "from this deployment",
             ),
             ({"kind": "web_search", "server": "docs"}, "for an mcp entry"),
+            # Anthropic's per-tool configs would sidestep the server's
+            # allowed_tools ceiling.
+            (
+                {"kind": "mcp", "server": "docs", "options": {"configs": {}}},
+                "takes no option 'configs'",
+            ),
+            (
+                {
+                    "kind": "mcp",
+                    "server": "wiki",
+                    "options": {"default_config": {"enabled": True}},
+                },
+                "takes no option 'default_config'",
+            ),
             (
                 {"kind": "web_search", "allowed_domains": ["https://pypi.org"]},
                 "not a bare domain",

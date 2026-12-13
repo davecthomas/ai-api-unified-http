@@ -1781,7 +1781,9 @@ On a stream that has already sent text, `provider_refused` and
 `builtin_tool_usd` reports it alone. Rates are list prices (the library's
 table): web search is $10 per 1,000 on Claude and OpenAI, $14 per 1,000
 queries on Gemini 3 and later, and $30 per 1,000 on Amazon Nova; OpenAI's
-file search is $2.50 per 1,000 calls. Web fetch costs tokens only. Code
+file search is $2.50 per 1,000 calls. OpenAI and Gemini report no billed
+count, so the library counts the uses in the response and their fee is an
+estimate. Web fetch costs tokens only. Code
 execution, image generation and the advisor are billed by time, size or
 another model's tokens, with no per-use price on record, so a call that used
 one has `builtin_tool_usd`, `usd_cost` and `usd_total` null while the uses
