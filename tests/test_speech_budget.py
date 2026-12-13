@@ -336,3 +336,22 @@ class TestTemporaryFiles:
         with pytest.raises(CouldntEncodeError):
             speech_tmp.in_own_tmp(encode)
         assert list(tmp_path.iterdir()) == []
+
+    def test_stopping_the_watcher_lets_the_routes_own_cancel_through(self) -> None:
+        async def scenario() -> None:
+            watcher: asyncio.Task[bool] = asyncio.create_task(asyncio.sleep(3600))
+            await asyncio.sleep(0)
+
+            async def route() -> None:
+                await routes_v1._stopped(watcher)
+                await asyncio.sleep(0)
+                pytest.fail("the route ran on after it was cancelled")
+
+            task: asyncio.Task[None] = asyncio.create_task(route())
+            await asyncio.sleep(0)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert watcher.cancelled()
+
+        asyncio.run(scenario())

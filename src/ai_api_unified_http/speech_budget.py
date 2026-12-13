@@ -14,7 +14,10 @@ clip and its encoding (about 85 MB), which Cloud Run keeps in memory
 (speech_tmp.py removes them with the request). The service runs on a 512 MiB
 instance that takes many requests at once.
 
-So a worker synthesizes at most SPEECH_CHAR_BUDGET characters at a time. A
+So a worker synthesizes at most SPEECH_CHAR_BUDGET characters at a time.
+The budget is the worker's own: the deployment runs one worker per 512 MiB
+instance (WEB_CONCURRENCY=1), and an image run with more workers needs that
+many times the memory. A
 request that would go over waits its turn, first come first served, rather
 than risk the memory every in-flight request on the instance depends on. A
 request at the limit runs alone; short ones run side by side.

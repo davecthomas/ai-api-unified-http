@@ -2411,12 +2411,7 @@ async def _speech_turn(http_request: Request, chars: int) -> AsyncIterator[None]
         if watcher is None:
             watcher = asyncio.create_task(_disconnected(http_request))
             return False
-        return (
-            watcher.done()
-            and not watcher.cancelled()
-            and watcher.exception() is None
-            and watcher.result()
-        )
+        return watcher.done() and not watcher.cancelled() and watcher.result()
 
     try:
         async with SPEECH_BUDGET.hold(chars, left=left, max_wait=MAX_WAIT_SECONDS):
@@ -2440,22 +2435,34 @@ async def _speech_turn(http_request: Request, chars: int) -> AsyncIterator[None]
 
 
 async def _disconnected(http_request: Request) -> bool:
-    """Read the request's messages until the caller disconnects."""
-    while True:
-        message: dict[str, Any] = await http_request.receive()
-        if message.get("type") == "http.disconnect":
-            return True
+    """Read the request's messages until the caller disconnects.
+
+    Returns:
+        bool: True on a disconnect; False when reading failed, which says
+            nothing about the caller, so the request keeps its place.
+    """
+    try:
+        while True:
+            message: dict[str, Any] = await http_request.receive()
+            if message.get("type") == "http.disconnect":
+                return True
+    except Exception as error:  # noqa: BLE001 - a lost watch must not fail the call
+        logger.warning(
+            "speech: cannot watch for a disconnect: %s", type(error).__name__
+        )
+        return False
 
 
 async def _stopped(task: "asyncio.Task[bool] | None") -> None:
-    """Cancel a disconnect watcher and wait for it to end."""
+    """Cancel a disconnect watcher and wait for it to end.
+
+    asyncio.wait catches nothing, so a cancellation of the route's own task
+    still goes through.
+    """
     if task is None or task.done():
         return
     task.cancel()
-    try:
-        await task
-    except asyncio.CancelledError:
-        pass
+    await asyncio.wait({task})
 
 
 @router.post(
