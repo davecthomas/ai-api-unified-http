@@ -33,6 +33,8 @@ from ai_api_unified import (
     AIPromptCacheRetention,
     AIPromptResult,
     AiProviderCapabilityUnsupportedError,
+    AiProviderRefusalError,
+    AiProviderTurnPausedError,
     AISpeechToTextCandidate,
     AiSpeechToTextFallbackError,
     AiSpeechToTextInputError,
@@ -68,10 +70,15 @@ from .artifacts import (
     write_job,
 )
 from .builtin_tools import (
+    KIND_FILE_SEARCH,
+    KIND_MCP,
     builtin_tool_fields,
-    offered_kinds,
-    offered_options,
+    capability_specs,
+    file_search_store_names,
+    mcp_servers,
+    refuse_on_grant,
     requested_builtin_tools,
+    tool_engine,
     with_builtin_fee,
 )
 from .clients import (
@@ -107,6 +114,11 @@ from .run_grants import (
     picodollars_to_usd,
     run_grant_store,
     usd_to_picodollars,
+)
+from .sandbox_ids import (
+    seal_sandbox_ids,
+    verified_sandbox_ids,
+    without_sandbox_ids,
 )
 from .schemas import (
     MAX_VOICES_RETURNED,
@@ -225,6 +237,7 @@ _PAUSED_DETAIL: str = (
     "Send the prompt as a conversation turn (/v1/conversations/turn), whose "
     "paused turn can be continued."
 )
+_REFUSED_DETAIL: str = "The model declined the request."
 
 # send_prompt_streaming takes only the prompt and other_params. These fields
 # have nowhere to go on the streaming path, so a request that sets them is
@@ -474,8 +487,7 @@ async def _completion_as_turn(
         )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
-    if turn.finish_reason == AIFinishReason.PAUSED:
-        raise HTTPException(status_code=502, detail=_PAUSED_DETAIL)
+    _require_answer(turn)
     response: CompletionResponse = _document_completion_response(
         client, request, scope, turn
     )
@@ -508,16 +520,18 @@ async def _streamed_document_completion(
             elif event.text:
                 chunk_count += 1
                 yield format_sse(EVENT_CHUNK, {"text": event.text})
-            elif event.turn is not None and (
-                event.turn.finish_reason == AIFinishReason.PAUSED
-            ):
+            elif event.turn is not None and _unanswered(event.turn) is not None:
+                # Refused or paused after text went out: the sources that
+                # text may cite travel with the error.
+                code, detail = _unanswered(event.turn) or ("", "")
                 yield format_sse(
                     EVENT_ERROR,
                     {
-                        "error": "builtin_tools_paused",
-                        "detail": _PAUSED_DETAIL,
+                        "error": code,
+                        "detail": detail,
                         "engine": request.engine,
                         "chunks_delivered": chunk_count,
+                        **_tool_fields_json(event.turn),
                     },
                 )
             elif event.turn is not None:
@@ -537,6 +551,61 @@ async def _streamed_document_completion(
                 "chunks_delivered": chunk_count,
             },
         )
+
+
+def _unanswered(turn: Any) -> tuple[str, str] | None:
+    """Why a completion's one turn is not an answer, as an error code and
+    detail; None when it is one.
+
+    The completion path's own form of the library's check on a prompt: a
+    refusal, a turn still paused, or a tool call nobody will answer.
+    """
+    if turn.finish_reason == AIFinishReason.REFUSAL:
+        return "provider_refused", _REFUSED_DETAIL
+    if turn.finish_reason == AIFinishReason.PAUSED:
+        return "turn_paused", _PAUSED_DETAIL
+    if turn.tool_calls:
+        names: str = ", ".join(dict.fromkeys(call.name for call in turn.tool_calls))
+        return (
+            "invalid_request",
+            (
+                f"The model asked the caller to run {names}, and a completion "
+                "has no turn for that. Use /v1/conversations/turn."
+            ),
+        )
+    return None
+
+
+def _require_answer(turn: Any) -> None:
+    """Raise the typed error for a completion's turn that is not an answer.
+
+    Raises:
+        AiProviderRefusalError: The model declined (422).
+        AiProviderTurnPausedError: The turn is still paused (502).
+        AiProviderCapabilityUnsupportedError: The model asked the caller to
+            run a tool (400).
+    """
+    unanswered: tuple[str, str] | None = _unanswered(turn)
+    if unanswered is None:
+        return
+    code, detail = unanswered
+    if code == "provider_refused":
+        raise AiProviderRefusalError(detail)
+    if code == "turn_paused":
+        raise AiProviderTurnPausedError(detail)
+    raise AiProviderCapabilityUnsupportedError(detail)
+
+
+def _tool_fields_json(result: Any) -> dict[str, Any]:
+    """What a call's built-in tools did, as JSON for an SSE event."""
+    fields: dict[str, Any] = builtin_tool_fields(result)
+    return {
+        "builtin_tool_uses": fields["builtin_tool_uses"],
+        "sources": [source.model_dump(mode="json") for source in fields["sources"]],
+        "builtin_tool_calls": [
+            call.model_dump(mode="json") for call in fields["builtin_tool_calls"]
+        ],
+    }
 
 
 def _guardrail_error_event(
@@ -897,7 +966,7 @@ def _expand_conversation_tokens(
     return expanded
 
 
-def _turn_token(client: Any, turn: Any) -> str | None:
+def _turn_token(client: Any, turn: Any, caller: str | None = None) -> str | None:
     """Encode a turn for replay, in the shape of the engine that served it.
 
     The engine's own `extend_messages_with_turn` knows its wire shape: a whole
@@ -909,6 +978,9 @@ def _turn_token(client: Any, turn: Any) -> str | None:
     Args:
         client: The pooled client that ran the turn.
         turn: The library's `AITurnResult`.
+        caller: The label the turn is attributed to. A Claude sandbox id in
+            the turn is sealed for this caller (sandbox_ids.py); with none,
+            the id is left out.
 
     Returns:
         str | None: The token, or None when the turn carried no content.
@@ -919,7 +991,11 @@ def _turn_token(client: Any, turn: Any) -> str | None:
         messages: list[dict[str, Any]] = client.extend_messages_with_turn([], turn)
     except AiProviderCapabilityUnsupportedError:
         return encode_conversation_token(turn.raw_content)
-    return encode_turn_messages(messages)
+    return encode_turn_messages(
+        seal_sandbox_ids(messages, caller)
+        if caller is not None
+        else without_sandbox_ids(messages)
+    )
 
 
 def _registry_entry(model: str) -> Any | None:
@@ -1130,15 +1206,15 @@ async def completions(
     """
     apply_request_tags(request.tags)
     require_text_within_limit(request)
-    # Refused before a client is built, so a tool the deployment does not
-    # offer costs nothing.
-    builtin_tools: tuple[AIBuiltinTool, ...] | None = requested_builtin_tools(
-        request.builtin_tools
-    )
     scope: ProfileScope | None = await _profile_scope(
         http_request, request.engine, model=request.model
     )
     client = _client_for(scope, request.engine, request.model, request.fallback)
+    # Checked against the model's specs before any provider call, so a tool
+    # the deployment or the model refuses costs nothing.
+    builtin_tools: tuple[AIBuiltinTool, ...] | None = requested_builtin_tools(
+        request.builtin_tools, client, profile=scope is not None, one_shot=True
+    )
 
     # A PDF or a text file goes on the conversation call, which takes them as
     # the library's neutral media parts; the prompt call takes images only.
@@ -1348,16 +1424,17 @@ async def conversation_turn(
             status_code=400, detail="engine is required unless a grant key is used."
         )
 
+    caller: str = _caller_of(http_request)
     try:
-        messages: list[dict[str, Any]] = _expand_conversation_tokens(request.messages)
+        messages: list[dict[str, Any]] = verified_sandbox_ids(
+            _expand_conversation_tokens(request.messages), caller
+        )
         validate_tool_results(messages)
     except (InvalidConversationTokenError, InvalidToolResultError) as error:
         # Caller-fixable, and it must fail before the pool is touched so a bad
         # token or tool result costs no provider call.
         raise HTTPException(status_code=400, detail=str(error)) from error
-    builtin_tools: tuple[AIBuiltinTool, ...] | None = requested_builtin_tools(
-        request.builtin_tools, grant
-    )
+    refuse_on_grant(request.builtin_tools, grant)
 
     store: RunGrantStore | None = None
     if grant is not None:
@@ -1371,6 +1448,9 @@ async def conversation_turn(
 
     scope: ProfileScope | None = await _profile_scope(http_request, engine, model=model)
     client = _client_for(scope, engine, model, request.fallback)
+    builtin_tools: tuple[AIBuiltinTool, ...] | None = requested_builtin_tools(
+        request.builtin_tools, client, profile=scope is not None, one_shot=False
+    )
     # Neutral tool results take the shape of the engine that serves the turn.
     messages = shape_tool_results(client, messages)
     call_kwargs: dict[str, Any] = {
@@ -1403,7 +1483,7 @@ async def conversation_turn(
                 raise
             raise HTTPException(status_code=400, detail=str(error)) from error
         return StreamingResponse(
-            _streamed_turn(client, scope, engine, model, request, events),
+            _streamed_turn(client, scope, engine, model, request, events, caller),
             media_type=SSE_MEDIA_TYPE,
             headers=SSE_HEADERS,
         )
@@ -1429,7 +1509,7 @@ async def conversation_turn(
             store, grant, _billed_usd(turn, cost_fields["usd_cost"])
         )
     response: ConversationTurnResponse = _turn_response(
-        client, route, request, turn, cost_fields, run_spend
+        client, route, request, turn, cost_fields, caller, run_spend
     )
     if request.stream:
         # Asked to stream but served buffered: the same events, in one piece.
@@ -1469,6 +1549,7 @@ async def _streamed_turn(
     model: str | None,
     request: ConversationTurnRequest,
     events: AsyncIterator[Any],
+    caller: str,
 ) -> AsyncIterator[str]:
     """One turn as SSE: `chunk` text pieces (and `thinking` pieces when
     asked for), then `done` with the same body a buffered turn returns.
@@ -1498,6 +1579,7 @@ async def _streamed_turn(
                     request,
                     turn,
                     _turn_cost_fields(client, route, scope, turn),
+                    caller,
                 )
                 yield format_sse(EVENT_DONE, response.model_dump(mode="json"))
     except AiGuardrailBlockedError as blocked:
@@ -1525,13 +1607,19 @@ def _turn_response(
     request: ConversationTurnRequest,
     turn: Any,
     cost_fields: dict[str, Any],
+    caller: str,
     run_spend: RunGrantSpend | None = None,
 ) -> ConversationTurnResponse:
     """The turn route's response for a finished turn, buffered or streamed."""
     return ConversationTurnResponse(
         text=turn.text,
         tool_calls=[
-            ToolCall(id=call.id, name=call.name, input=call.input)
+            ToolCall(
+                id=call.id,
+                name=call.name,
+                input=call.input,
+                builtin_tool=_builtin_kind(call),
+            )
             for call in turn.tool_calls
         ],
         finish_reason=turn.finish_reason.value,
@@ -1551,12 +1639,18 @@ def _turn_response(
                 for call_id in getattr(turn, "guardrail_flagged_tool_calls", None) or []
             ],
         },
-        conversation_token=_turn_token(client, turn),
+        conversation_token=_turn_token(client, turn, caller),
         engine=route.engine,
         model=route.model,
         served_by_fallback=route.served_by_fallback,
         run_grant=run_spend,
     )
+
+
+def _builtin_kind(call: Any) -> str | None:
+    """The built-in tool kind a tool call is for, or None for the caller's own."""
+    kind: Any = getattr(call, "builtin_tool", None)
+    return kind if isinstance(kind, str) else None
 
 
 def _billed_usd(result: Any, usd_cost: str | None) -> str | None:
@@ -1735,15 +1829,20 @@ async def models(engine: str, model: str | None = None) -> ModelsResponse:
             catalog.append(_model_info(info))
     described: Any = client if model is None else get_completions_client(engine, model)
     described_name: Any = getattr(described, "model_name", None)
+    tools_engine: str | None = tool_engine(described)
+    specs: dict[str, Any] = capability_specs(described, tools_engine)
     return ModelsResponse(
         engine=engine,
         models=names,
         catalog=catalog,
         model=described_name if isinstance(described_name, str) else model,
         capabilities=ModelCapabilities(
-            builtin_tools=offered_kinds(getattr(described, "capabilities", None)),
-            builtin_tool_options=offered_options(
-                getattr(described, "capabilities", None)
+            builtin_tool_specs=specs,
+            mcp_servers=sorted(mcp_servers()) if KIND_MCP in specs else [],
+            file_search_stores=(
+                file_search_store_names(tools_engine)
+                if KIND_FILE_SEARCH in specs
+                else []
             ),
         ),
     )

@@ -484,7 +484,8 @@
         "type": "object"
       },
       "BuiltinTool": {
-        "description": "A built-in tool with options; a bare kind name is the tool without them.\n\nA model that lacks an option refuses the request with 400 rather than\ndropping it; `capabilities.builtin_tool_options` from /v1/models lists\nthe ones it has.",
+        "additionalProperties": false,
+        "description": "A built-in tool with options; a bare kind name is the tool without them.",
         "properties": {
           "allowed_domains": {
             "anyOf": [
@@ -500,7 +501,7 @@
                 "type": "null"
               }
             ],
-            "description": "Only these domains are searched or fetched. Bare domains such as 'example.com', no scheme. Set this or blocked_domains, not both.",
+            "description": "Only these domains are searched or fetched. Bare domains such as 'example.com', no scheme. Set this or blocked_domains, not both. Never empty: an empty allow list would mean no filter.",
             "title": "Allowed Domains"
           },
           "blocked_domains": {
@@ -517,13 +518,24 @@
                 "type": "null"
               }
             ],
-            "description": "These domains are never searched or fetched. Neither list may be empty: an empty allow list would mean no filter at all.",
+            "description": "These domains are never searched or fetched.",
             "title": "Blocked Domains"
           },
           "kind": {
             "enum": [
               "web_search",
-              "web_fetch"
+              "web_fetch",
+              "code_execution",
+              "file_search",
+              "image_generation",
+              "maps",
+              "mcp",
+              "tool_search",
+              "advisor",
+              "shell",
+              "text_editor",
+              "apply_patch",
+              "memory"
             ],
             "title": "Kind",
             "type": "string"
@@ -540,12 +552,265 @@
             ],
             "description": "Most times the model may use the tool in this call.",
             "title": "Max Uses"
+          },
+          "options": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "maxProperties": 16,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tool's other options, by the names its spec lists in `capabilities.builtin_tool_specs` (`search_context_size`, `size`, `allowed_tools`, ...). A name the spec does not list is a 400.",
+            "title": "Options"
+          },
+          "server": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On mcp, and required there: the MCP server, by the name this deployment gives it (`capabilities.mcp_servers`). The service supplies its address and credentials.",
+            "title": "Server"
+          },
+          "store": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On file_search, and required there: the file store, by the name this deployment gives it (`capabilities.file_search_stores`).",
+            "title": "Store"
           }
         },
         "required": [
           "kind"
         ],
         "title": "BuiltinTool",
+        "type": "object"
+      },
+      "BuiltinToolCall": {
+        "description": "One use of a provider-run built-in tool during the call.",
+        "properties": {
+          "files": {
+            "description": "Files the tool produced.",
+            "items": {
+              "$ref": "#/components/schemas/BuiltinToolFile"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The provider's id for the use.",
+            "title": "Id"
+          },
+          "input": {
+            "additionalProperties": true,
+            "description": "What the model asked the tool for: a query, code, a URL. Field names are the provider's.",
+            "title": "Input",
+            "type": "object"
+          },
+          "kind": {
+            "description": "The tool's kind, e.g. 'code_execution'.",
+            "title": "Kind",
+            "type": "string"
+          },
+          "ok": {
+            "default": true,
+            "description": "False when the use failed.",
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "output": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Text the tool returned, when it returns text.",
+            "title": "Output"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "BuiltinToolCall",
+        "type": "object"
+      },
+      "BuiltinToolFile": {
+        "description": "A file a provider-run tool produced: a generated image, a chart.",
+        "properties": {
+          "container_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The provider sandbox that holds `file_id`.",
+            "title": "Container Id"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The file's bytes, base64. Null when only `file_id` is given.",
+            "title": "Data"
+          },
+          "file_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The provider's id for a file it keeps instead of returning, such as one code wrote in its sandbox. This service does not download it; with `data` null, the file is not available through it.",
+            "title": "File Id"
+          },
+          "mime_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The file's type, when the provider says.",
+            "title": "Mime Type"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The file's name, when given.",
+            "title": "Name"
+          }
+        },
+        "title": "BuiltinToolFile",
+        "type": "object"
+      },
+      "BuiltinToolOptionSpec": {
+        "description": "One option a built-in tool takes on a model.",
+        "properties": {
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "name": {
+            "description": "The option's name, as a request sets it.",
+            "title": "Name",
+            "type": "string"
+          },
+          "required": {
+            "default": false,
+            "description": "True when a request must set it.",
+            "title": "Required",
+            "type": "boolean"
+          },
+          "type": {
+            "description": "integer, number, string, boolean, string_list, object, or object_list.",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "type"
+        ],
+        "title": "BuiltinToolOptionSpec",
+        "type": "object"
+      },
+      "BuiltinToolSpec": {
+        "description": "One built-in tool a model offers on this deployment.",
+        "properties": {
+          "beta": {
+            "default": false,
+            "description": "True when the provider marks it beta.",
+            "title": "Beta",
+            "type": "boolean"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "options": {
+            "description": "The options a request may set. `max_uses`, `allowed_domains` and `blocked_domains` are fields of the entry; the rest go in its `options`. Options that name a server or store are the service's to fill and are not listed.",
+            "items": {
+              "$ref": "#/components/schemas/BuiltinToolOptionSpec"
+            },
+            "title": "Options",
+            "type": "array"
+          },
+          "provider_type": {
+            "description": "The provider's own name for the tool.",
+            "title": "Provider Type",
+            "type": "string"
+          },
+          "runs_on": {
+            "description": "'provider' when the provider runs it during the call; 'caller' when the turn returns it as a tool call for the caller to run.",
+            "enum": [
+              "provider",
+              "caller"
+            ],
+            "title": "Runs On",
+            "type": "string"
+          },
+          "with_own_tools": {
+            "default": true,
+            "description": "True when the tool may share a turn with the request's `tools`.",
+            "title": "With Own Tools",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind",
+          "runs_on",
+          "provider_type"
+        ],
+        "title": "BuiltinToolSpec",
         "type": "object"
       },
       "CacheClearResponse": {
@@ -1061,7 +1326,18 @@
                     {
                       "enum": [
                         "web_search",
-                        "web_fetch"
+                        "web_fetch",
+                        "code_execution",
+                        "file_search",
+                        "image_generation",
+                        "maps",
+                        "mcp",
+                        "tool_search",
+                        "advisor",
+                        "shell",
+                        "text_editor",
+                        "apply_patch",
+                        "memory"
                       ],
                       "type": "string"
                     },
@@ -1070,14 +1346,14 @@
                     }
                   ]
                 },
-                "maxItems": 2,
+                "maxItems": 16,
                 "type": "array"
               },
               {
                 "type": "null"
               }
             ],
-            "description": "Tools the provider runs for the model during the call, each a kind name or an object with options: 'web_search' searches the web; 'web_fetch' reads pages at URLs the conversation already names. Only kinds this deployment offers (HTTP_BUILTIN_TOOLS, off by default) and the model has; `capabilities.builtin_tools` from GET /v1/models?engine=<engine>&model=<model> lists them, and any other is a 400. Each search is billed on top of tokens. What a tool reads reaches the model without passing the input guardrails, so a web page can carry instructions aimed at it. Refused (403) on a run grant's turns.",
+            "description": "Tools the provider has for the model, each a kind name or an object with options. `capabilities.builtin_tool_specs` from GET /v1/models?engine=<engine>&model=<model> lists the kinds this deployment allows on that model and the options each takes; a kind the deployment denies is a 403 (`builtin_tool_denied`), and one the model lacks or an option it does not list is a 400. Most kinds the provider runs during the call. Shell, text_editor, apply_patch and memory are run by the caller: the turn returns them as `tool_calls` with `builtin_tool` set, and the caller answers them as any tool call; a completion refuses them. MCP and file_search take only a server or store this deployment names. Uses are billed on top of tokens. What a tool reads reaches the model without passing the input guardrails, so a web page can carry instructions aimed at it. Refused (403) on a run grant's turns.",
             "title": "Builtin Tools"
           },
           "engine": {
@@ -1232,6 +1508,14 @@
       "CompletionResponse": {
         "description": "Buffered completion result.\n\nSent with the library's `asend_prompt_with_result`, whose envelope says\nwhich engine and model answered and what the call used, so this response\ncarries usage and cost like `/v1/structured` and `/v1/conversations/turn`.\nThere is no finish reason: the text call does not report one.",
         "properties": {
+          "builtin_tool_calls": {
+            "description": "Each use of a provider-run built-in tool, in order.",
+            "items": {
+              "$ref": "#/components/schemas/BuiltinToolCall"
+            },
+            "title": "Builtin Tool Calls",
+            "type": "array"
+          },
           "builtin_tool_usd": {
             "anyOf": [
               {
@@ -1241,14 +1525,14 @@
                 "type": "null"
               }
             ],
-            "description": "The answering call's fee for its built-in tool uses in USD, as a decimal string, already included in `usd_cost`. Null when no tool ran, or when the provider's fee has no price on record (Amazon Nova), which makes `usd_cost` null too.",
+            "description": "The fee for the answer's built-in tool uses in USD, as a decimal string, already included in `usd_cost`. Null when no tool ran, or when a tool that ran has no per-use price on record (a code sandbox billed by time, an image billed by size, Amazon Nova's search), which makes `usd_cost` null too.",
             "title": "Builtin Tool Usd"
           },
           "builtin_tool_uses": {
             "additionalProperties": {
               "type": "integer"
             },
-            "description": "How many times each built-in tool ran, by kind, e.g. {\"web_search\": 2}. A kind offered and not used is absent.",
+            "description": "How many times each provider-run built-in tool ran, by kind, e.g. {\"web_search\": 2}. A kind offered and not used is absent.",
             "title": "Builtin Tool Uses",
             "type": "object"
           },
@@ -1396,7 +1680,18 @@
                     {
                       "enum": [
                         "web_search",
-                        "web_fetch"
+                        "web_fetch",
+                        "code_execution",
+                        "file_search",
+                        "image_generation",
+                        "maps",
+                        "mcp",
+                        "tool_search",
+                        "advisor",
+                        "shell",
+                        "text_editor",
+                        "apply_patch",
+                        "memory"
                       ],
                       "type": "string"
                     },
@@ -1405,14 +1700,14 @@
                     }
                   ]
                 },
-                "maxItems": 2,
+                "maxItems": 16,
                 "type": "array"
               },
               {
                 "type": "null"
               }
             ],
-            "description": "Tools the provider runs for the model during the call, each a kind name or an object with options: 'web_search' searches the web; 'web_fetch' reads pages at URLs the conversation already names. Only kinds this deployment offers (HTTP_BUILTIN_TOOLS, off by default) and the model has; `capabilities.builtin_tools` from GET /v1/models?engine=<engine>&model=<model> lists them, and any other is a 400. Each search is billed on top of tokens. What a tool reads reaches the model without passing the input guardrails, so a web page can carry instructions aimed at it. Refused (403) on a run grant's turns. A model takes them on the same turn as `tools` when its `capabilities.builtin_tool_options` has 'with_own_tools'.",
+            "description": "Tools the provider has for the model, each a kind name or an object with options. `capabilities.builtin_tool_specs` from GET /v1/models?engine=<engine>&model=<model> lists the kinds this deployment allows on that model and the options each takes; a kind the deployment denies is a 403 (`builtin_tool_denied`), and one the model lacks or an option it does not list is a 400. Most kinds the provider runs during the call. Shell, text_editor, apply_patch and memory are run by the caller: the turn returns them as `tool_calls` with `builtin_tool` set, and the caller answers them as any tool call; a completion refuses them. MCP and file_search take only a server or store this deployment names. Uses are billed on top of tokens. What a tool reads reaches the model without passing the input guardrails, so a web page can carry instructions aimed at it. Refused (403) on a run grant's turns. A tool shares a turn with `tools` only when its spec has `with_own_tools`; Gemini's tools do not.",
             "title": "Builtin Tools"
           },
           "engine": {
@@ -1634,6 +1929,14 @@
       "ConversationTurnResponse": {
         "description": "One assistant turn.\n\n`conversation_token` is opaque. Store it and echo it back on the next turn\nwithout inspecting it: it carries provider-specific content whose shape\nchanges with the engine and the library version, and parsing it would turn\na provider's internal representation into this service's contract.",
         "properties": {
+          "builtin_tool_calls": {
+            "description": "Each use of a provider-run built-in tool, in order.",
+            "items": {
+              "$ref": "#/components/schemas/BuiltinToolCall"
+            },
+            "title": "Builtin Tool Calls",
+            "type": "array"
+          },
           "builtin_tool_usd": {
             "anyOf": [
               {
@@ -1643,14 +1946,14 @@
                 "type": "null"
               }
             ],
-            "description": "The answering call's fee for its built-in tool uses in USD, as a decimal string, already included in `usd_cost`. Null when no tool ran, or when the provider's fee has no price on record (Amazon Nova), which makes `usd_cost` null too.",
+            "description": "The fee for the answer's built-in tool uses in USD, as a decimal string, already included in `usd_cost`. Null when no tool ran, or when a tool that ran has no per-use price on record (a code sandbox billed by time, an image billed by size, Amazon Nova's search), which makes `usd_cost` null too.",
             "title": "Builtin Tool Usd"
           },
           "builtin_tool_uses": {
             "additionalProperties": {
               "type": "integer"
             },
-            "description": "How many times each built-in tool ran, by kind, e.g. {\"web_search\": 2}. A kind offered and not used is absent.",
+            "description": "How many times each provider-run built-in tool ran, by kind, e.g. {\"web_search\": 2}. A kind offered and not used is absent.",
             "title": "Builtin Tool Uses",
             "type": "object"
           },
@@ -2219,6 +2522,18 @@
             "description": "With a fallback_reason: true when every model on the same provider account would fail the same way (a spend cap, a rejected key), false when the failure is scoped to this model. Null when there is no reason.",
             "title": "Account Wide"
           },
+          "builtin_tool": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On builtin_tool_denied, the kind the deployment refused; absent otherwise.",
+            "title": "Builtin Tool"
+          },
           "credential_ref": {
             "anyOf": [
               {
@@ -2230,6 +2545,18 @@
             ],
             "description": "On a failure of a profile's own provider key (missing, unreadable, rejected, or out of quota), the reference that names it. Never the key.",
             "title": "Credential Ref"
+          },
+          "denial_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On builtin_tool_denied, why: the deny pattern that matched, or that the kind is not on the allow list; absent otherwise.",
+            "title": "Denial Reason"
           },
           "detail": {
             "description": "Human-readable cause.",
@@ -2627,29 +2954,28 @@
       "ModelCapabilities": {
         "description": "What one completions model can do on this deployment.",
         "properties": {
-          "builtin_tool_options": {
-            "description": "What the model's built-in tools accept beyond the kind: 'max_uses'; 'domain_filters' (allowed_domains and blocked_domains); 'with_own_tools' (built-in tools on the same turn as the request's `tools`). A request using one the model lacks is a 400. Empty when `builtin_tools` is.",
+          "builtin_tool_specs": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/BuiltinToolSpec"
+            },
+            "description": "Built-in tools the model has and this deployment allows, by kind, for a request's `builtin_tools`. Empty when the deployment allows none (the stock models.json denies all) or the model has none. mcp appears only when the deployment names an MCP server, and file_search only when it names a store for the engine.",
+            "title": "Builtin Tool Specs",
+            "type": "object"
+          },
+          "file_search_stores": {
+            "description": "The file stores a request may name in a file_search entry's `store` on this engine.",
             "items": {
-              "enum": [
-                "max_uses",
-                "domain_filters",
-                "with_own_tools"
-              ],
               "type": "string"
             },
-            "title": "Builtin Tool Options",
+            "title": "File Search Stores",
             "type": "array"
           },
-          "builtin_tools": {
-            "description": "Built-in tools the model has and this deployment offers, for a request's `builtin_tools`. Empty when the deployment offers none (HTTP_BUILTIN_TOOLS unset) or the model has none.",
+          "mcp_servers": {
+            "description": "The MCP servers a request may name in an mcp entry's `server`.",
             "items": {
-              "enum": [
-                "web_search",
-                "web_fetch"
-              ],
               "type": "string"
             },
-            "title": "Builtin Tools",
+            "title": "Mcp Servers",
             "type": "array"
           }
         },
@@ -4029,7 +4355,18 @@
                     {
                       "enum": [
                         "web_search",
-                        "web_fetch"
+                        "web_fetch",
+                        "code_execution",
+                        "file_search",
+                        "image_generation",
+                        "maps",
+                        "mcp",
+                        "tool_search",
+                        "advisor",
+                        "shell",
+                        "text_editor",
+                        "apply_patch",
+                        "memory"
                       ],
                       "type": "string"
                     },
@@ -4683,6 +5020,18 @@
       "ToolCall": {
         "description": "A tool the model wants invoked.\n\nThe service never executes these. The caller runs the tool and sends the\nresult back on the next turn, which is what keeps the service stateless\nand keeps tool execution inside the caller's own trust boundary.",
         "properties": {
+          "builtin_tool": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set when the call is for a built-in tool the caller runs (shell, text_editor, apply_patch, memory), to that kind; the caller runs it and answers it as any tool call. Also 'mcp' when an MCP server asks the caller to approve a call. Null for the caller's own tools.",
+            "title": "Builtin Tool"
+          },
           "id": {
             "description": "Echo this back when returning the tool result.",
             "title": "Id",

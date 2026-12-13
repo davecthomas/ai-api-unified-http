@@ -11,7 +11,7 @@ ai-api-unified call signatures they map onto (see docs/technical-design.md).
 import re
 from typing import Annotated, Any, Final, Literal
 
-from pydantic import BaseModel, Field, WithJsonSchema, field_validator
+from pydantic import BaseModel, ConfigDict, Field, WithJsonSchema, field_validator
 
 # Ceilings on caller-supplied collections and text.
 #
@@ -286,34 +286,54 @@ SERVED_BY_FALLBACK_DESCRIPTION: Final[str] = (
 
 
 # The library's AIBuiltinToolKind values; a test keeps them equal.
-BuiltinToolKind = Literal["web_search", "web_fetch"]
-# The library's AIBuiltinToolOption values; a test keeps them equal.
-BuiltinToolOption = Literal["max_uses", "domain_filters", "with_own_tools"]
+BuiltinToolKind = Literal[
+    "web_search",
+    "web_fetch",
+    "code_execution",
+    "file_search",
+    "image_generation",
+    "maps",
+    "mcp",
+    "tool_search",
+    "advisor",
+    "shell",
+    "text_editor",
+    "apply_patch",
+    "memory",
+]
 
 # Longest domain filter the library takes (OpenAI's limit, the lowest).
 MAX_BUILTIN_TOOL_DOMAINS: Final[int] = 100
+# Most built-in tools one request may offer. Every kind once, plus room for
+# several MCP servers, which repeat the kind.
+MAX_BUILTIN_TOOLS: Final[int] = 16
+# Most options one built-in tool entry may set.
+MAX_BUILTIN_TOOL_OPTIONS: Final[int] = 16
+# A configured MCP server's or file store's name.
+BUILTIN_TOOL_RESOURCE_PATTERN: Final[str] = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
 
 BUILTIN_TOOLS_DESCRIPTION: Final[str] = (
-    "Tools the provider runs for the model during the call, each a kind "
-    "name or an object with options: 'web_search' searches the web; "
-    "'web_fetch' reads pages at URLs the conversation already names. Only "
-    "kinds this deployment offers (HTTP_BUILTIN_TOOLS, off by default) and "
-    "the model has; `capabilities.builtin_tools` from GET "
-    "/v1/models?engine=<engine>&model=<model> lists them, and any other is "
-    "a 400. Each search is billed on top of tokens. What a tool reads "
-    "reaches the model without passing the input guardrails, so a web page "
-    "can carry instructions aimed at it. Refused (403) on a run grant's "
-    "turns."
+    "Tools the provider has for the model, each a kind name or an object "
+    "with options. `capabilities.builtin_tool_specs` from GET "
+    "/v1/models?engine=<engine>&model=<model> lists the kinds this "
+    "deployment allows on that model and the options each takes; a kind "
+    "the deployment denies is a 403 (`builtin_tool_denied`), and one the "
+    "model lacks or an option it does not list is a 400. Most kinds the "
+    "provider runs during the call. Shell, text_editor, apply_patch and "
+    "memory are run by the caller: the turn returns them as `tool_calls` "
+    "with `builtin_tool` set, and the caller answers them as any tool call; "
+    "a completion refuses them. MCP and file_search take only a server or "
+    "store this deployment names. Uses are billed on top of tokens. What a "
+    "tool reads reaches the model without passing the input guardrails, so "
+    "a web page can carry instructions aimed at it. Refused (403) on a run "
+    "grant's turns."
 )
 
 
 class BuiltinTool(BaseModel):
-    """A built-in tool with options; a bare kind name is the tool without them.
+    """A built-in tool with options; a bare kind name is the tool without them."""
 
-    A model that lacks an option refuses the request with 400 rather than
-    dropping it; `capabilities.builtin_tool_options` from /v1/models lists
-    the ones it has.
-    """
+    model_config = ConfigDict(extra="forbid")
 
     kind: BuiltinToolKind
     max_uses: int | None = Field(
@@ -328,16 +348,40 @@ class BuiltinTool(BaseModel):
         description=(
             "Only these domains are searched or fetched. Bare domains such "
             "as 'example.com', no scheme. Set this or blocked_domains, not "
-            "both."
+            "both. Never empty: an empty allow list would mean no filter."
         ),
     )
     blocked_domains: list[str] | None = Field(
         default=None,
         min_length=1,
         max_length=MAX_BUILTIN_TOOL_DOMAINS,
+        description="These domains are never searched or fetched.",
+    )
+    options: dict[str, Any] | None = Field(
+        default=None,
+        max_length=MAX_BUILTIN_TOOL_OPTIONS,
         description=(
-            "These domains are never searched or fetched. Neither list may be "
-            "empty: an empty allow list would mean no filter at all."
+            "The tool's other options, by the names its spec lists in "
+            "`capabilities.builtin_tool_specs` (`search_context_size`, "
+            "`size`, `allowed_tools`, ...). A name the spec does not list is "
+            "a 400."
+        ),
+    )
+    server: str | None = Field(
+        default=None,
+        pattern=BUILTIN_TOOL_RESOURCE_PATTERN,
+        description=(
+            "On mcp, and required there: the MCP server, by the name this "
+            "deployment gives it (`capabilities.mcp_servers`). The service "
+            "supplies its address and credentials."
+        ),
+    )
+    store: str | None = Field(
+        default=None,
+        pattern=BUILTIN_TOOL_RESOURCE_PATTERN,
+        description=(
+            "On file_search, and required there: the file store, by the "
+            "name this deployment gives it (`capabilities.file_search_stores`)."
         ),
     )
 
@@ -357,27 +401,77 @@ class WebSource(BaseModel):
     )
 
 
+class BuiltinToolFile(BaseModel):
+    """A file a provider-run tool produced: a generated image, a chart."""
+
+    mime_type: str | None = Field(
+        default=None, description="The file's type, when the provider says."
+    )
+    data: str | None = Field(
+        default=None,
+        description="The file's bytes, base64. Null when only `file_id` is given.",
+    )
+    file_id: str | None = Field(
+        default=None,
+        description=(
+            "The provider's id for a file it keeps instead of returning, such "
+            "as one code wrote in its sandbox. This service does not download "
+            "it; with `data` null, the file is not available through it."
+        ),
+    )
+    container_id: str | None = Field(
+        default=None, description="The provider sandbox that holds `file_id`."
+    )
+    name: str | None = Field(default=None, description="The file's name, when given.")
+
+
+class BuiltinToolCall(BaseModel):
+    """One use of a provider-run built-in tool during the call."""
+
+    id: str | None = Field(default=None, description="The provider's id for the use.")
+    kind: str = Field(description="The tool's kind, e.g. 'code_execution'.")
+    ok: bool = Field(default=True, description="False when the use failed.")
+    input: dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "What the model asked the tool for: a query, code, a URL. Field "
+            "names are the provider's."
+        ),
+    )
+    output: str | None = Field(
+        default=None, description="Text the tool returned, when it returns text."
+    )
+    files: list[BuiltinToolFile] = Field(
+        default_factory=list, description="Files the tool produced."
+    )
+
+
 class BuiltinToolOutcome(BaseModel):
     """What a call's built-in tools did and cost."""
 
     builtin_tool_uses: dict[str, int] = Field(
         default_factory=dict,
         description=(
-            "How many times each built-in tool ran, by kind, e.g. "
-            '{"web_search": 2}. A kind offered and not used is absent.'
+            "How many times each provider-run built-in tool ran, by kind, "
+            'e.g. {"web_search": 2}. A kind offered and not used is absent.'
         ),
     )
     sources: list[WebSource] = Field(
         default_factory=list,
         description="The web pages the answer cites, each once, in the order first cited.",
     )
+    builtin_tool_calls: list[BuiltinToolCall] = Field(
+        default_factory=list,
+        description="Each use of a provider-run built-in tool, in order.",
+    )
     builtin_tool_usd: str | None = Field(
         default=None,
         description=(
-            "The answering call's fee for its built-in tool uses in USD, as a "
-            "decimal string, already included in `usd_cost`. Null when no "
-            "tool ran, or when the provider's fee has no price on record "
-            "(Amazon Nova), which makes `usd_cost` null too."
+            "The fee for the answer's built-in tool uses in USD, as a decimal "
+            "string, already included in `usd_cost`. Null when no tool ran, "
+            "or when a tool that ran has no per-use price on record (a code "
+            "sandbox billed by time, an image billed by size, Amazon Nova's "
+            "search), which makes `usd_cost` null too."
         ),
     )
 
@@ -410,7 +504,7 @@ class CompletionRequest(EngineSelection, TaggedRequest):
     fallback: bool = Field(default=True, description=FALLBACK_DESCRIPTION)
     builtin_tools: list[BuiltinToolKind | BuiltinTool] | None = Field(
         default=None,
-        max_length=len(BuiltinToolKind.__args__),
+        max_length=MAX_BUILTIN_TOOLS,
         description=BUILTIN_TOOLS_DESCRIPTION,
     )
     stream: bool = Field(
@@ -629,6 +723,16 @@ class ToolCall(BaseModel):
     id: str = Field(description="Echo this back when returning the tool result.")
     name: str
     input: dict[str, Any]
+    builtin_tool: str | None = Field(
+        default=None,
+        description=(
+            "Set when the call is for a built-in tool the caller runs "
+            "(shell, text_editor, apply_patch, memory), to that kind; the "
+            "caller runs it and answers it as any tool call. Also 'mcp' when "
+            "an MCP server asks the caller to approve a call. Null for the "
+            "caller's own tools."
+        ),
+    )
 
 
 RUN_ID_PATTERN: Final[str] = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
@@ -987,11 +1091,11 @@ class ConversationTurnRequest(EngineSelection, TaggedRequest):
     )
     builtin_tools: list[BuiltinToolKind | BuiltinTool] | None = Field(
         default=None,
-        max_length=len(BuiltinToolKind.__args__),
+        max_length=MAX_BUILTIN_TOOLS,
         description=(
             BUILTIN_TOOLS_DESCRIPTION
-            + " A model takes them on the same turn as `tools` when its "
-            "`capabilities.builtin_tool_options` has 'with_own_tools'."
+            + " A tool shares a turn with `tools` only when its spec has "
+            "`with_own_tools`; Gemini's tools do not."
         ),
     )
     temperature: float | None = Field(
@@ -1121,25 +1225,74 @@ class ModelInfo(BaseModel):
     pricing: ModelPricing | None = None
 
 
+class BuiltinToolOptionSpec(BaseModel):
+    """One option a built-in tool takes on a model."""
+
+    name: str = Field(description="The option's name, as a request sets it.")
+    type: str = Field(
+        description=(
+            "integer, number, string, boolean, string_list, object, or " "object_list."
+        )
+    )
+    required: bool = Field(
+        default=False, description="True when a request must set it."
+    )
+    description: str = ""
+
+
+class BuiltinToolSpec(BaseModel):
+    """One built-in tool a model offers on this deployment."""
+
+    kind: str
+    runs_on: Literal["provider", "caller"] = Field(
+        description=(
+            "'provider' when the provider runs it during the call; 'caller' "
+            "when the turn returns it as a tool call for the caller to run."
+        )
+    )
+    provider_type: str = Field(description="The provider's own name for the tool.")
+    description: str = ""
+    options: list[BuiltinToolOptionSpec] = Field(
+        default_factory=list,
+        description=(
+            "The options a request may set. `max_uses`, `allowed_domains` "
+            "and `blocked_domains` are fields of the entry; the rest go in "
+            "its `options`. Options that name a server or store are the "
+            "service's to fill and are not listed."
+        ),
+    )
+    with_own_tools: bool = Field(
+        default=True,
+        description="True when the tool may share a turn with the request's `tools`.",
+    )
+    beta: bool = Field(
+        default=False, description="True when the provider marks it beta."
+    )
+
+
 class ModelCapabilities(BaseModel):
     """What one completions model can do on this deployment."""
 
-    builtin_tools: list[BuiltinToolKind] = Field(
-        default_factory=list,
+    builtin_tool_specs: dict[str, BuiltinToolSpec] = Field(
+        default_factory=dict,
         description=(
-            "Built-in tools the model has and this deployment offers, for a "
-            "request's `builtin_tools`. Empty when the deployment offers none "
-            "(HTTP_BUILTIN_TOOLS unset) or the model has none."
+            "Built-in tools the model has and this deployment allows, by "
+            "kind, for a request's `builtin_tools`. Empty when the "
+            "deployment allows none (the stock models.json denies all) or "
+            "the model has none. mcp appears only when the deployment names "
+            "an MCP server, and file_search only when it names a store for "
+            "the engine."
         ),
     )
-    builtin_tool_options: list[BuiltinToolOption] = Field(
+    mcp_servers: list[str] = Field(
+        default_factory=list,
+        description="The MCP servers a request may name in an mcp entry's `server`.",
+    )
+    file_search_stores: list[str] = Field(
         default_factory=list,
         description=(
-            "What the model's built-in tools accept beyond the kind: "
-            "'max_uses'; 'domain_filters' (allowed_domains and "
-            "blocked_domains); 'with_own_tools' (built-in tools on the same "
-            "turn as the request's `tools`). A request using one the model "
-            "lacks is a 400. Empty when `builtin_tools` is."
+            "The file stores a request may name in a file_search entry's "
+            "`store` on this engine."
         ),
     )
 
@@ -1986,6 +2139,20 @@ class ErrorResponse(BaseModel):
         default=None,
         description="HTTP status reported by the provider, when one was reported.",
     )
+    builtin_tool: str | None = Field(
+        default=None,
+        description=(
+            "On builtin_tool_denied, the kind the deployment refused; absent "
+            "otherwise."
+        ),
+    )
+    denial_reason: str | None = Field(
+        default=None,
+        description=(
+            "On builtin_tool_denied, why: the deny pattern that matched, or "
+            "that the kind is not on the allow list; absent otherwise."
+        ),
+    )
     profile_id: str | None = Field(
         default=None,
         description="The model profile the failed call ran under, when it ran under one.",
@@ -2030,11 +2197,17 @@ class ErrorResponse(BaseModel):
 
         They were added after callers began comparing this body's keys, so a
         failure of a call that named no profile keeps the body it always had.
-        `tag` is left out the same way when unset. Every error response is
-        built from this method's result.
+        `tag`, `builtin_tool` and `denial_reason` are left out the same way
+        when unset. Every error response is built from this method's result.
         """
         body: dict[str, Any] = super().model_dump(**kwargs)
-        for name in ("profile_id", "credential_ref", "tag"):
+        for name in (
+            "profile_id",
+            "credential_ref",
+            "tag",
+            "builtin_tool",
+            "denial_reason",
+        ):
             if body.get(name) is None:
                 body.pop(name, None)
         return body

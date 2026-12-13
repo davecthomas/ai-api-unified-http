@@ -75,6 +75,7 @@ from .request_tags import apply_metadata_tags
 from .routes_v1 import (
     _FORCED_TOOL_CHOICE,
     _billed_usd,
+    _caller_of,
     _charged_on_failure,
     _client_for,
     _embed_batch,
@@ -93,6 +94,7 @@ from .run_grants import (
     picodollars_to_usd,
     run_grant_store,
 )
+from .sandbox_ids import verified_sandbox_ids
 from .streaming import SSE_HEADERS, SSE_MEDIA_TYPE, iterate_in_one_context
 from .tool_results import (
     InvalidToolResultError,
@@ -942,7 +944,11 @@ async def chat_completions(
             param="response_format",
         )
     try:
-        history = _expand_conversation_tokens(history)
+        # A token from /v1/conversations/turn can carry a sealed Claude
+        # sandbox id; it is kept only for the caller it was issued to.
+        history = verified_sandbox_ids(
+            _expand_conversation_tokens(history), _caller_of(http_request)
+        )
         validate_tool_results(history)
     except (InvalidConversationTokenError, InvalidToolResultError) as error:
         raise OpenAIRequestError(400, str(error), param="messages") from error

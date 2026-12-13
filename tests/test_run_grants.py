@@ -363,8 +363,7 @@ class TestGrantKeyLimits:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         # Web fetch reads any URL the conversation names, which would take a
-        # sandboxed run past its sandbox, even on a deployment offering it.
-        monkeypatch.setenv("HTTP_BUILTIN_TOOLS", "web_search,web_fetch")
+        # sandboxed run past its sandbox, even on a deployment allowing it.
         grant_key: str = _grant(issuer)["grant_key"]
         response = _client(app, grant_key).post(
             TURN, json={**TURN_BODY, "builtin_tools": ["web_fetch"]}

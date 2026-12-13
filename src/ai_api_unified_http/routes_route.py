@@ -62,6 +62,10 @@ def _router_config(document: dict[str, Any]) -> AIRouterConfig:
     return config
 
 
+# The provider_options key that names a provider sandbox.
+_SANDBOX_OPTION: Final[str] = "container"
+
+
 def _build(config: AIRouterConfig, scope: ProfileScope | None) -> AiRouteClassifier:
     """The classify-only router, on the profile's keys when there is one."""
     if scope is None:
@@ -92,6 +96,13 @@ async def route(http_request: Request, request: RouteRequest) -> RouteResponse:
     default_tier, and `method` says so.
     """
     apply_request_tags(request.tags)
+    if request.provider_options and _SANDBOX_OPTION in request.provider_options:
+        # The library would open that provider sandbox for the call, and the
+        # provider key is shared: another caller's id would reach its files.
+        raise HTTPException(
+            status_code=400,
+            detail="provider_options cannot name a provider sandbox (container).",
+        )
     config: AIRouterConfig = _router_config(request.router)
     scope: ProfileScope | None = await _profile_scope(http_request, None)
     try:

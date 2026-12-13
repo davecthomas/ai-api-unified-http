@@ -224,7 +224,12 @@ class TestConversationTurn:
         body = response.json()
         assert body["finish_reason"] == "tool_use"
         assert body["tool_calls"] == [
-            {"id": "call_1", "name": "lookup", "input": {"q": "weather"}}
+            {
+                "id": "call_1",
+                "name": "lookup",
+                "input": {"q": "weather"},
+                "builtin_tool": None,
+            }
         ]
 
     def test_tool_schemas_are_converted_without_being_executed(

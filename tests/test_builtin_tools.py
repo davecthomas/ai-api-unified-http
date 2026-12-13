@@ -1,17 +1,32 @@
 # tests/test_builtin_tools.py
 
 """
-Built-in tools: web search and web fetch, run by the provider.
+Built-in tools on completions and conversation turns.
 
-The library decides whether a model has a kind and runs it; these tests
-cover what the service adds around that. A deployment offers no kind until
-HTTP_BUILTIN_TOOLS names it, a refused request never reaches a client, the
-fee of the answering call joins `usd_cost`, and what the tools did (uses,
-sources) reaches the caller on every path: buffered, streamed, completion
-and conversation turn.
+The library decides what a model has, applies the models.json policy, and
+runs the tools; these tests cover what the service adds around that:
+
+- the shipped models.json denies every tool, and a denied kind is missing
+  from a real client's capabilities and refused with 403;
+- a request's options are taken by allowlist, from the model's spec, less the
+  options that name a server, a store or a provider sandbox;
+- MCP servers and file stores come from the deployment's settings, by name;
+- a completion refuses a tool the caller would run, and maps a refusal and a
+  paused run to their own codes, buffered and streamed;
+- a turn returns a caller-run tool as a tool call marked `builtin_tool`;
+- a Claude sandbox id in history survives only for the caller it was issued
+  to;
+- what the tools did (uses, sources, calls and their files, the fee) reaches
+  the caller on every path.
+
+Every client is a test double or a real library client whose provider is
+never reached: no test makes a network call.
 """
 
+import base64
 import json
+import socket
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -20,71 +35,129 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from ai_api_unified import (
     AIBuiltinTool,
+    AIBuiltinToolCall,
+    AiBuiltinToolDeniedError,
+    AIBuiltinToolFile,
     AIBuiltinToolKind,
-    AIBuiltinToolOption,
+    AIBuiltinToolPolicy,
+    AIFactory,
     AIFinishReason,
-    AiProviderCapabilityUnsupportedError,
+    AiProviderRefusalError,
     AIRequestCostLineItem,
     AIRequestCostReport,
     AISource,
     AITokenUsage,
+    AIToolCall,
     AITurnResult,
 )
+from ai_api_unified.ai_models_config import parse_models_document
+from ai_api_unified.completions.ai_anthropic_tools import AIToolAdapterAnthropic
+from ai_api_unified.completions.ai_google_gemini_tools import (
+    AIToolAdapterGoogleGemini,
+)
+from ai_api_unified.completions.ai_openai_responses_tools import (
+    AIToolAdapterOpenAIResponses,
+)
+from conftest import REPO_ROOT, TEST_API_KEY
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from turn_stream_fake import wire_turn_stream
 
+from ai_api_unified_http import auth
 from ai_api_unified_http.app import create_app
 from ai_api_unified_http.builtin_tools import (
-    BUILTIN_TOOLS_ENV,
+    FILE_SEARCH_STORES_ENV,
+    MCP_SERVERS_ENV,
     builtin_tool_fields,
-    enabled_builtin_tools,
+    deployment_policy,
     requested_builtin_tools,
     with_builtin_fee,
 )
-from ai_api_unified_http.schemas import BuiltinToolKind, BuiltinToolOption
+from ai_api_unified_http.clients import _unchecked
+from ai_api_unified_http.conversation_token import decode_conversation_token
+from ai_api_unified_http.sandbox_ids import (
+    SEAL_KEY,
+    seal_sandbox_ids,
+    verified_sandbox_ids,
+)
+from ai_api_unified_http.schemas import BuiltinTool, BuiltinToolKind
 
 COMPLETIONS: str = "/v1/completions"
 STRUCTURED: str = "/v1/structured"
 TURN: str = "/v1/conversations/turn"
 MODELS: str = "/v1/models"
+ROUTE: str = "/v1/route"
 
+SIGNING_KEY: str = "k" * 48
+OTHER_KEY: str = "other-suite-key"
 USAGE = AITokenUsage(input_tokens=1000, output_tokens=100, total_tokens=1100)
 TOKEN_COST: Decimal = Decimal("0.0042")
 SEARCH_FEE: Decimal = Decimal("0.02")
+PNG: bytes = b"\x89PNG\r\n\x1a\nfake"
 SOURCES: list[AISource] = [
     AISource(url="https://pypi.org/project/ai-api-unified/", title="ai-api-unified"),
     AISource(url="https://example.com/notes"),
 ]
+CALLS: list[AIBuiltinToolCall] = [
+    AIBuiltinToolCall(
+        id="srvtoolu_1",
+        kind="web_search",
+        input={"query": "ai-api-unified latest"},
+    ),
+    AIBuiltinToolCall(
+        id="srvtoolu_2",
+        kind="code_execution",
+        input={"code": "plot()"},
+        output="done",
+        files=[
+            AIBuiltinToolFile(mime_type="image/png", data=PNG, name="plot.png"),
+            AIBuiltinToolFile(file_id="file_9", container_id="cntr_1"),
+        ],
+    ),
+]
+
+CLAUDE_SPECS: dict[str, Any] = AIToolAdapterAnthropic.specs("claude-sonnet-5-5")
+OPENAI_SPECS: dict[str, Any] = AIToolAdapterOpenAIResponses.specs("gpt-5.5")
+GEMINI_SPECS: dict[str, Any] = AIToolAdapterGoogleGemini.specs("gemini-3-pro")
 
 
-def _report(fee: Decimal | None) -> AIRequestCostReport:
-    """The cost report of a call that searched twice."""
+def _item(
+    call_id: str,
+    uses: dict[str, int],
+    fee: str | None,
+    *,
+    served: bool = True,
+    unpriced: tuple[str, ...] = (),
+) -> AIRequestCostLineItem:
+    return AIRequestCostLineItem(
+        call_id=call_id,
+        provider="anthropic",
+        provider_engine="claude",
+        model="claude-sonnet-5-5",
+        operation="asend_conversation",
+        served=served,
+        builtin_tool_uses=uses,
+        builtin_tool_usd=Decimal(fee) if fee is not None else None,
+        builtin_tool_unpriced=unpriced,
+    )
+
+
+def _report(items: list[AIRequestCostLineItem]) -> AIRequestCostReport:
     return AIRequestCostReport(
         request_id="test",
         operation="asend_conversation",
         status="ok",
         started_at_utc=datetime.now(UTC),
         elapsed_ms=1.0,
-        calls=[
-            AIRequestCostLineItem(
-                call_id="c1",
-                provider="anthropic",
-                provider_engine="claude",
-                model="claude-sonnet-5-5",
-                operation="asend_conversation",
-                usd_cost=TOKEN_COST + (fee or Decimal(0)),
-                served=True,
-                builtin_tool_uses={"web_search": 2},
-                builtin_tool_usd=fee,
-            )
-        ],
+        calls=items,
     )
 
 
-def _searched_turn(
-    fee: Decimal | None = SEARCH_FEE,
+def _turn(
     finish_reason: AIFinishReason = AIFinishReason.COMPLETE,
+    *,
+    fee: str | None = "0.02",
+    tool_calls: list[AIToolCall] | None = None,
 ) -> AITurnResult:
     return AITurnResult(
         text="ai-api-unified 4.15.0 is the latest release.",
@@ -93,28 +166,20 @@ def _searched_turn(
         usage=USAGE,
         builtin_tool_uses={"web_search": 2},
         sources=SOURCES,
-        cost=_report(fee),
+        builtin_tool_calls=CALLS,
+        tool_calls=tool_calls or [],
+        cost=_report([_item("c1", {"web_search": 2}, fee)]),
     )
 
 
-@pytest.fixture
-def offered(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A deployment that offers both kinds."""
-    monkeypatch.setenv(BUILTIN_TOOLS_ENV, "web_search, web_fetch")
-
-
-@pytest.fixture
-def fake_client() -> MagicMock:
+def _fake(adapter: Any, specs: dict[str, Any], model: str) -> MagicMock:
     client = MagicMock()
-    client.model_name = "claude-sonnet-5-5"
+    client.model_name = model
+    client.TOOL_ADAPTER = adapter
+    client.capabilities.builtin_tool_specs = dict(specs)
     client.capabilities.pricing.token_rates = object()
     client.capabilities.pricing.compute_token_cost.return_value = TOKEN_COST
-    client.capabilities.builtin_tools = (
-        AIBuiltinToolKind.WEB_SEARCH,
-        AIBuiltinToolKind.WEB_FETCH,
-    )
-    client.capabilities.builtin_tool_options = tuple(AIBuiltinToolOption)
-    client.asend_conversation = AsyncMock(return_value=_searched_turn())
+    client.asend_conversation = AsyncMock(return_value=_turn())
     client.extend_messages_with_turn.side_effect = lambda messages, turn: [
         *messages,
         {"role": "assistant", "content": turn.raw_content},
@@ -123,12 +188,60 @@ def fake_client() -> MagicMock:
 
 
 @pytest.fixture
-def pooled(fake_client: MagicMock):
+def fake_client() -> MagicMock:
+    return _fake(AIToolAdapterAnthropic, CLAUDE_SPECS, "claude-sonnet-5-5")
+
+
+@pytest.fixture
+def pooled(fake_client: MagicMock) -> Iterator[MagicMock]:
     with patch(
         "ai_api_unified_http.routes_v1.get_completions_client",
         return_value=fake_client,
     ) as getter:
         yield getter
+
+
+@pytest.fixture
+def mcp_docs(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DOCS_MCP_TOKEN", "docs-secret-token")
+    monkeypatch.setenv(
+        MCP_SERVERS_ENV,
+        json.dumps(
+            {
+                "docs": {
+                    "url": "https://mcp.example.com/mcp",
+                    "authorization_env": "DOCS_MCP_TOKEN",
+                    "allowed_tools": ["search", "read"],
+                },
+                "wiki": {"url": "https://wiki.example.com/mcp"},
+            }
+        ),
+    )
+
+
+@pytest.fixture
+def stores(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(
+        FILE_SEARCH_STORES_ENV,
+        json.dumps(
+            {
+                "handbook": {
+                    "openai-responses": ["vs_handbook"],
+                    "google-gemini": ["fileSearchStores/handbook"],
+                }
+            }
+        ),
+    )
+
+
+@pytest.fixture
+def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail any test whose library client would reach a provider."""
+
+    def _refuse(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("a test reached for the network")
+
+    monkeypatch.setattr(socket.socket, "connect", _refuse)
 
 
 def _events(body: str) -> list[tuple[str, dict[str, Any]]]:
@@ -148,127 +261,583 @@ def _events(body: str) -> list[tuple[str, dict[str, Any]]]:
     return events
 
 
-def test_the_schema_names_the_librarys_kinds_and_options() -> None:
-    assert set(BuiltinToolKind.__args__) == {kind.value for kind in AIBuiltinToolKind}
-    assert set(BuiltinToolOption.__args__) == {
-        option.value for option in AIBuiltinToolOption
+def _completion(tools: list[Any], **fields: Any) -> dict[str, Any]:
+    return {"engine": "claude", "prompt": "hi", "builtin_tools": tools, **fields}
+
+
+def _turn_body(builtin: list[Any] | None = None, **fields: Any) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "engine": "claude",
+        "system_prompt": "s",
+        "messages": [{"role": "user", "content": "latest release?"}],
+        **fields,
     }
+    if builtin is not None:
+        body["builtin_tools"] = builtin
+    return body
 
 
-class TestTheSetting:
-    def test_unset_offers_nothing(self) -> None:
-        assert enabled_builtin_tools() == frozenset()
+def _sent_tools(fake_client: MagicMock) -> tuple[AIBuiltinTool, ...]:
+    return fake_client.asend_conversation.call_args.kwargs["builtin_tools"]
 
-    def test_names_are_read_loosely(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv(BUILTIN_TOOLS_ENV, " WEB_SEARCH ,, ")
-        assert enabled_builtin_tools() == {AIBuiltinToolKind.WEB_SEARCH}
 
-    def test_a_misspelled_kind_stops_startup(
-        self, monkeypatch: pytest.MonkeyPatch
+def _real_claude(policy: dict[str, Any] | None) -> Any:
+    """A real Claude client from the shipped models.json with another policy.
+
+    The configured-model check is off, as for the service's describing
+    clients, so building it reaches no provider.
+    """
+    document: dict[str, Any] = json.loads(
+        (REPO_ROOT / "config" / "models.json").read_text()
+    )
+    if policy is None:
+        document["completions"].pop("builtin_tools", None)
+    else:
+        document["completions"]["builtin_tools"] = policy
+    return AIFactory.get_ai_completions_client(
+        completions_engine="claude",
+        model_name="claude-sonnet-5-5",
+        config=_unchecked(parse_models_document(document)),
+        api_keys={"anthropic": "sk-ant-test"},
+        credential_id="tests",
+        fallbacks=[],
+    )
+
+
+def test_the_schema_names_the_librarys_kinds() -> None:
+    assert set(BuiltinToolKind.__args__) == {kind.value for kind in AIBuiltinToolKind}
+
+
+class TestThePolicy:
+    def test_the_shipped_models_json_denies_every_tool(self) -> None:
+        policy: AIBuiltinToolPolicy = deployment_policy()
+        for engine in ("claude", "openai-responses", "google-gemini", "bedrock"):
+            for kind in AIBuiltinToolKind:
+                assert policy.denial_reason(engine, kind.value) is not None
+
+    def test_a_denied_kind_is_missing_and_refused_with_403(
+        self, client: TestClient, no_network: None
     ) -> None:
-        # Left running, the misspelled tool would just be off, with nothing
-        # to say why.
-        monkeypatch.setenv(BUILTIN_TOOLS_ENV, "web-search")
-        with pytest.raises(ValueError, match="web-search"), TestClient(create_app()):
-            pass
+        real: Any = _real_claude({"deny": ["*"]})
+        assert real.capabilities.builtin_tool_specs == {}
+        with (
+            patch(
+                "ai_api_unified_http.routes_v1.get_completions_client",
+                return_value=real,
+            ),
+            patch(
+                "ai_api_unified_http.routes_v1.AIFactory.list_completion_models",
+                return_value=[],
+            ),
+        ):
+            listed: dict[str, Any] = client.get(
+                MODELS, params={"engine": "claude"}
+            ).json()
+            response = client.post(TURN, json=_turn_body(["web_search"]))
+        assert listed["capabilities"]["builtin_tool_specs"] == {}
+        assert response.status_code == 403, response.text
+        body: dict[str, Any] = response.json()
+        assert body["error"] == "builtin_tool_denied"
+        assert body["builtin_tool"] == "web_search"
+        assert body["engine"] == "claude"
+        assert "*" in body["denial_reason"]
 
+    def test_an_allow_list_opens_only_its_kinds(
+        self, client: TestClient, no_network: None
+    ) -> None:
+        real: Any = _real_claude({"allow": ["claude:web_*"]})
+        with (
+            patch(
+                "ai_api_unified_http.routes_v1.get_completions_client",
+                return_value=real,
+            ),
+            patch(
+                "ai_api_unified_http.routes_v1.AIFactory.list_completion_models",
+                return_value=[],
+            ),
+        ):
+            specs: dict[str, Any] = client.get(
+                MODELS, params={"engine": "claude"}
+            ).json()["capabilities"]["builtin_tool_specs"]
+        assert sorted(specs) == ["web_fetch", "web_search"]
+        assert specs["web_search"]["runs_on"] == "provider"
+        assert [option["name"] for option in specs["web_search"]["options"]] == [
+            "max_uses",
+            "allowed_domains",
+            "blocked_domains",
+        ]
 
-class TestRefusals:
-    def test_a_deployment_that_offers_none_refuses_before_any_client(
+    def test_a_provider_name_is_not_a_kind(
         self, client: TestClient, pooled: MagicMock
     ) -> None:
-        response = client.post(
-            COMPLETIONS,
-            json={"engine": "claude", "prompt": "hi", "builtin_tools": ["web_search"]},
-        )
-        assert response.status_code == 400
-        assert "does not offer the built-in tool 'web_search'" in response.text
-        assert "It offers: none" in response.text
+        # Native tools are not offered: a kind the library has no name for
+        # could carry fields no check here reads.
+        response = client.post(COMPLETIONS, json=_completion(["web_search_20250305"]))
+        assert response.status_code == 422
         pooled.assert_not_called()
 
-    def test_only_the_offered_kinds_are_allowed(
-        self,
-        client: TestClient,
-        pooled: MagicMock,
-        monkeypatch: pytest.MonkeyPatch,
+    def test_a_profiles_document_cannot_widen_the_deployments(
+        self, fake_client: MagicMock
     ) -> None:
-        monkeypatch.setenv(BUILTIN_TOOLS_ENV, "web_search")
+        with (
+            patch(
+                "ai_api_unified_http.builtin_tools.deployment_policy",
+                return_value=AIBuiltinToolPolicy(deny=["claude:web_fetch"]),
+            ),
+            pytest.raises(AiBuiltinToolDeniedError) as denied,
+        ):
+            requested_builtin_tools(
+                ["web_search", "web_fetch"], fake_client, profile=True, one_shot=False
+            )
+        assert denied.value.kind == "web_fetch"
+        assert denied.value.engine == "claude"
+
+    def test_a_denied_tool_from_the_library_is_a_403(
+        self, client: TestClient, pooled: MagicMock, fake_client: MagicMock
+    ) -> None:
+        fake_client.asend_conversation.side_effect = AiBuiltinToolDeniedError(
+            "denied",
+            engine="claude",
+            kind="code_execution",
+            reason="denied by policy pattern '*:*'",
+        )
+        response = client.post(TURN, json=_turn_body(["code_execution"]))
+        assert response.status_code == 403
+        assert response.json()["denial_reason"] == "denied by policy pattern '*:*'"
+
+
+class TestOptions:
+    def test_typed_options_and_listed_ones_reach_the_library(
+        self, client: TestClient, pooled: MagicMock, fake_client: MagicMock
+    ) -> None:
         response = client.post(
             TURN,
-            json={
-                "engine": "claude",
-                "system_prompt": "s",
-                "messages": [{"role": "user", "content": "read https://x.dev"}],
-                "builtin_tools": ["web_fetch"],
-            },
-        )
-        assert response.status_code == 400
-        assert "It offers: web_search." in response.text
-
-    def test_an_unknown_kind_is_a_validation_error(
-        self, client: TestClient, pooled: MagicMock, offered: None
-    ) -> None:
-        response = client.post(
-            COMPLETIONS,
-            json={"engine": "claude", "prompt": "hi", "builtin_tools": ["code_exec"]},
-        )
-        assert response.status_code == 422
-
-    @pytest.mark.parametrize(
-        ("tools", "reason"),
-        [
-            (["web_search", {"kind": "web_search"}], "lists 'web_search' twice"),
-            (
-                [{"kind": "web_search", "allowed_domains": ["https://pypi.org"]}],
-                "not a bare domain",
-            ),
-            (
+            json=_turn_body(
                 [
                     {
                         "kind": "web_search",
-                        "allowed_domains": ["pypi.org"],
-                        "blocked_domains": ["example.com"],
-                    }
-                ],
+                        "max_uses": 3,
+                        "allowed_domains": ["PyPI.org"],
+                    },
+                    {"kind": "tool_search", "options": {"variant": "regex"}},
+                ]
+            ),
+        )
+        assert response.status_code == 200, response.text
+        assert _sent_tools(fake_client) == (
+            AIBuiltinTool(kind="web_search", max_uses=3, allowed_domains=("pypi.org",)),
+            AIBuiltinTool(kind="tool_search", options={"variant": "regex"}),
+        )
+
+    @pytest.mark.parametrize(
+        ("entry", "reason"),
+        [
+            # Not in the spec: an MCP tool's headers, say, would reach the
+            # provider unread.
+            (
+                {"kind": "web_search", "options": {"headers": {"x": "y"}}},
+                "takes no option 'headers'",
+            ),
+            ({"kind": "web_search", "options": {"type": "x"}}, "tool type"),
+            ({"kind": "web_search", "options": {"max_uses": 2}}, "entry itself"),
+            (
+                {"kind": "mcp", "server": "docs", "options": {"server_url": "x"}},
+                "from this deployment",
+            ),
+            ({"kind": "web_search", "server": "docs"}, "for an mcp entry"),
+            (
+                {"kind": "web_search", "allowed_domains": ["https://pypi.org"]},
+                "not a bare domain",
+            ),
+            (
+                {
+                    "kind": "web_search",
+                    "allowed_domains": ["pypi.org"],
+                    "blocked_domains": ["example.com"],
+                },
                 "not both",
             ),
         ],
     )
-    def test_the_librarys_rules_for_an_entry_are_a_400(
+    def test_an_entry_outside_the_rules_is_a_400_before_any_call(
         self,
         client: TestClient,
         pooled: MagicMock,
-        offered: None,
-        tools: list[Any],
+        fake_client: MagicMock,
+        mcp_docs: None,
+        entry: dict[str, Any],
         reason: str,
     ) -> None:
+        response = client.post(TURN, json=_turn_body([entry]))
+        assert response.status_code == 400, response.text
+        assert reason in response.json()["detail"]
+        fake_client.asend_conversation.assert_not_called()
+
+    def test_a_kind_listed_twice_is_a_400(
+        self, client: TestClient, pooled: MagicMock
+    ) -> None:
         response = client.post(
-            COMPLETIONS,
-            json={"engine": "claude", "prompt": "hi", "builtin_tools": tools},
+            TURN, json=_turn_body(["web_search", {"kind": "web_search"}])
         )
         assert response.status_code == 400
-        assert reason in response.json()["detail"]
-        pooled.assert_not_called()
+        assert "listed twice" in response.json()["detail"]
 
     @pytest.mark.parametrize("field", ["allowed_domains", "blocked_domains"])
-    def test_an_empty_domain_list_is_refused(
-        self, client: TestClient, pooled: MagicMock, offered: None, field: str
+    def test_an_empty_domain_list_is_refused_not_widened(
+        self, client: TestClient, pooled: MagicMock, field: str
     ) -> None:
-        # The library reads an empty list as no filter: an empty allow list
-        # would search everywhere.
         response = client.post(
-            COMPLETIONS,
-            json={
-                "engine": "claude",
-                "prompt": "hi",
-                "builtin_tools": [{"kind": "web_fetch", field: []}],
-            },
+            TURN, json=_turn_body([{"kind": "web_fetch", field: []}])
         )
         assert response.status_code == 422
-        pooled.assert_not_called()
+
+    def test_an_unknown_entry_field_is_refused(
+        self, client: TestClient, pooled: MagicMock
+    ) -> None:
+        response = client.post(
+            TURN,
+            json=_turn_body([{"kind": "web_search", "allowed_domain": ["x.org"]}]),
+        )
+        assert response.status_code == 422
+
+    @pytest.mark.parametrize(
+        ("kind", "option"), [("code_execution", "container"), ("shell", "environment")]
+    )
+    def test_an_option_naming_a_sandbox_is_refused(
+        self, client: TestClient, kind: str, option: str
+    ) -> None:
+        # The provider key is shared: another caller's sandbox id would reach
+        # its files.
+        openai: MagicMock = _fake(AIToolAdapterOpenAIResponses, OPENAI_SPECS, "gpt-5.5")
+        with patch(
+            "ai_api_unified_http.routes_v1.get_completions_client", return_value=openai
+        ):
+            response = client.post(
+                TURN,
+                json=_turn_body(
+                    [{"kind": kind, "options": {option: {"type": "auto"}}}],
+                    engine="openai-responses",
+                ),
+            )
+        assert response.status_code == 400
+        assert "sandbox" in response.json()["detail"]
+        openai.asend_conversation.assert_not_called()
+
+    def test_the_route_endpoint_refuses_a_sandbox_too(self, client: TestClient) -> None:
+        response = client.post(
+            ROUTE,
+            json={
+                "router": {},
+                "prompt": "hi",
+                "provider_options": {"container": "cntr_other"},
+            },
+        )
+        assert response.status_code == 400
+        assert "sandbox" in response.json()["detail"]
+
+
+class TestMcpServersAndStores:
+    def test_the_deployment_supplies_the_servers_address_and_token(
+        self,
+        client: TestClient,
+        pooled: MagicMock,
+        fake_client: MagicMock,
+        mcp_docs: None,
+    ) -> None:
+        response = client.post(
+            TURN,
+            json=_turn_body(
+                [
+                    {"kind": "mcp", "server": "docs"},
+                    {"kind": "mcp", "server": "wiki"},
+                ]
+            ),
+        )
+        assert response.status_code == 200, response.text
+        docs, wiki = _sent_tools(fake_client)
+        assert docs.options == {
+            "server_label": "docs",
+            "server_url": "https://mcp.example.com/mcp",
+            "authorization": "docs-secret-token",
+            "allowed_tools": ["search", "read"],
+        }
+        assert wiki.options == {
+            "server_label": "wiki",
+            "server_url": "https://wiki.example.com/mcp",
+        }
+        assert "docs-secret-token" not in response.text
+
+    @pytest.mark.parametrize(
+        ("entry", "reason"),
+        [
+            ({"kind": "mcp"}, "It names: docs, wiki"),
+            ({"kind": "mcp", "server": "other"}, "It names: docs, wiki"),
+            (
+                {
+                    "kind": "mcp",
+                    "server": "docs",
+                    "options": {"allowed_tools": ["search", "delete"]},
+                },
+                "allows only search, read",
+            ),
+        ],
+    )
+    def test_a_server_the_deployment_does_not_name_is_a_400(
+        self,
+        client: TestClient,
+        pooled: MagicMock,
+        mcp_docs: None,
+        entry: dict[str, Any],
+        reason: str,
+    ) -> None:
+        response = client.post(TURN, json=_turn_body([entry]))
+        assert response.status_code == 400
+        assert reason in response.json()["detail"]
+
+    def test_an_empty_mcp_tool_list_is_refused_not_widened(
+        self, client: TestClient, pooled: MagicMock, mcp_docs: None
+    ) -> None:
+        response = client.post(
+            TURN,
+            json=_turn_body(
+                [{"kind": "mcp", "server": "wiki", "options": {"allowed_tools": []}}]
+            ),
+        )
+        assert response.status_code == 400
+
+    @pytest.mark.parametrize(
+        ("adapter", "specs", "engine", "field", "ids"),
+        [
+            (
+                AIToolAdapterOpenAIResponses,
+                OPENAI_SPECS,
+                "openai-responses",
+                "vector_store_ids",
+                ["vs_handbook"],
+            ),
+            (
+                AIToolAdapterGoogleGemini,
+                GEMINI_SPECS,
+                "gemini",
+                "file_search_store_names",
+                ["fileSearchStores/handbook"],
+            ),
+        ],
+    )
+    def test_a_store_is_named_and_its_ids_are_the_deployments(
+        self,
+        client: TestClient,
+        stores: None,
+        adapter: Any,
+        specs: dict[str, Any],
+        engine: str,
+        field: str,
+        ids: list[str],
+    ) -> None:
+        fake: MagicMock = _fake(adapter, specs, "m")
+        with patch(
+            "ai_api_unified_http.routes_v1.get_completions_client", return_value=fake
+        ):
+            response = client.post(
+                TURN,
+                json=_turn_body(
+                    [{"kind": "file_search", "store": "handbook"}], engine=engine
+                ),
+            )
+        assert response.status_code == 200, response.text
+        assert _sent_tools(fake)[0].options == {field: ids}
+
+    def test_a_store_id_from_the_caller_is_refused(
+        self, client: TestClient, stores: None
+    ) -> None:
+        openai: MagicMock = _fake(AIToolAdapterOpenAIResponses, OPENAI_SPECS, "gpt-5.5")
+        with patch(
+            "ai_api_unified_http.routes_v1.get_completions_client", return_value=openai
+        ):
+            response = client.post(
+                TURN,
+                json=_turn_body(
+                    [
+                        {
+                            "kind": "file_search",
+                            "store": "handbook",
+                            "options": {"vector_store_ids": ["vs_someone_else"]},
+                        }
+                    ],
+                    engine="openai-responses",
+                ),
+            )
+        assert response.status_code == 400
+        openai.asend_conversation.assert_not_called()
+
+    def test_a_profiles_call_cannot_reach_the_deployments_servers(
+        self, fake_client: MagicMock, mcp_docs: None
+    ) -> None:
+        with (
+            patch(
+                "ai_api_unified_http.builtin_tools.deployment_policy",
+                return_value=AIBuiltinToolPolicy(),
+            ),
+            pytest.raises(HTTPException) as refused,
+        ):
+            requested_builtin_tools(
+                [BuiltinTool(kind="mcp", server="docs")],
+                fake_client,
+                profile=True,
+                one_shot=False,
+            )
+        assert refused.value.status_code == 400
+        assert "model profile" in refused.value.detail
+
+    @pytest.mark.parametrize(
+        ("env", "value", "reason"),
+        [
+            (MCP_SERVERS_ENV, "not json", "not valid JSON"),
+            (MCP_SERVERS_ENV, '{"docs": {"url": "http://x"}}', "https URL"),
+            (
+                MCP_SERVERS_ENV,
+                '{"docs": {"url": "https://x", "authorization_env": "UNSET_TOKEN"}}',
+                "UNSET_TOKEN",
+            ),
+            (MCP_SERVERS_ENV, '{"docs": {"url": "https://x", "headers": {}}}', "takes"),
+            (FILE_SEARCH_STORES_ENV, '{"h": {"openai": ["vs_1"]}}', "engine 'openai'"),
+            (FILE_SEARCH_STORES_ENV, '{"h": {"openai-responses": []}}', "non-empty"),
+        ],
+    )
+    def test_a_broken_setting_stops_startup(
+        self, monkeypatch: pytest.MonkeyPatch, env: str, value: str, reason: str
+    ) -> None:
+        monkeypatch.setenv(env, value)
+        with pytest.raises(ValueError, match=reason), TestClient(create_app()):
+            pass
+
+
+class TestCompletions:
+    def test_the_answer_says_what_the_tools_did(
+        self, client: TestClient, pooled: MagicMock, fake_client: MagicMock
+    ) -> None:
+        response = client.post(COMPLETIONS, json=_completion(["web_search"]))
+        assert response.status_code == 200, response.text
+        assert [tool.kind for tool in _sent_tools(fake_client)] == ["web_search"]
+        body: dict[str, Any] = response.json()
+        assert body["builtin_tool_uses"] == {"web_search": 2}
+        assert body["sources"][1] == {"url": "https://example.com/notes", "title": None}
+        files: list[dict[str, Any]] = body["builtin_tool_calls"][1]["files"]
+        assert base64.b64decode(files[0]["data"]) == PNG
+        assert files[0]["mime_type"] == "image/png"
+        # A file the provider keeps is named, not fetched.
+        assert files[1] == {
+            "mime_type": None,
+            "data": None,
+            "file_id": "file_9",
+            "container_id": "cntr_1",
+            "name": None,
+        }
+        assert body["builtin_tool_usd"] == "0.02"
+        assert Decimal(body["usd_cost"]) == TOKEN_COST + SEARCH_FEE
+
+    @pytest.mark.parametrize("kind", ["memory", "shell", "text_editor"])
+    def test_a_tool_the_caller_runs_is_refused(
+        self,
+        client: TestClient,
+        pooled: MagicMock,
+        fake_client: MagicMock,
+        kind: str,
+    ) -> None:
+        response = client.post(COMPLETIONS, json=_completion([kind]))
+        assert response.status_code == 400
+        assert "/v1/conversations/turn" in response.json()["detail"]
+        fake_client.asend_conversation.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("finish_reason", "status", "code"),
+        [
+            (AIFinishReason.REFUSAL, 422, "provider_refused"),
+            (AIFinishReason.PAUSED, 502, "turn_paused"),
+        ],
+    )
+    def test_a_turn_with_no_answer_has_its_own_code(
+        self,
+        client: TestClient,
+        pooled: MagicMock,
+        fake_client: MagicMock,
+        finish_reason: AIFinishReason,
+        status: int,
+        code: str,
+    ) -> None:
+        fake_client.asend_conversation.return_value = _turn(finish_reason)
+        response = client.post(COMPLETIONS, json=_completion(["web_search"]))
+        assert response.status_code == status
+        assert response.json()["error"] == code
+
+    def test_a_tool_call_on_a_completion_is_a_400(
+        self, client: TestClient, pooled: MagicMock, fake_client: MagicMock
+    ) -> None:
+        fake_client.asend_conversation.return_value = _turn(
+            AIFinishReason.TOOL_USE,
+            tool_calls=[AIToolCall(id="t1", name="computer", input={})],
+        )
+        response = client.post(COMPLETIONS, json=_completion(["web_search"]))
+        assert response.status_code == 400
+        assert "computer" in response.json()["detail"]
+
+    def test_a_stream_ends_with_what_the_tools_did(
+        self, client: TestClient, pooled: MagicMock
+    ) -> None:
+        response = client.post(
+            COMPLETIONS, json=_completion(["web_search"], stream=True)
+        )
+        events = _events(response.text)
+        assert [name for name, _ in events] == ["chunk", "done"]
+        done: dict[str, Any] = events[-1][1]
+        assert done["builtin_tool_uses"] == {"web_search": 2}
+        assert len(done["sources"]) == 2
+        assert done["builtin_tool_calls"][1]["files"][0]["name"] == "plot.png"
+
+    def test_a_paused_stream_ends_with_an_error_carrying_the_sources(
+        self, client: TestClient, pooled: MagicMock, fake_client: MagicMock
+    ) -> None:
+        fake_client.asend_conversation.return_value = _turn(AIFinishReason.PAUSED)
+        response = client.post(
+            COMPLETIONS, json=_completion(["web_search"], stream=True)
+        )
+        name, data = _events(response.text)[-1]
+        assert name == "error"
+        assert data["error"] == "turn_paused"
+        assert data["chunks_delivered"] == 1
+        # The text already sent may cite them.
+        assert len(data["sources"]) == 2
+
+    def test_a_refused_prompt_stream_says_so(
+        self, client: TestClient, pooled: MagicMock, fake_client: MagicMock
+    ) -> None:
+        def _pieces(prompt: str, other_params: Any = None) -> Iterator[str]:
+            yield "I can"
+            raise AiProviderRefusalError("The provider declined the request.")
+
+        fake_client.send_prompt_streaming.side_effect = _pieces
+        response = client.post(
+            COMPLETIONS, json={"engine": "claude", "prompt": "hi", "stream": True}
+        )
+        name, data = _events(response.text)[-1]
+        assert (name, data["error"]) == ("error", "provider_refused")
+
+    def test_a_completion_without_tools_keeps_the_prompt_call(
+        self, client: TestClient, pooled: MagicMock, fake_client: MagicMock
+    ) -> None:
+        fake_client.asend_prompt_with_result = AsyncMock(
+            return_value=MagicMock(text="hi", usage=USAGE, cache_hit=False)
+        )
+        response = client.post(COMPLETIONS, json={"engine": "claude", "prompt": "hi"})
+        assert response.status_code == 200, response.text
+        fake_client.asend_conversation.assert_not_called()
+        body: dict[str, Any] = response.json()
+        assert body["builtin_tool_uses"] == {}
+        assert body["builtin_tool_calls"] == []
+        assert body["builtin_tool_usd"] is None
 
     def test_structured_output_refuses_rather_than_ignores_them(
-        self, client: TestClient, pooled: MagicMock, offered: None
+        self, client: TestClient, pooled: MagicMock
     ) -> None:
         response = client.post(
             STRUCTURED,
@@ -280,431 +849,325 @@ class TestRefusals:
             },
         )
         assert response.status_code == 400
-        assert "runs no built-in tools" in response.json()["detail"]
         pooled.assert_not_called()
 
-    def test_a_max_uses_below_one_is_a_validation_error(
-        self, client: TestClient, offered: None
-    ) -> None:
-        response = client.post(
-            COMPLETIONS,
-            json={
-                "engine": "claude",
-                "prompt": "hi",
-                "builtin_tools": [{"kind": "web_search", "max_uses": 0}],
-            },
-        )
-        assert response.status_code == 422
 
-    def test_a_model_without_the_kind_is_the_callers_400(
-        self,
-        client: TestClient,
-        pooled: MagicMock,
-        fake_client: MagicMock,
-        offered: None,
-    ) -> None:
-        fake_client.asend_conversation.side_effect = (
-            AiProviderCapabilityUnsupportedError(
-                "AiOpenAICompletions model 'gpt-4.1' does not have the built-in "
-                "tool web_fetch. Built-in tools this model has: none."
-            )
-        )
-        response = client.post(
-            COMPLETIONS,
-            json={"engine": "openai", "prompt": "hi", "builtin_tools": ["web_fetch"]},
-        )
-        assert response.status_code == 400
-        assert "Built-in tools this model has: none" in response.text
-
-    def test_a_run_grant_is_refused(self, offered: None) -> None:
-        with pytest.raises(HTTPException) as refused:
-            requested_builtin_tools(["web_search"], grant=object())
-        assert refused.value.status_code == 403
-
-
-class TestCompletions:
-    def test_the_tools_reach_the_library_and_the_answer_says_what_they_did(
-        self,
-        client: TestClient,
-        pooled: MagicMock,
-        fake_client: MagicMock,
-        offered: None,
-    ) -> None:
-        response = client.post(
-            COMPLETIONS,
-            json={
-                "engine": "claude",
-                "prompt": "What is the latest ai-api-unified?",
-                "builtin_tools": [
-                    {
-                        "kind": "web_search",
-                        "max_uses": 3,
-                        "allowed_domains": ["PyPI.org"],
-                    }
-                ],
-            },
-        )
-        assert response.status_code == 200, response.text
-        sent: dict[str, Any] = fake_client.asend_conversation.call_args.kwargs
-        assert sent["builtin_tools"] == (
-            AIBuiltinTool(
-                kind=AIBuiltinToolKind.WEB_SEARCH,
-                max_uses=3,
-                allowed_domains=("pypi.org",),
-            ),
-        )
-        body: dict[str, Any] = response.json()
-        assert body["text"].startswith("ai-api-unified 4.15.0")
-        assert body["builtin_tool_uses"] == {"web_search": 2}
-        assert body["sources"] == [
-            {
-                "url": "https://pypi.org/project/ai-api-unified/",
-                "title": "ai-api-unified",
-            },
-            {"url": "https://example.com/notes", "title": None},
-        ]
-        assert body["builtin_tool_usd"] == "0.02"
-        # Tokens are priced here; the search fee is added to them.
-        assert Decimal(body["usd_cost"]) == TOKEN_COST + SEARCH_FEE
-
-    def test_an_image_travels_with_the_tools(
-        self,
-        client: TestClient,
-        pooled: MagicMock,
-        fake_client: MagicMock,
-        offered: None,
-    ) -> None:
-        png: str = (
-            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGA"
-            "hKmMIQAAAABJRU5ErkJggg=="
-        )
-        response = client.post(
-            COMPLETIONS,
-            json={
-                "engine": "claude",
-                "prompt": "Where is this sold?",
-                "attachments": [{"mime_type": "image/png", "data": png}],
-                "builtin_tools": ["web_search"],
-            },
-        )
-        assert response.status_code == 200, response.text
-        messages: list[dict[str, Any]] = fake_client.asend_conversation.call_args.args[
-            1
-        ]
-        parts: list[dict[str, Any]] = messages[0]["content"]
-        assert parts[0] == {"type": "text", "text": "Where is this sold?"}
-        assert len(parts) == 2
-
-    def test_a_completion_without_tools_keeps_the_prompt_call(
-        self,
-        client: TestClient,
-        pooled: MagicMock,
-        fake_client: MagicMock,
-        offered: None,
-    ) -> None:
-        fake_client.asend_prompt_with_result = AsyncMock(
-            return_value=MagicMock(text="hi", usage=USAGE, cache_hit=False)
-        )
-        response = client.post(COMPLETIONS, json={"engine": "claude", "prompt": "hi"})
-        assert response.status_code == 200, response.text
-        fake_client.asend_conversation.assert_not_called()
-        body: dict[str, Any] = response.json()
-        assert body["builtin_tool_uses"] == {}
-        assert body["sources"] == []
-        assert body["builtin_tool_usd"] is None
-
-    def test_an_unpriced_fee_makes_the_cost_unknown(
-        self,
-        client: TestClient,
-        pooled: MagicMock,
-        fake_client: MagicMock,
-        offered: None,
-    ) -> None:
-        fake_client.asend_conversation.return_value = _searched_turn(fee=None)
-        response = client.post(
-            COMPLETIONS,
-            json={"engine": "bedrock", "prompt": "hi", "builtin_tools": ["web_search"]},
-        )
-        body: dict[str, Any] = response.json()
-        assert body["builtin_tool_uses"] == {"web_search": 2}
-        assert body["builtin_tool_usd"] is None
-        assert body["usd_cost"] is None
-
-    def test_a_paused_run_is_a_502_naming_the_turn_route(
-        self,
-        client: TestClient,
-        pooled: MagicMock,
-        fake_client: MagicMock,
-        offered: None,
-    ) -> None:
-        fake_client.asend_conversation.return_value = _searched_turn(
-            finish_reason=AIFinishReason.PAUSED
-        )
-        response = client.post(
-            COMPLETIONS,
-            json={"engine": "claude", "prompt": "hi", "builtin_tools": ["web_search"]},
-        )
-        assert response.status_code == 502
-        assert "/v1/conversations/turn" in response.json()["detail"]
-
-    def test_a_stream_ends_with_the_sources(
-        self, client: TestClient, pooled: MagicMock, offered: None
-    ) -> None:
-        response = client.post(
-            COMPLETIONS,
-            json={
-                "engine": "claude",
-                "prompt": "hi",
-                "builtin_tools": ["web_search"],
-                "stream": True,
-            },
-        )
-        events = _events(response.text)
-        assert [name for name, _ in events] == ["chunk", "done"]
-        done: dict[str, Any] = events[-1][1]
-        assert done["builtin_tool_uses"] == {"web_search": 2}
-        assert len(done["sources"]) == 2
-
-    def test_a_paused_stream_ends_with_an_error_event(
-        self,
-        client: TestClient,
-        pooled: MagicMock,
-        fake_client: MagicMock,
-        offered: None,
-    ) -> None:
-        fake_client.asend_conversation.return_value = _searched_turn(
-            finish_reason=AIFinishReason.PAUSED
-        )
-        response = client.post(
-            COMPLETIONS,
-            json={
-                "engine": "claude",
-                "prompt": "hi",
-                "builtin_tools": ["web_search"],
-                "stream": True,
-            },
-        )
-        name, data = _events(response.text)[-1]
-        assert name == "error"
-        assert data["error"] == "builtin_tools_paused"
-        assert data["chunks_delivered"] == 1
-
-
-class TestConversationTurns:
+class TestTurns:
     def test_the_tools_ride_with_the_callers_own(
-        self,
-        client: TestClient,
-        pooled: MagicMock,
-        fake_client: MagicMock,
-        offered: None,
+        self, client: TestClient, pooled: MagicMock, fake_client: MagicMock
     ) -> None:
         response = client.post(
             TURN,
-            json={
-                "engine": "claude",
-                "system_prompt": "s",
-                "messages": [{"role": "user", "content": "latest release?"}],
-                "tools": [
-                    {"name": "lookup", "description": "d", "input_schema": {}},
-                ],
-                "builtin_tools": ["web_search", "web_fetch"],
-            },
+            json=_turn_body(
+                ["web_search", "web_fetch"],
+                tools=[{"name": "lookup", "description": "d", "input_schema": {}}],
+            ),
         )
         assert response.status_code == 200, response.text
         sent: dict[str, Any] = fake_client.asend_conversation.call_args.kwargs
-        assert [tool.kind for tool in sent["builtin_tools"]] == [
-            AIBuiltinToolKind.WEB_SEARCH,
-            AIBuiltinToolKind.WEB_FETCH,
-        ]
         assert [tool.name for tool in sent["tools"]] == ["lookup"]
         body: dict[str, Any] = response.json()
-        assert body["builtin_tool_uses"] == {"web_search": 2}
-        assert body["sources"][0]["title"] == "ai-api-unified"
+        assert body["builtin_tool_calls"][0]["kind"] == "web_search"
         assert Decimal(body["usd_cost"]) == TOKEN_COST + SEARCH_FEE
+
+    def test_a_caller_run_tool_comes_back_marked_and_its_result_is_taken(
+        self, client: TestClient, pooled: MagicMock, fake_client: MagicMock
+    ) -> None:
+        fake_client.asend_conversation.return_value = _turn(
+            AIFinishReason.TOOL_USE,
+            tool_calls=[
+                AIToolCall(
+                    id="toolu_1",
+                    name="str_replace_based_edit_tool",
+                    input={"command": "view", "path": "/notes.md"},
+                    builtin_tool="text_editor",
+                )
+            ],
+        )
+        first = client.post(TURN, json=_turn_body(["text_editor"]))
+        assert first.status_code == 200, first.text
+        call: dict[str, Any] = first.json()["tool_calls"][0]
+        assert call["builtin_tool"] == "text_editor"
+        fake_client.build_tool_result_message.return_value = {
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "toolu_1"}],
+        }
+        fake_client.asend_conversation.return_value = _turn()
+        second = client.post(
+            TURN,
+            json=_turn_body(
+                ["text_editor"],
+                messages=[
+                    {"role": "user", "content": "read my notes"},
+                    {
+                        "role": "assistant",
+                        "content": first.json()["conversation_token"],
+                    },
+                    {
+                        "type": "tool_result",
+                        "tool_call_id": call["id"],
+                        "result": {"output": "# notes"},
+                    },
+                ],
+            ),
+        )
+        assert second.status_code == 200, second.text
+        assert (
+            fake_client.build_tool_result_message.call_args.kwargs["tool_call_id"]
+            == "toolu_1"
+        )
+
+    def test_a_paused_turn_comes_back_to_be_continued(
+        self, client: TestClient, pooled: MagicMock, fake_client: MagicMock
+    ) -> None:
+        fake_client.asend_conversation.return_value = _turn(AIFinishReason.PAUSED)
+        response = client.post(TURN, json=_turn_body(["web_search"]))
+        assert response.status_code == 200
+        assert response.json()["finish_reason"] == "paused"
+        assert response.json()["conversation_token"]
+
+    def test_a_streamed_turn_ends_with_what_the_tools_did(
+        self, client: TestClient, pooled: MagicMock
+    ) -> None:
+        response = client.post(TURN, json=_turn_body(["web_search"], stream=True))
+        name, done = _events(response.text)[-1]
+        assert name == "done"
+        assert done["builtin_tool_usd"] == "0.02"
+        assert done["builtin_tool_calls"][1]["kind"] == "code_execution"
 
     def test_a_turn_without_tools_sends_no_builtin_keyword(
         self, client: TestClient, pooled: MagicMock, fake_client: MagicMock
     ) -> None:
-        response = client.post(
-            TURN, json={"engine": "claude", "system_prompt": "s", "messages": []}
-        )
+        response = client.post(TURN, json=_turn_body())
         assert response.status_code == 200
         assert "builtin_tools" not in fake_client.asend_conversation.call_args.kwargs
 
-    def test_a_paused_turn_comes_back_with_a_token_to_continue_it(
+
+class TestSandboxIds:
+    @pytest.fixture
+    def two_callers(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> tuple[TestClient, TestClient]:
+        monkeypatch.setenv(auth.API_KEYS_ENV, f"tests:{TEST_API_KEY},other:{OTHER_KEY}")
+        monkeypatch.setenv("HTTP_USER_TOKEN_SECRETS", SIGNING_KEY)
+        app = create_app()
+        return (
+            TestClient(app, headers={"Authorization": f"Bearer {TEST_API_KEY}"}),
+            TestClient(app, headers={"Authorization": f"Bearer {OTHER_KEY}"}),
+        )
+
+    @pytest.fixture
+    def sandboxed(self, fake_client: MagicMock) -> MagicMock:
+        """A Claude client whose paused turn ran code in sandbox cntr_1."""
+        fake_client.asend_conversation.return_value = _turn(AIFinishReason.PAUSED)
+        fake_client.extend_messages_with_turn.side_effect = lambda messages, turn: [
+            *messages,
+            {
+                "role": "assistant",
+                "content": turn.raw_content,
+                "container_id": "cntr_1",
+            },
+        ]
+        return fake_client
+
+    @staticmethod
+    def _continue(caller: TestClient, token: str) -> Any:
+        return caller.post(
+            TURN,
+            json=_turn_body(
+                ["code_execution"],
+                messages=[
+                    {"role": "user", "content": "plot it"},
+                    {"role": "assistant", "content": token},
+                ],
+            ),
+        )
+
+    @staticmethod
+    def _replayed(fake_client: MagicMock) -> dict[str, Any]:
+        return fake_client.asend_conversation.call_args.args[1][1]
+
+    def test_the_caller_it_ran_for_continues_in_it(
         self,
-        client: TestClient,
+        two_callers: tuple[TestClient, TestClient],
+        pooled: MagicMock,
+        sandboxed: MagicMock,
+    ) -> None:
+        owner, _ = two_callers
+        token: str = owner.post(TURN, json=_turn_body(["code_execution"])).json()[
+            "conversation_token"
+        ]
+        assert self._continue(owner, token).status_code == 200
+        replayed: dict[str, Any] = self._replayed(sandboxed)
+        assert replayed["container_id"] == "cntr_1"
+        # The seal is the service's; the library never sees it.
+        assert SEAL_KEY not in replayed
+
+    def test_another_caller_holding_the_token_gets_a_fresh_sandbox(
+        self,
+        two_callers: tuple[TestClient, TestClient],
+        pooled: MagicMock,
+        sandboxed: MagicMock,
+    ) -> None:
+        owner, other = two_callers
+        token: str = owner.post(TURN, json=_turn_body(["code_execution"])).json()[
+            "conversation_token"
+        ]
+        assert self._continue(other, token).status_code == 200
+        replayed: dict[str, Any] = self._replayed(sandboxed)
+        assert "container_id" not in replayed
+        assert SEAL_KEY not in replayed
+
+    def test_a_sandbox_id_the_caller_wrote_is_dropped(
+        self,
+        two_callers: tuple[TestClient, TestClient],
         pooled: MagicMock,
         fake_client: MagicMock,
-        offered: None,
     ) -> None:
-        fake_client.asend_conversation.return_value = _searched_turn(
-            finish_reason=AIFinishReason.PAUSED
-        )
-        response = client.post(
+        owner, _ = two_callers
+        response = owner.post(
             TURN,
-            json={
-                "engine": "claude",
-                "system_prompt": "s",
-                "messages": [{"role": "user", "content": "research this"}],
-                "builtin_tools": ["web_search"],
-            },
+            json=_turn_body(
+                ["code_execution"],
+                messages=[
+                    {"role": "user", "content": "plot it"},
+                    {
+                        "role": "assistant",
+                        "content": [{"type": "text", "text": "ok"}],
+                        "container_id": "cntr_someone_else",
+                        SEAL_KEY: "0" * 64,
+                    },
+                ],
+            ),
         )
         assert response.status_code == 200
-        body: dict[str, Any] = response.json()
-        assert body["finish_reason"] == "paused"
-        assert body["conversation_token"]
+        assert "container_id" not in self._replayed(fake_client)
 
-    def test_a_streamed_turn_ends_with_the_sources(
-        self, client: TestClient, pooled: MagicMock, offered: None
+    def test_without_a_signing_key_no_sandbox_id_leaves(
+        self, client: TestClient, pooled: MagicMock, sandboxed: MagicMock
     ) -> None:
-        response = client.post(
-            TURN,
-            json={
-                "engine": "claude",
-                "system_prompt": "s",
-                "messages": [{"role": "user", "content": "latest release?"}],
-                "builtin_tools": ["web_search"],
-                "stream": True,
-            },
-        )
-        name, done = _events(response.text)[-1]
-        assert name == "done"
-        assert done["builtin_tool_uses"] == {"web_search": 2}
-        assert done["builtin_tool_usd"] == "0.02"
-
-
-class TestModelCapabilities:
-    @pytest.fixture
-    def listed(self, pooled: MagicMock):
-        with patch(
-            "ai_api_unified_http.routes_v1.AIFactory.list_completion_models",
-            return_value=["claude-sonnet-5-5"],
-        ):
-            yield pooled
-
-    def test_the_default_model_is_described(
-        self, client: TestClient, listed: MagicMock, offered: None
-    ) -> None:
-        body: dict[str, Any] = client.get(MODELS, params={"engine": "claude"}).json()
-        assert body["model"] == "claude-sonnet-5-5"
-        assert body["capabilities"]["builtin_tools"] == ["web_search", "web_fetch"]
-        assert body["capabilities"]["builtin_tool_options"] == [
-            "max_uses",
-            "domain_filters",
-            "with_own_tools",
+        token: str = client.post(TURN, json=_turn_body(["code_execution"])).json()[
+            "conversation_token"
         ]
+        messages: list[dict[str, Any]] = decode_conversation_token(token)["messages"]
+        assert "container_id" not in messages[0]
 
-    def test_a_named_model_gets_its_own_client(
-        self, client: TestClient, listed: MagicMock, offered: None
+    def test_an_openai_items_own_container_field_is_left_alone(
+        self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        client.get(MODELS, params={"engine": "claude", "model": "claude-haiku-5"})
-        assert listed.call_args.args == ("claude", "claude-haiku-5")
-
-    def test_the_deployment_setting_filters_the_models_kinds(
-        self,
-        client: TestClient,
-        listed: MagicMock,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        monkeypatch.setenv(BUILTIN_TOOLS_ENV, "web_fetch")
-        body: dict[str, Any] = client.get(MODELS, params={"engine": "claude"}).json()
-        assert body["capabilities"]["builtin_tools"] == ["web_fetch"]
-
-    def test_a_deployment_that_offers_none_lists_none(
-        self, client: TestClient, listed: MagicMock
-    ) -> None:
-        body: dict[str, Any] = client.get(MODELS, params={"engine": "claude"}).json()
-        assert body["capabilities"]["builtin_tools"] == []
-        # An option with no tool to apply to is not offered either.
-        assert body["capabilities"]["builtin_tool_options"] == []
+        monkeypatch.setenv("HTTP_USER_TOKEN_SECRETS", SIGNING_KEY)
+        item: dict[str, Any] = {
+            "type": "code_interpreter_call",
+            "id": "ci_1",
+            "container_id": "cntr_1",
+        }
+        assert seal_sandbox_ids([item], "tests") == [item]
+        assert verified_sandbox_ids([item], "tests") == [item]
 
 
 class TestTheFee:
     @staticmethod
-    def _item(
-        call_id: str,
-        uses: dict[str, int],
-        fee: str | None,
-        *,
-        served: bool = False,
-        model: str = "claude-sonnet-5-5",
-        outcome: str = "ok",
-        role: str = "attempt",
-    ) -> AIRequestCostLineItem:
-        return AIRequestCostLineItem(
-            call_id=call_id,
-            provider="anthropic",
-            provider_engine="claude",
-            model=model,
-            operation="asend_conversation",
-            role=role,
-            outcome=outcome,
-            served=served,
-            builtin_tool_uses=uses,
-            builtin_tool_usd=Decimal(fee) if fee is not None else None,
-        )
-
-    def _fee(self, items: list[AIRequestCostLineItem]) -> str | None:
-        report: AIRequestCostReport = _report(SEARCH_FEE).model_copy(
-            update={"calls": items}
-        )
-        turn: AITurnResult = _searched_turn().model_copy(update={"cost": report})
+    def _fee(items: list[AIRequestCostLineItem]) -> str | None:
+        turn: AITurnResult = _turn().model_copy(update={"cost": _report(items)})
         return builtin_tool_fields(turn)["builtin_tool_usd"]
 
-    def test_a_resumed_turn_counts_every_resumes_fee(self) -> None:
-        # Claude resumes a paused turn as further calls, and only the last
-        # is marked served, while the turn's uses add up all of them.
+    def test_a_resumed_turn_counts_every_served_call(self) -> None:
+        # Every call of a resumed turn is served; an attempt that was not
+        # the answer is not.
         assert (
             self._fee(
                 [
-                    self._item("c1", {"web_search": 1}, "0.01"),
-                    self._item("c2", {"web_search": 1}, "0.01"),
-                    self._item("c3", {}, None, served=True),
+                    _item("c0", {"web_search": 4}, "0.04", served=False),
+                    _item("c1", {"web_search": 1}, "0.01"),
+                    _item("c2", {"web_search": 1}, "0.01"),
+                    _item("c3", {}, None),
                 ]
             )
             == "0.02"
         )
 
-    def test_a_failed_attempt_and_another_model_are_not_the_answers(
-        self,
-    ) -> None:
+    def test_a_use_with_no_price_makes_the_fee_unknown(self) -> None:
         assert (
             self._fee(
                 [
-                    self._item("c1", {"web_search": 3}, "0.03", model="other"),
-                    self._item("c2", {"web_search": 1}, "0.01", outcome="error"),
-                    self._item("c3", {"web_search": 1}, "0.01", served=True),
-                ]
-            )
-            == "0.01"
-        )
-
-    def test_an_unpriced_resume_makes_the_fee_unknown(self) -> None:
-        assert (
-            self._fee(
-                [
-                    self._item("c1", {"web_search": 1}, None),
-                    self._item("c2", {"web_search": 1}, "0.01", served=True),
+                    _item("c1", {"web_search": 1}, "0.01"),
+                    _item(
+                        "c2",
+                        {"code_execution": 1},
+                        "0",
+                        unpriced=("code_execution",),
+                    ),
                 ]
             )
             is None
         )
 
+    def test_an_unknown_fee_makes_the_cost_unknown(self) -> None:
+        fields: dict[str, Any] = {
+            "builtin_tool_uses": {"web_search": 1},
+            "builtin_tool_usd": None,
+        }
+        assert with_builtin_fee("0.01", fields) is None
+
     def test_no_uses_leave_the_cost_alone(self) -> None:
         fields: dict[str, Any] = {"builtin_tool_uses": {}, "builtin_tool_usd": None}
         assert with_builtin_fee("0.01", fields) == "0.01"
 
-    def test_an_unpriced_model_stays_unpriced(self) -> None:
-        fields: dict[str, Any] = {
-            "builtin_tool_uses": {"web_search": 1},
-            "builtin_tool_usd": "0.01",
-        }
-        assert with_builtin_fee(None, fields) is None
 
-    def test_a_fetch_costs_tokens_only(self) -> None:
-        fields: dict[str, Any] = {
-            "builtin_tool_uses": {"web_fetch": 3},
-            "builtin_tool_usd": "0",
-        }
-        assert with_builtin_fee("0.003", fields) == "0.003"
+class TestModelCapabilities:
+    @staticmethod
+    def _capabilities(
+        client: TestClient, fake: MagicMock, engine: str
+    ) -> dict[str, Any]:
+        with (
+            patch(
+                "ai_api_unified_http.routes_v1.get_completions_client",
+                return_value=fake,
+            ),
+            patch(
+                "ai_api_unified_http.routes_v1.AIFactory.list_completion_models",
+                return_value=[],
+            ),
+        ):
+            return client.get(MODELS, params={"engine": engine}).json()["capabilities"]
+
+    def test_mcp_is_listed_only_with_a_named_server(
+        self,
+        client: TestClient,
+        fake_client: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        without: dict[str, Any] = self._capabilities(client, fake_client, "claude")
+        assert "mcp" not in without["builtin_tool_specs"]
+        assert without["mcp_servers"] == []
+        assert without["builtin_tool_specs"]["memory"]["runs_on"] == "caller"
+        monkeypatch.setenv(MCP_SERVERS_ENV, '{"wiki": {"url": "https://w.example"}}')
+        named: dict[str, Any] = self._capabilities(client, fake_client, "claude")
+        assert named["mcp_servers"] == ["wiki"]
+        # The service supplies the address and the token.
+        assert [
+            option["name"] for option in named["builtin_tool_specs"]["mcp"]["options"]
+        ] == ["allowed_tools"]
+
+    def test_file_search_is_listed_with_a_store_and_without_its_ids(
+        self, client: TestClient, stores: None
+    ) -> None:
+        openai: MagicMock = _fake(AIToolAdapterOpenAIResponses, OPENAI_SPECS, "gpt-5.5")
+        listed: dict[str, Any] = self._capabilities(client, openai, "openai-responses")
+        assert listed["file_search_stores"] == ["handbook"]
+        names: list[str] = [
+            option["name"]
+            for option in listed["builtin_tool_specs"]["file_search"]["options"]
+        ]
+        assert "vector_store_ids" not in names
+        # A sandbox is never the caller's to name.
+        assert listed["builtin_tool_specs"]["code_execution"]["options"] == []
+        assert listed["builtin_tool_specs"]["shell"]["options"] == []
+
+    def test_file_search_is_not_listed_without_a_store(
+        self, client: TestClient
+    ) -> None:
+        openai: MagicMock = _fake(AIToolAdapterOpenAIResponses, OPENAI_SPECS, "gpt-5.5")
+        listed: dict[str, Any] = self._capabilities(client, openai, "openai-responses")
+        assert "file_search" not in listed["builtin_tool_specs"]
+        assert listed["file_search_stores"] == []

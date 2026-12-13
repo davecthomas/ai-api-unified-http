@@ -9,7 +9,10 @@
     "fallback_on": "unavailable,rate_limited,quota_exhausted,auth_rejected",
     "retry_policy": "default",
     "thinking": "medium",
-    "cooldown": true
+    "cooldown": true,
+    "builtin_tools": {
+      "deny": ["*"]
+    }
   },
   "model_check": {
     "mode": "prune",
