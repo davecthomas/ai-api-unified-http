@@ -529,6 +529,32 @@ class TestOptions:
         assert reason in response.json()["detail"]
         fake_client.asend_conversation.assert_not_called()
 
+    def test_a_version_the_lists_allow_is_still_held_to_its_spec(
+        self, fake_client: MagicMock
+    ) -> None:
+        # Denying bm25 drops tool_search from capabilities; the library
+        # still serves the regex variant from the model's whole catalog.
+        del fake_client.capabilities.builtin_tool_specs["tool_search"]
+        with pytest.raises(HTTPException) as refused:
+            requested_builtin_tools(
+                [
+                    BuiltinTool(
+                        kind="tool_search",
+                        options={"variant": "regex", "headers": {"x": "y"}},
+                    )
+                ],
+                fake_client,
+                profile=False,
+                one_shot=False,
+            )
+        assert "takes no option 'headers'" in refused.value.detail
+        assert requested_builtin_tools(
+            [BuiltinTool(kind="tool_search", options={"variant": "regex"})],
+            fake_client,
+            profile=False,
+            one_shot=False,
+        )
+
     def test_a_kind_listed_twice_is_a_400(
         self, client: TestClient, pooled: MagicMock
     ) -> None:

@@ -381,7 +381,7 @@ def requested_builtin_tools(
         if (kind, resource) in seen:
             raise _bad(f"{kind!r} is listed twice.")
         seen.add((kind, resource))
-        spec: AIBuiltinToolSpec | None = specs.get(kind)
+        spec: AIBuiltinToolSpec | None = _call_spec(client, specs, kind)
         options: dict[str, Any] = _caller_options(entry, spec)
         options.update(_resource_options(entry, engine, profile=profile))
         tool: AIBuiltinTool = _library_tool(entry, options)
@@ -394,6 +394,28 @@ def requested_builtin_tools(
             )
         tools.append(tool)
     return tuple(tools)
+
+
+def _call_spec(
+    client: Any, specs: dict[str, AIBuiltinToolSpec], kind: str
+) -> AIBuiltinToolSpec | None:
+    """The spec a request's tool is checked against.
+
+    `capabilities` leaves out a kind whose usual version the lists deny, yet
+    a call can pick a version they allow (a `tool_search` variant), and the
+    library then serves it from the model's whole catalog. The spec is read
+    from there too, so the options allowlist holds for that call as well.
+    """
+    spec: AIBuiltinToolSpec | None = specs.get(kind)
+    if spec is not None:
+        return spec
+    serving: Any = _serving(client)
+    adapter: Any = getattr(serving, "TOOL_ADAPTER", None)
+    if adapter is None:
+        return None
+    catalog: Any = adapter.specs(str(getattr(serving, "model_name", "") or ""))
+    found: Any = catalog.get(kind) if isinstance(catalog, dict) else None
+    return found if isinstance(found, AIBuiltinToolSpec) else None
 
 
 def _require_deployment_allows(
@@ -432,8 +454,8 @@ def _caller_options(
 ) -> dict[str, Any]:
     """The entry's `options`, each one the model's spec lists.
 
-    A kind the model lacks or the policy denies has no spec here; the library
-    refuses it before any provider call, so its options go nowhere.
+    A kind missing from the model's whole catalog has no spec here; the
+    library refuses it before any provider call, so its options go nowhere.
 
     Raises:
         HTTPException: 400 for an option that names a resource, a typed
