@@ -26,12 +26,15 @@ from typing import Final, cast
 
 import ai_api_unified
 from ai_api_unified import (
+    AiBuiltinToolDeniedError,
     AiFallbackReason,
     AiGuardrailBlockedError,
     AiModelDeniedError,
     AiProviderCapabilityUnsupportedError,
     AiProviderConfigurationValueError,
+    AiProviderRefusalError,
     AiProviderRequestError,
+    AiProviderTurnPausedError,
     StructuredResponseTokenLimitError,
 )
 from ai_api_unified.ai_provider_exceptions import (
@@ -185,6 +188,8 @@ def _error_response(
     profile_id: str | None = None,
     credential_ref: str | None = None,
     tag: str | None = None,
+    builtin_tool: str | None = None,
+    denial_reason: str | None = None,
 ) -> JSONResponse:
     """Build the uniform error body shared by every failure path."""
     body = ErrorResponse(
@@ -201,6 +206,8 @@ def _error_response(
         guardrail_direction=guardrail_direction,
         guardrail_source=guardrail_source,
         guardrail_tool_call_ids=list(guardrail_tool_call_ids or []),
+        builtin_tool=builtin_tool,
+        denial_reason=denial_reason,
     )
     return JSONResponse(status_code=status_code, content=body.model_dump())
 
@@ -479,6 +486,53 @@ async def handle_model_denied(request: Request, exc: Exception) -> JSONResponse:
     )
 
 
+async def handle_builtin_tool_denied(request: Request, exc: Exception) -> JSONResponse:
+    """Map a built-in tool the deployment's policy denies onto 403.
+
+    The library raises it from the `completions.builtin_tools` policy of the
+    document the client was built from, and builtin_tools.py raises it from
+    the deployment's when a model profile's document would allow the tool.
+    """
+    logger.info("refusing a denied built-in tool: %s", exc)
+    return _error_response(
+        status_code=403,
+        error_code="builtin_tool_denied",
+        detail=str(exc),
+        engine=getattr(exc, "engine", None),
+        builtin_tool=getattr(exc, "kind", None),
+        denial_reason=getattr(exc, "reason", None),
+    )
+
+
+async def handle_provider_refusal(request: Request, exc: Exception) -> JSONResponse:
+    """Map a model's refusal onto 422.
+
+    The model declined the request, so a call that returns only text has no
+    answer. Sending it again unchanged, or to another model in a chain, is
+    declined the same way.
+    """
+    logger.info("the model declined a request: %s", exc)
+    return _error_response(
+        status_code=422,
+        error_code="provider_refused",
+        detail=str(exc),
+    )
+
+
+async def handle_turn_paused(request: Request, exc: Exception) -> JSONResponse:
+    """Map a completion whose built-in tool run is still paused onto 502.
+
+    Only a conversation turn can be continued, so the detail says to send it
+    as one.
+    """
+    logger.info("a completion's built-in tool run stayed paused: %s", exc)
+    return _error_response(
+        status_code=_BAD_GATEWAY,
+        error_code="turn_paused",
+        detail=str(exc),
+    )
+
+
 async def handle_bad_request_error(request: Request, exc: Exception) -> JSONResponse:
     """Map caller-fixable library errors onto 400.
 
@@ -658,11 +712,23 @@ async def handle_provider_error(request: Request, exc: Exception) -> JSONRespons
     )
 
 
+def has_own_handler(error: BaseException) -> bool:
+    """Whether an error has a handler of its own in EXCEPTION_HANDLERS.
+
+    A route that answers a plain ValueError with a 400 re-raises these, so a
+    denied model stays a 403 `model_denied` and the like.
+    """
+    return any(isinstance(error, kind) for kind, _ in EXCEPTION_HANDLERS)
+
+
 # Ordered most specific first. FastAPI dispatches on exact exception type and
 # walks the MRO, so the subclasses must be registered before their bases.
 EXCEPTION_HANDLERS: Final[list[tuple[type[Exception], object]]] = [
     (InvalidTagsError, handle_invalid_tags),
     (AiModelDeniedError, handle_model_denied),
+    (AiBuiltinToolDeniedError, handle_builtin_tool_denied),
+    (AiProviderRefusalError, handle_provider_refusal),
+    (AiProviderTurnPausedError, handle_turn_paused),
     (RunGrantSpendLimitError, handle_run_grant_spend_limit),
     (RunGrantConflictError, handle_run_grant_conflict),
     (RunGrantStoreUnavailableError, handle_run_grant_store_unavailable),

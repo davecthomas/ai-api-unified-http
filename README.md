@@ -1,4 +1,4 @@
-# ai-api-unified-http 2.0.0
+# ai-api-unified-http 2.1.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -190,6 +190,9 @@ grant key:
 - stops working once the run has spent its `spend_limit_usd` (402
   `run_grant_spend_limit`), when the grant expires, or when the issuer
   revokes it (401)
+- cannot use [built-in tools](#built-in-tools)
+  (403): web fetch reads any URL the conversation names, which would take the
+  run past its sandbox
 
 Grants need Redis, because the service runs as several processes and a grant
 issued by one must work on all of them. Set `HTTP_REDIS_URL`; without it the
@@ -1174,6 +1177,10 @@ Completions, structured output, and conversation turns also report
 When a fallback answered (see [Model fallback](#model-fallback)), `usd_cost`
 is priced at the fallback's rates, not the requested model's.
 
+A call that used [built-in tools](#built-in-tools) adds their fee to
+`usd_cost`, and reports it alone in `builtin_tool_usd`. A tool with no per-use
+price on record makes both null.
+
 ### Difficulty routing
 
 Send `engine: "auto"` to `/v1/completions`, `/v1/structured`, or
@@ -1615,6 +1622,260 @@ an engine produced unasked: it can repeat the system prompt, and no guardrail
 or redaction reads it. An OpenAI Responses summary needs a verified OpenAI
 organization.
 
+### Built-in tools
+
+A built-in tool is one the provider defines, such as web search or a code
+sandbox. The request names it and writes no schema for it. The provider runs
+most of them during the call. Four (`shell`, `text_editor`, `apply_patch`,
+`memory`) are run by the caller: the turn asks, and the caller's code does
+the work. This service never runs one itself. From 2.1.0, on ai-api-unified
+4.15.0:
+
+| Kind | What the model can do | Runs on | `claude` | `openai-responses` | `google-gemini` | `bedrock` |
+|---|---|---|---|---|---|---|
+| `web_search` | Search the web and cite the pages it used | Provider | Yes | Yes | Yes | Nova 2 |
+| `web_fetch` | Read the page at a URL | Provider | Yes | | Yes | |
+| `code_execution` | Write code and run it in a sandbox | Provider | Yes | Yes | Yes | Nova 2 |
+| `file_search` | Search a file store the deployment names | Provider | | Yes | Yes | |
+| `image_generation` | Make or edit an image | Provider | | Yes | | |
+| `maps` | Look up places | Provider | | | Yes | |
+| `mcp` | Call the tools of an MCP server the deployment names | Provider | Yes | Yes | | |
+| `tool_search` | Find the caller's own tools marked `defer_loading` | Provider | Yes | Yes | | |
+| `advisor` | Ask a stronger model for advice | Provider | Yes | | | |
+| `shell` | Ask the caller to run a shell command | Caller | Yes | Yes | | Claude 4 and later |
+| `text_editor` | Ask the caller to view or edit a file | Caller | Yes | | | Claude 4 and later |
+| `apply_patch` | Ask the caller to change a file | Caller | | Yes | | |
+| `memory` | Ask the caller to read or write its memory files | Caller | Yes | | | Claude 4 and later |
+
+The plain `openai` engine (Chat Completions) and Azure OpenAI have none; use
+`openai-responses`.
+
+**Off until a deployment allows them.** The shipped `config/models.json`
+denies them all:
+
+```json
+"completions": {"builtin_tools": {"deny": ["*"]}}
+```
+
+A deployment opens the ones it wants with the library's allow and deny lists:
+entries are `engine:kind` globs (`claude:web_search`, `web_fetch` for every
+engine, `bedrock` for all of an engine's), and deny wins over allow. An entry
+can also name one version of a tool by the provider's name
+(`claude:web_search_20250305`, `claude:tool_search_tool_regex_*`); it covers
+every request that would send that version. A models.json with no
+`completions.builtin_tools` section, or one the service cannot read, allows
+none (403): the library on its own would read a missing section as allowing
+all. Check an edit with `poetry run python -m ai_api_unified.config_schema validate
+config/models.json`. They are off by default because:
+
+- Uses cost money on top of tokens.
+- What a tool reads (a web page, an MCP reply, a stored file) reaches the
+  model without passing the input guardrails. A page can carry instructions
+  aimed at the model, which matters most when the same turn offers tools that
+  change something.
+
+A model profile's document has its own lists. They can narrow the
+deployment's and never widen them: a tool the deployment denies is refused on
+a profile's call too, and when the deployment's models.json cannot be read, a
+profile's call gets no tool. A run grant's turns cannot use built-in tools at all
+(403): web fetch reads any URL the conversation names, which would take the
+run past its sandbox.
+
+**The request.** `/v1/completions` and `/v1/conversations/turn` take
+`builtin_tools`, buffered or streamed. Each entry is a kind name, or an
+object:
+
+```bash
+curl "$BASE/v1/conversations/turn" -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d '{
+  "engine": "claude",
+  "system_prompt": "Answer briefly.",
+  "messages": [{"role": "user", "content": "What is the latest release of ai-api-unified?"}],
+  "builtin_tools": [{"kind": "web_search", "max_uses": 3, "allowed_domains": ["pypi.org"]}]
+}'
+# {"text": "...", "builtin_tool_uses": {"web_search": 1},
+#  "sources": [{"url": "https://pypi.org/project/ai-api-unified/", "title": "ai-api-unified"}],
+#  "builtin_tool_calls": [{"id": "srvtoolu_01", "kind": "web_search", "ok": true,
+#                          "input": {"query": "ai-api-unified latest release"}, "output": null, "files": []}],
+#  "builtin_tool_usd": "0.01", "usd_cost": "0.0142", ...}
+```
+
+| Field | Meaning |
+|---|---|
+| `kind` | One of the kinds above. A provider's own tool name is not taken (422). |
+| `max_uses` | The most times the tool may run on this call. At least 1. |
+| `allowed_domains`, `blocked_domains` | Bare domains (`pypi.org`), 1 to 100, never both. An empty list is refused: to the provider it would mean no filter. |
+| `options` | Any other option, by a name the model's spec lists (below). |
+| `server` | On `mcp`, required: an MCP server this deployment names. |
+| `store` | On `file_search`, required: a file store this deployment names. |
+
+An option the model's spec does not list is a 400, even one the provider
+takes: an unlisted field can name a resource no check here reads. So are the
+options this service owns: an MCP server's `server_url`, `server_label` and
+`authorization`, and a file store's ids, which come from the deployment; a
+tool's `type`; and the options that name a provider sandbox (`container` on
+`code_execution`, `environment` on `shell`). Every caller shares the
+deployment's provider key, so another caller's sandbox or store id would
+reach that caller's files. A kind the model has no spec for takes no
+options. An `advisor` names its `model` (400 without one), and the model
+must be on a user token's `models` list, as the call's own model must (403). A kind is listed once, except `mcp`, once per
+server. Gemini's tools cannot share a turn with the request's `tools`, and
+`maps` and `file_search` each need a call of their own.
+
+**One model per checked call.** These checks are made against the model that
+serves the call. So a model profile's call that offers built-in tools, and
+any call whose entries set `options`, `server` or `store`, runs on its first
+model with `fallback` off, and `engine: "auto"` cannot make one (400). So does
+OpenAI's `code_execution` kind on a deployment without
+`HTTP_USER_TOKEN_SECRETS`, which only a named engine can refuse. A call
+that names only kinds and typed fields keeps its fallback chain: the library
+moves it only to a model that has the tools and that the deployment allows
+them on.
+
+**What a model offers.** `GET /v1/models?engine=<engine>&model=<model>`
+reports `capabilities.builtin_tool_specs`: the kinds the model has and this
+deployment allows, each with `runs_on` (`provider` or `caller`), a
+`description`, its `options` (`name`, `type`, `required`, `description`),
+`with_own_tools` (whether it can share a turn with the request's `tools`),
+and `beta`. Build a picker from it rather than from a list: a kind the
+library adds later appears without a client change. `mcp` appears only when
+the deployment names a server, and `file_search` only when it names a store
+for the engine; `capabilities.mcp_servers` and
+`capabilities.file_search_stores` list their names. Options the service owns
+are not listed. A kind every request would refuse is not listed either: none
+at all when models.json sets no `completions.builtin_tools`, and no OpenAI
+`code_execution` without `HTTP_USER_TOKEN_SECRETS`.
+
+**MCP servers and file stores.** The deployment names them; a caller picks
+one by name:
+
+```bash
+HTTP_MCP_SERVERS='{"docs": {"url": "https://mcp.example.com/mcp", "authorization_env": "DOCS_MCP_TOKEN", "allowed_tools": ["search", "read"]}}'
+HTTP_FILE_SEARCH_STORES='{"handbook": {"openai-responses": ["vs_abc123"], "google-gemini": ["fileSearchStores/handbook"]}}'
+```
+
+An MCP server takes an `https` `url`, the name of the environment variable
+holding its token (`authorization_env`; the token itself never goes in the
+setting), and optionally `allowed_tools`, which a request can narrow and
+never widen: a request's `allowed_tools` is a non-empty list of names from
+the server's. A store maps each engine (`openai-responses`, `google-gemini`)
+to its provider store ids. A malformed setting, or an `authorization_env`
+that is not set, stops the service at startup. A model profile's call cannot
+use either: they belong to the deployment's own provider keys.
+
+**Tools the caller runs.** On a turn, a caller-run tool comes back in
+`tool_calls` with `builtin_tool` set to its kind, and the caller answers it
+like any tool call, with a `tool_result` on the next turn. An MCP call on
+`openai-responses` with `"options": {"require_approval": "always"}` arrives
+the same way, marked `mcp`; answer it with `{"approve": true}`. A completion
+has no turn to answer on, so it refuses those tools with a 400, before any
+provider call. `shell`, `text_editor`, `memory` and `apply_patch` run on the
+caller on every engine that has them, so a completion refuses them under
+`auto` and behind a fallback chain too; only options that move one to the
+provider (OpenAI's `shell` with an `environment`) let it through, on the one
+model they are checked against.
+
+**What comes back.** Completions and turns return `builtin_tool_uses` (uses
+by kind), `sources` (the pages the answer cites, each once; on Gemini the
+`url` is a Google redirect and the title is the site's domain),
+`builtin_tool_calls` (each provider-run use: `id`, `kind`, `ok`, `input`,
+`output`, and `files`), and `builtin_tool_usd`. A file the tool returned
+inline has its bytes, base64, in `data` with its `mime_type`. A file the
+provider keeps, such as one code wrote in its sandbox, has only a `file_id`
+(and `container_id`): this service does not download it. A stream carries
+the fields on its `done` event. With built-in tools only `claude` streams
+text as it arrives; the other engines send the answer as one piece, after
+keepalive comments.
+
+**Errors.**
+
+| Status and `error` | When |
+|---|---|
+| 403 `builtin_tool_denied` | The deployment's lists deny the kind. `builtin_tool` names it, `denial_reason` gives the pattern, `engine` the engine. |
+| 403 `model_denied` | An `advisor`'s `model` is a model the deployment denies. |
+| 403 | A run grant's turn offers a built-in tool. |
+| 400 `invalid_request` | The model lacks the kind or a typed option, or a completion's model asked the caller to run a tool. |
+| 403 | An `advisor`'s `model` is not on the user token's `models` list. |
+| 400 | An option or name this section refuses, a caller-run tool on a completion, a call that must run on one model routed with `auto`, OpenAI `code_execution` on a deployment without `HTTP_USER_TOKEN_SECRETS`, or a history naming a sandbox that was not issued to the caller. `detail` says which. |
+| 422 | A field the request schema refuses: an unknown kind or entry field, an empty domain list. |
+| 422 `provider_refused` | The model declined a completion. |
+| 502 `turn_paused` | A completion's tool run was still paused after the library's resumes (below). |
+
+On a stream that has already sent text, `provider_refused` and
+`turn_paused` arrive as the last `error` event, carrying the `sources` and
+`builtin_tool_calls` that text may cite.
+
+**What it costs.** The fee is added to `usd_cost` and `usd_total`, and
+`builtin_tool_usd` reports it alone. Rates are list prices (the library's
+table): web search is $10 per 1,000 on Claude and OpenAI, $14 per 1,000
+queries on Gemini 3 and later, and $30 per 1,000 on Amazon Nova; OpenAI's
+file search is $2.50 per 1,000 calls. OpenAI and Gemini report no billed
+count, so the library counts the uses in the response and their fee is an
+estimate. Web fetch costs tokens only. Code
+execution, image generation and the advisor are billed by time, size or
+another model's tokens, with no per-use price on record, so a call that used
+one has `builtin_tool_usd`, `usd_cost` and `usd_total` null while the uses
+are still counted. The cost events name those kinds in
+`builtin_tool_unpriced`. A call that offers a built-in tool is never answered
+from the response cache.
+
+**Long runs and sandboxes.** Anthropic can pause a long tool run.
+The library resumes it up to five times, and a turn still paused after that
+comes back with `finish_reason: "paused"`. To continue it, send the
+conversation again with that turn's `conversation_token` as the last
+assistant message, no new user message, and the same `builtin_tools`. A turn
+that ran code keeps its sandbox, and its files, for later turns. Every caller
+shares the provider key, so each sandbox id in a `conversation_token` is
+sealed for the caller it was issued to (HMAC under `HTTP_USER_TOKEN_SECRETS`)
+and works only for that caller: the Claude assistant message's
+`container_id`, and on OpenAI the `container_id` of a `code_interpreter_call`,
+a hosted `shell_call`'s environment and a cited container file. Any other
+sandbox id on a Claude assistant message is dropped, and the next turn starts
+a fresh sandbox. Any other sandbox id in an OpenAI item makes the history a
+400, since OpenAI needs it to replay the item. The arguments of a tool call
+are left as they are, so a tool of the caller's that takes a `container_id`
+keeps it. A deployment without `HTTP_USER_TOKEN_SECRETS` keeps no Claude
+sandbox between turns, so a paused Claude `code_execution` turn cannot be
+continued in its sandbox there, and it refuses OpenAI `code_execution`. A
+provider file id (`builtin_tool_calls[].files[].file_id`) is not sealed: it
+names a file under the shared provider key, so keep it to the caller it was
+returned to. `/v1/route`
+refuses a `provider_options` that names a `container`, `container_id` or
+`environment` at any depth. A completion cannot be continued, so a paused one
+is a 502 `turn_paused` that points to `/v1/conversations/turn`.
+
+**History items.** An OpenAI history may replay the items a turn returned,
+and the items that answer a call in it. It may not hold an item that would
+change the request rather than replay it: `additional_tools`,
+`item_reference`, `configuration_update` and any other type a response does
+not return are a 400, and so is a typed item with the `assistant` role, and
+an entry without a `type` that has no `role` or carries an `id` (OpenAI reads
+one as an `item_reference`). A
+`tool_search_output`, whether the caller wrote it or a tool result answering
+a `tool_search_call` became one, may load only `function` and `custom` tools
+and namespaces of them. An `mcp_list_tools`, `mcp_approval_request` or
+`mcp_call` item must name a server this deployment has, and only tools in its
+`allowed_tools`: while a tool list is in context OpenAI does not fetch the
+server's own. The library sends history to OpenAI as written, so
+any of these would otherwise reach the provider past the deployment's policy,
+the options allowlist and the sandbox seal. The check applies on
+`/v1/conversations/turn`, `/v1/structured` (which also checks sandbox ids)
+and the OpenAI-compatible routes.
+
+**Amazon Nova.** Web search runs in US regions only, on a US inference
+profile (`us.amazon.nova-2-lite-v1:0`). Nova can spend its token limit on
+reasoning and return no text; raise `max_response_tokens` if an answer comes
+back empty.
+
+**PII redaction.** A deployment with the PII redaction middleware on cannot
+use built-in tools: the library refuses conversation calls while redaction is
+on, and both routes send built-in tools on one.
+
+`/v1/structured` does not take built-in tools, because the library runs none
+on a structured call; it answers `builtin_tools` with a 400 rather than
+ignore it. Search first, then pass the answer to it. The OpenAI-compatible
+routes do not take built-in tools; `/openai/v1/responses` still refuses a
+`web_search` tool by name.
+
 ### Speech
 
 Voice engines differ more than any other capability here, so read the catalogue
@@ -1852,6 +2113,24 @@ Google has retired: they were advertised here while a call to one answered 404.
 Pricing rates are strings. They are decimal money values, and binary floating
 point cannot hold them exactly: `0.075` arriving as `0.07499999999999999` would
 be wrong in a field used to compute cost.
+
+`capabilities` describes one model, named in `model`: the engine's default, or
+the one `?model=<name>` asks for. It is one model because the library reports
+capabilities per client. `capabilities.builtin_tool_specs` holds the
+[built-in tools](#built-in-tools) that model has and this deployment allows,
+by kind, with the options each takes; a client shows a tool picker only when
+it is not empty. `capabilities.mcp_servers` and
+`capabilities.file_search_stores` name the MCP servers and file stores a
+request may pick.
+
+```bash
+curl "$BASE/v1/models?engine=claude&model=claude-sonnet-5-5" -H "Authorization: Bearer $KEY"
+# {..., "model": "claude-sonnet-5-5",
+#  "capabilities": {"builtin_tool_specs": {"web_search": {"kind": "web_search", "runs_on": "provider",
+#      "provider_type": "web_search_20250305", "description": "...", "with_own_tools": true, "beta": false,
+#      "options": [{"name": "max_uses", "type": "integer", "required": false, "description": "..."}, ...]}},
+#   "mcp_servers": [], "file_search_stores": []}}
+```
 
 ### Conversations are stateless
 

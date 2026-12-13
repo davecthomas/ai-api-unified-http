@@ -354,6 +354,24 @@ class TestGrantKeyLimits:
         response = getattr(_client(app, grant_key), method)(path)
         assert response.status_code == 403
 
+    def test_a_grant_keys_turn_cannot_use_builtin_tools(
+        self,
+        app: FastAPI,
+        issuer: TestClient,
+        pooled: MagicMock,
+        fake_client: MagicMock,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # Web fetch reads any URL the conversation names, which would take a
+        # sandboxed run past its sandbox, even on a deployment allowing it.
+        grant_key: str = _grant(issuer)["grant_key"]
+        response = _client(app, grant_key).post(
+            TURN, json={**TURN_BODY, "builtin_tools": ["web_fetch"]}
+        )
+        assert response.status_code == 403
+        assert "sandbox" in response.text
+        fake_client.asend_conversation.assert_not_called()
+
     def test_an_unknown_grant_key_is_401(self, app: FastAPI) -> None:
         response = _client(app, "rg_not-a-real-key").post(TURN, json=TURN_BODY)
         assert response.status_code == 401

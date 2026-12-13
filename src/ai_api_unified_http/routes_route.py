@@ -62,6 +62,32 @@ def _router_config(document: dict[str, Any]) -> AIRouterConfig:
     return config
 
 
+# The provider_options keys that name a provider sandbox: Claude's and
+# code_execution's `container`, OpenAI's `container_id`, and a hosted shell's
+# `environment`.
+_SANDBOX_OPTIONS: Final[frozenset[str]] = frozenset(
+    {"container", "container_id", "environment"}
+)
+
+
+def _names_sandbox(value: Any) -> bool:
+    """Whether a provider_options value names a sandbox at any depth.
+
+    Library 4.15.0 reads only `route`, `route_floor` and `route_ceiling` here
+    and sends nothing else to the classifier's provider. The check is for a
+    later library that reads more: a sandbox named at any depth would then
+    reach the provider under the shared key.
+    """
+    if isinstance(value, dict):
+        return any(
+            key in _SANDBOX_OPTIONS or _names_sandbox(inner)
+            for key, inner in value.items()
+        )
+    if isinstance(value, list):
+        return any(_names_sandbox(inner) for inner in value)
+    return False
+
+
 def _build(config: AIRouterConfig, scope: ProfileScope | None) -> AiRouteClassifier:
     """The classify-only router, on the profile's keys when there is one."""
     if scope is None:
@@ -92,6 +118,16 @@ async def route(http_request: Request, request: RouteRequest) -> RouteResponse:
     default_tier, and `method` says so.
     """
     apply_request_tags(request.tags)
+    if _names_sandbox(request.provider_options):
+        # The library would open that provider sandbox for the call, and the
+        # provider key is shared: another caller's id would reach its files.
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "provider_options cannot name a provider sandbox (container, "
+                "container_id or environment)."
+            ),
+        )
     config: AIRouterConfig = _router_config(request.router)
     scope: ProfileScope | None = await _profile_scope(http_request, None)
     try:

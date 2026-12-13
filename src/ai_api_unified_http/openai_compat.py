@@ -69,12 +69,14 @@ from .fallback import (
     served_route_of_report,
     served_route_of_result,
 )
+from .history_items import HistoryItemError, require_known_items
 from .media_limits import TextTooLargeError, check_text_within_limit
 from .profiles import ProfileScope
 from .request_tags import apply_metadata_tags
 from .routes_v1 import (
     _FORCED_TOOL_CHOICE,
     _billed_usd,
+    _caller_of,
     _charged_on_failure,
     _client_for,
     _embed_batch,
@@ -93,6 +95,7 @@ from .run_grants import (
     picodollars_to_usd,
     run_grant_store,
 )
+from .sandbox_ids import SandboxIdError, verified_sandbox_ids
 from .streaming import SSE_HEADERS, SSE_MEDIA_TYPE, iterate_in_one_context
 from .tool_results import (
     InvalidToolResultError,
@@ -942,9 +945,17 @@ async def chat_completions(
             param="response_format",
         )
     try:
-        history = _expand_conversation_tokens(history)
+        # A token from /v1/conversations/turn can carry a sealed sandbox id;
+        # it is kept only for the caller it was issued to.
+        history = verified_sandbox_ids(
+            _expand_conversation_tokens(history), _caller_of(http_request)
+        )
         validate_tool_results(history)
-    except (InvalidConversationTokenError, InvalidToolResultError) as error:
+    except (
+        InvalidConversationTokenError,
+        InvalidToolResultError,
+        SandboxIdError,
+    ) as error:
         raise OpenAIRequestError(400, str(error), param="messages") from error
 
     store: RunGrantStore | None = None
@@ -982,6 +993,11 @@ async def chat_completions(
         )
 
     history = shape_tool_results(client, history)
+    try:
+        # After shaping: a result answering a tool search becomes an item.
+        require_known_items(history)
+    except HistoryItemError as error:
+        raise OpenAIRequestError(400, str(error), param="messages") from error
     # Streamed on the conversation call: history, tools, media, and sampling
     # included. A grant's spend is recorded per turn and a stream skips output
     # guardrail checks, so those run buffered and are sent as chunks below,

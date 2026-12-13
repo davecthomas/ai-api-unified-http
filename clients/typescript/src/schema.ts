@@ -533,19 +533,24 @@ export interface paths {
         };
         /**
          * Catalogued models with capabilities, pricing, and lifecycle
-         * @description List an engine's models with their lifecycle and pricing.
+         * @description List an engine's models with their lifecycle and pricing, and what
+         *     one of them can do.
          *
          *     `engine` is required rather than optional. Listing every engine would mean
          *     constructing a client for each one on a single request, and client
          *     construction re-reads configuration and makes a network round trip on
          *     Gemini. One engine per call keeps the cost of this endpoint predictable.
+         *     For the same reason `capabilities` describes one model, not each listed
+         *     one: the library reports them per client.
          *
          *     Args:
          *         engine: Engine token to list.
+         *         model: The model `capabilities` describes; the engine's default when
+         *             omitted.
          *
          *     Returns:
-         *         ModelsResponse: Provider-reported models, plus registry entries for
-         *             lifecycle and pricing.
+         *         ModelsResponse: Provider-reported models, registry entries for
+         *             lifecycle and pricing, and the one model's capabilities.
          */
         get: operations["models_v1_models_get"];
         put?: never;
@@ -1190,6 +1195,187 @@ export interface components {
                 [key: string]: string | number | boolean;
             } | null;
         };
+        /**
+         * BuiltinTool
+         * @description A built-in tool with options; a bare kind name is the tool without them.
+         */
+        BuiltinTool: {
+            /**
+             * Allowed Domains
+             * @description Only these domains are searched or fetched. Bare domains such as 'example.com', no scheme. Set this or blocked_domains, not both. Never empty: an empty allow list would mean no filter.
+             */
+            allowed_domains?: string[] | null;
+            /**
+             * Blocked Domains
+             * @description These domains are never searched or fetched.
+             */
+            blocked_domains?: string[] | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "web_search" | "web_fetch" | "code_execution" | "file_search" | "image_generation" | "maps" | "mcp" | "tool_search" | "advisor" | "shell" | "text_editor" | "apply_patch" | "memory";
+            /**
+             * Max Uses
+             * @description Most times the model may use the tool in this call.
+             */
+            max_uses?: number | null;
+            /**
+             * Options
+             * @description The tool's other options, by the names its spec lists in `capabilities.builtin_tool_specs` (`search_context_size`, `size`, `allowed_tools`, ...). A name the spec does not list is a 400.
+             */
+            options?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Server
+             * @description On mcp, and required there: the MCP server, by the name this deployment gives it (`capabilities.mcp_servers`). The service supplies its address and credentials.
+             */
+            server?: string | null;
+            /**
+             * Store
+             * @description On file_search, and required there: the file store, by the name this deployment gives it (`capabilities.file_search_stores`).
+             */
+            store?: string | null;
+        };
+        /**
+         * BuiltinToolCall
+         * @description One use of a provider-run built-in tool during the call.
+         */
+        BuiltinToolCall: {
+            /**
+             * Files
+             * @description Files the tool produced.
+             */
+            files?: components["schemas"]["BuiltinToolFile"][];
+            /**
+             * Id
+             * @description The provider's id for the use.
+             */
+            id?: string | null;
+            /**
+             * Input
+             * @description What the model asked the tool for: a query, code, a URL. Field names are the provider's.
+             */
+            input?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Kind
+             * @description The tool's kind, e.g. 'code_execution'.
+             */
+            kind: string;
+            /**
+             * Ok
+             * @description False when the use failed.
+             * @default true
+             */
+            ok: boolean;
+            /**
+             * Output
+             * @description Text the tool returned, when it returns text.
+             */
+            output?: string | null;
+        };
+        /**
+         * BuiltinToolFile
+         * @description A file a provider-run tool produced: a generated image, a chart.
+         */
+        BuiltinToolFile: {
+            /**
+             * Container Id
+             * @description The provider sandbox that holds `file_id`.
+             */
+            container_id?: string | null;
+            /**
+             * Data
+             * @description The file's bytes, base64. Null when only `file_id` is given.
+             */
+            data?: string | null;
+            /**
+             * File Id
+             * @description The provider's id for a file it keeps instead of returning, such as one code wrote in its sandbox. This service does not download it; with `data` null, the file is not available through it.
+             */
+            file_id?: string | null;
+            /**
+             * Mime Type
+             * @description The file's type, when the provider says.
+             */
+            mime_type?: string | null;
+            /**
+             * Name
+             * @description The file's name, when given.
+             */
+            name?: string | null;
+        };
+        /**
+         * BuiltinToolOptionSpec
+         * @description One option a built-in tool takes on a model.
+         */
+        BuiltinToolOptionSpec: {
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Name
+             * @description The option's name, as a request sets it.
+             */
+            name: string;
+            /**
+             * Required
+             * @description True when a request must set it.
+             * @default false
+             */
+            required: boolean;
+            /**
+             * Type
+             * @description integer, number, string, boolean, string_list, object, or object_list.
+             */
+            type: string;
+        };
+        /**
+         * BuiltinToolSpec
+         * @description One built-in tool a model offers on this deployment.
+         */
+        BuiltinToolSpec: {
+            /**
+             * Beta
+             * @description True when the provider marks it beta.
+             * @default false
+             */
+            beta: boolean;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /** Kind */
+            kind: string;
+            /**
+             * Options
+             * @description The options a request may set. `max_uses`, `allowed_domains` and `blocked_domains` are fields of the entry; the rest go in its `options`. Options that name a server or store are the service's to fill and are not listed.
+             */
+            options?: components["schemas"]["BuiltinToolOptionSpec"][];
+            /**
+             * Provider Type
+             * @description The provider's own name for the tool.
+             */
+            provider_type: string;
+            /**
+             * Runs On
+             * @description 'provider' when the provider runs it during the call; 'caller' when the turn returns it as a tool call for the caller to run.
+             * @enum {string}
+             */
+            runs_on: "provider" | "caller";
+            /**
+             * With Own Tools
+             * @description True when the tool may share a turn with the request's `tools`.
+             * @default true
+             */
+            with_own_tools: boolean;
+        };
         /** CacheClearResponse */
         CacheClearResponse: {
             /** Operation */
@@ -1366,6 +1552,11 @@ export interface components {
              */
             attachments?: components["schemas"]["Attachment"][] | null;
             /**
+             * Builtin Tools
+             * @description Tools the provider has for the model, each a kind name or an object with options. `capabilities.builtin_tool_specs` from GET /v1/models?engine=<engine>&model=<model> lists the kinds this deployment allows on that model and the options each takes; a kind the deployment denies is a 403 (`builtin_tool_denied`), and one the model lacks or an option it does not list is a 400. Most kinds the provider runs during the call. Shell, text_editor, apply_patch and memory are run by the caller: the turn returns them as `tool_calls` with `builtin_tool` set, and the caller answers them as any tool call; a completion refuses them. MCP and file_search take only a server or store this deployment names. Uses are billed on top of tokens. What a tool reads reaches the model without passing the input guardrails, so a web page can carry instructions aimed at it. Refused (403) on a run grant's turns.
+             */
+            builtin_tools?: (("web_search" | "web_fetch" | "code_execution" | "file_search" | "image_generation" | "maps" | "mcp" | "tool_search" | "advisor" | "shell" | "text_editor" | "apply_patch" | "memory") | components["schemas"]["BuiltinTool"])[] | null;
+            /**
              * Engine
              * @description Completions engine token, e.g. 'openai', 'claude', 'google-gemini'. On completions, structured output, and conversation turns, 'auto' lets the difficulty router pick the model: the router of the request's model profile, else the deployment's. `model` is then ignored. With no router configured, 'auto' runs on the configured default model. The response names the model that answered and the tier it was placed in.
              */
@@ -1429,6 +1620,23 @@ export interface components {
          */
         CompletionResponse: {
             /**
+             * Builtin Tool Calls
+             * @description Each use of a provider-run built-in tool, in order.
+             */
+            builtin_tool_calls?: components["schemas"]["BuiltinToolCall"][];
+            /**
+             * Builtin Tool Usd
+             * @description The fee for the answer's built-in tool uses in USD, as a decimal string, already included in `usd_cost`. Null when no tool ran, or when a tool that ran has no per-use price on record (a code sandbox billed by time, an image billed by size, Amazon Nova's search), which makes `usd_cost` null too.
+             */
+            builtin_tool_usd?: string | null;
+            /**
+             * Builtin Tool Uses
+             * @description How many times each provider-run built-in tool ran, by kind, e.g. {"web_search": 2}. A kind offered and not used is absent.
+             */
+            builtin_tool_uses?: {
+                [key: string]: number;
+            };
+            /**
              * Cache Hit
              * @description True when the response cache answered and no provider was called; `usd_cost` is then "0" and `usd_saved` is what the original call cost.
              * @default false
@@ -1466,6 +1674,11 @@ export interface components {
              */
             served_by_fallback: boolean;
             /**
+             * Sources
+             * @description The web pages the answer cites, each once, in the order first cited.
+             */
+            sources?: components["schemas"]["WebSource"][];
+            /**
              * Text
              * @description Generated completion text.
              */
@@ -1479,7 +1692,7 @@ export interface components {
             usage?: components["schemas"]["TokenUsage"];
             /**
              * Usd Cost
-             * @description Cost of this call in USD, priced from the usage above, or null when the model carries no token rates in the registry. A string for the same reason the rates are strings: these are decimal money values, and binary floating point cannot hold them exactly. Null is not zero — null means the price is unknown, and a call that genuinely cost nothing reports a numeric zero.
+             * @description Cost of this call in USD, priced from the usage above plus any built-in tool fee, or null when the model carries no token rates in the registry or a built-in tool it used has no price on record. A string for the same reason the rates are strings: these are decimal money values, and binary floating point cannot hold them exactly. Null is not zero — null means the price is unknown, and a call that genuinely cost nothing reports a numeric zero.
              */
             usd_cost?: string | null;
             /**
@@ -1495,6 +1708,11 @@ export interface components {
         };
         /** ConversationTurnRequest */
         ConversationTurnRequest: {
+            /**
+             * Builtin Tools
+             * @description Tools the provider has for the model, each a kind name or an object with options. `capabilities.builtin_tool_specs` from GET /v1/models?engine=<engine>&model=<model> lists the kinds this deployment allows on that model and the options each takes; a kind the deployment denies is a 403 (`builtin_tool_denied`), and one the model lacks or an option it does not list is a 400. Most kinds the provider runs during the call. Shell, text_editor, apply_patch and memory are run by the caller: the turn returns them as `tool_calls` with `builtin_tool` set, and the caller answers them as any tool call; a completion refuses them. MCP and file_search take only a server or store this deployment names. Uses are billed on top of tokens. What a tool reads reaches the model without passing the input guardrails, so a web page can carry instructions aimed at it. Refused (403) on a run grant's turns. A tool shares a turn with `tools` only when its spec has `with_own_tools`; Gemini's tools do not.
+             */
+            builtin_tools?: (("web_search" | "web_fetch" | "code_execution" | "file_search" | "image_generation" | "maps" | "mcp" | "tool_search" | "advisor" | "shell" | "text_editor" | "apply_patch" | "memory") | components["schemas"]["BuiltinTool"])[] | null;
             /**
              * Engine
              * @description Completions engine token, e.g. 'openai', 'claude', 'google-gemini'. Required with an API key. With a grant key, the run grant names the engine and model, and these two fields are ignored. On completions, structured output, and conversation turns, 'auto' lets the difficulty router pick the model: the router of the request's model profile, else the deployment's. `model` is then ignored. With no router configured, 'auto' runs on the configured default model. The response names the model that answered and the tier it was placed in.
@@ -1587,6 +1805,23 @@ export interface components {
          */
         ConversationTurnResponse: {
             /**
+             * Builtin Tool Calls
+             * @description Each use of a provider-run built-in tool, in order.
+             */
+            builtin_tool_calls?: components["schemas"]["BuiltinToolCall"][];
+            /**
+             * Builtin Tool Usd
+             * @description The fee for the answer's built-in tool uses in USD, as a decimal string, already included in `usd_cost`. Null when no tool ran, or when a tool that ran has no per-use price on record (a code sandbox billed by time, an image billed by size, Amazon Nova's search), which makes `usd_cost` null too.
+             */
+            builtin_tool_usd?: string | null;
+            /**
+             * Builtin Tool Uses
+             * @description How many times each provider-run built-in tool ran, by kind, e.g. {"web_search": 2}. A kind offered and not used is absent.
+             */
+            builtin_tool_uses?: {
+                [key: string]: number;
+            };
+            /**
              * Cache Hit
              * @description True when the response cache answered and no provider was called; `usd_cost` is then "0" and `usd_saved` is what the original call cost.
              * @default false
@@ -1601,7 +1836,7 @@ export interface components {
             engine: string;
             /**
              * Finish Reason
-             * @description One of: complete, length, tool_use, refusal.
+             * @description One of: complete, length, tool_use, refusal, paused. 'paused' (Claude with built-in tools): the provider paused a long tool run. Send the conversation again with this turn's conversation_token as the last message and no new user message to continue it.
              */
             finish_reason: string;
             /**
@@ -1634,6 +1869,11 @@ export interface components {
              * @default false
              */
             served_by_fallback: boolean;
+            /**
+             * Sources
+             * @description The web pages the answer cites, each once, in the order first cited.
+             */
+            sources?: components["schemas"]["WebSource"][];
             /** @description What the request's temperature became; null when it set none. */
             temperature?: components["schemas"]["TemperatureResolution"] | null;
             /** Text */
@@ -1653,7 +1893,7 @@ export interface components {
             usage: components["schemas"]["TokenUsage"];
             /**
              * Usd Cost
-             * @description Cost of this call in USD, priced from the usage above, or null when the model carries no token rates in the registry. A string for the same reason the rates are strings: these are decimal money values, and binary floating point cannot hold them exactly. Null is not zero — null means the price is unknown, and a call that genuinely cost nothing reports a numeric zero.
+             * @description Cost of this call in USD, priced from the usage above plus any built-in tool fee, or null when the model carries no token rates in the registry or a built-in tool it used has no price on record. A string for the same reason the rates are strings: these are decimal money values, and binary floating point cannot hold them exactly. Null is not zero — null means the price is unknown, and a call that genuinely cost nothing reports a numeric zero.
              */
             usd_cost?: string | null;
             /**
@@ -1831,10 +2071,20 @@ export interface components {
              */
             account_wide?: boolean | null;
             /**
+             * Builtin Tool
+             * @description On builtin_tool_denied, the kind the deployment refused; absent otherwise.
+             */
+            builtin_tool?: string | null;
+            /**
              * Credential Ref
              * @description On a failure of a profile's own provider key (missing, unreadable, rejected, or out of quota), the reference that names it. Never the key.
              */
             credential_ref?: string | null;
+            /**
+             * Denial Reason
+             * @description On builtin_tool_denied, why: the deny pattern that matched, or that the kind is not on the allow list; absent otherwise.
+             */
+            denial_reason?: string | null;
             /**
              * Detail
              * @description Human-readable cause.
@@ -2010,6 +2260,29 @@ export interface components {
             status: string;
         };
         /**
+         * ModelCapabilities
+         * @description What one completions model can do on this deployment.
+         */
+        ModelCapabilities: {
+            /**
+             * Builtin Tool Specs
+             * @description Built-in tools the model has and this deployment allows, by kind, for a request's `builtin_tools`. Empty when the deployment allows none (the stock models.json denies all) or the model has none. mcp appears only when the deployment names an MCP server, and file_search only when it names a store for the engine.
+             */
+            builtin_tool_specs?: {
+                [key: string]: components["schemas"]["BuiltinToolSpec"];
+            };
+            /**
+             * File Search Stores
+             * @description The file stores a request may name in a file_search entry's `store` on this engine.
+             */
+            file_search_stores?: string[];
+            /**
+             * Mcp Servers
+             * @description The MCP servers a request may name in an mcp entry's `server`.
+             */
+            mcp_servers?: string[];
+        };
+        /**
          * ModelInfo
          * @description Catalog entry for one model.
          *
@@ -2115,10 +2388,16 @@ export interface components {
          *     from the other.
          */
         ModelsResponse: {
+            capabilities?: components["schemas"]["ModelCapabilities"];
             /** Catalog */
             catalog: components["schemas"]["ModelInfo"][];
             /** Engine */
             engine: string;
+            /**
+             * Model
+             * @description The model `capabilities` describes: the request's `model`, else the engine's default.
+             */
+            model?: string | null;
             /** Models */
             models: string[];
         };
@@ -2648,6 +2927,11 @@ export interface components {
         /** StructuredRequest */
         StructuredRequest: {
             /**
+             * Builtin Tools
+             * @description Not taken here, and a request that sets it is a 400: the library runs no built-in tool on a structured call. Search with /v1/completions or /v1/conversations/turn, then pass the answer here. Accepted as a field so it is refused, not silently ignored.
+             */
+            builtin_tools?: (("web_search" | "web_fetch" | "code_execution" | "file_search" | "image_generation" | "maps" | "mcp" | "tool_search" | "advisor" | "shell" | "text_editor" | "apply_patch" | "memory") | components["schemas"]["BuiltinTool"])[] | null;
+            /**
              * Engine
              * @description Completions engine token, e.g. 'openai', 'claude', 'google-gemini'. On completions, structured output, and conversation turns, 'auto' lets the difficulty router pick the model: the router of the request's model profile, else the deployment's. `model` is then ignored. With no router configured, 'auto' runs on the configured default model. The response names the model that answered and the tier it was placed in.
              */
@@ -2782,7 +3066,7 @@ export interface components {
             usage: components["schemas"]["TokenUsage"];
             /**
              * Usd Cost
-             * @description Cost of this call in USD, priced from the usage above, or null when the model carries no token rates in the registry. A string for the same reason the rates are strings: these are decimal money values, and binary floating point cannot hold them exactly. Null is not zero — null means the price is unknown, and a call that genuinely cost nothing reports a numeric zero.
+             * @description Cost of this call in USD, priced from the usage above plus any built-in tool fee, or null when the model carries no token rates in the registry or a built-in tool it used has no price on record. A string for the same reason the rates are strings: these are decimal money values, and binary floating point cannot hold them exactly. Null is not zero — null means the price is unknown, and a call that genuinely cost nothing reports a numeric zero.
              */
             usd_cost?: string | null;
             /**
@@ -2914,6 +3198,11 @@ export interface components {
          *     and keeps tool execution inside the caller's own trust boundary.
          */
         ToolCall: {
+            /**
+             * Builtin Tool
+             * @description Set when the call is for a built-in tool the caller runs (shell, text_editor, apply_patch, memory), to that kind; the caller runs it and answers it as any tool call. Also 'mcp' when an MCP server asks the caller to approve a call. Null for the caller's own tools.
+             */
+            builtin_tool?: string | null;
             /**
              * Id
              * @description Echo this back when returning the tool result.
@@ -3277,6 +3566,22 @@ export interface components {
              * @description The value to send as `model` to /v1/speech.
              */
             name: string;
+        };
+        /**
+         * WebSource
+         * @description A web page a built-in tool gave the model for its answer.
+         */
+        WebSource: {
+            /**
+             * Title
+             * @description The page's title, or its domain; null when the provider gives neither.
+             */
+            title?: string | null;
+            /**
+             * Url
+             * @description The page's address. Gemini gives a Google redirect address that leads to the page.
+             */
+            url: string;
         };
     };
     responses: never;
@@ -4424,6 +4729,7 @@ export interface operations {
         parameters: {
             query: {
                 engine: string;
+                model?: string | null;
             };
             header?: never;
             path?: never;

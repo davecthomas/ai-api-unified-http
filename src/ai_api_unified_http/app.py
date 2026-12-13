@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse
 
 from .__version__ import __version__ as service_version
 from .auth import ApiKeyAuthMiddleware, verify_auth_configured
+from .builtin_tools import log_builtin_tools_config
 from .caller_context import CallerContextMiddleware
 from .config import load_env_file, log_env_file_result
 from .cors import cors_origins
@@ -141,6 +142,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     # Refuses a chain naming an engine or a reason that does not exist.
     verify_fallback_config()
+
+    # Refuses a misspelled built-in tool kind, which would leave it off.
+    log_builtin_tools_config()
 
     # Refuses a user token signing key too short to sign with.
     if verify_user_token_config():

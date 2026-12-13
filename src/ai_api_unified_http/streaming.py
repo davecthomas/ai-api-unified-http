@@ -34,6 +34,8 @@ from typing import Any, Final, TypeVar
 
 from ai_api_unified import (
     AiGuardrailBlockedError,
+    AiProviderRefusalError,
+    AiProviderTurnPausedError,
     AIRequestCostReport,
     request_cost_scope,
 )
@@ -109,6 +111,19 @@ def format_sse(event: str, data: dict[str, Any]) -> str:
     """
     payload: str = json.dumps(data, separators=(",", ":"))
     return f"event: {event}\ndata: {payload}\n\n"
+
+
+def stream_error_code(error: BaseException) -> str:
+    """The code a stream's `error` event carries for a failure after text.
+
+    A refusal or a paused built-in tool run keeps the code its buffered
+    call's error body has; anything else is `stream_failed`.
+    """
+    if isinstance(error, AiProviderRefusalError):
+        return "provider_refused"
+    if isinstance(error, AiProviderTurnPausedError):
+        return "turn_paused"
+    return "stream_failed"
 
 
 async def sse_from_sync_iterator(
@@ -188,7 +203,7 @@ async def sse_from_sync_iterator(
         yield format_sse(
             EVENT_ERROR,
             {
-                "error": "stream_failed",
+                "error": stream_error_code(error),
                 "detail": str(error),
                 "engine": engine,
                 "chunks_delivered": chunk_count,
