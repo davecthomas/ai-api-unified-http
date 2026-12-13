@@ -273,15 +273,21 @@ _CREDENTIAL_REASONS: Final[dict[AiFallbackReason, str]] = {
 _FAILED_DEPENDENCY: Final[int] = 424
 
 
-def is_credential_failure(exc: AiProviderRequestError) -> bool:
-    """Whether a provider refused the key or reported an exhausted account.
+def credential_failure_detail(exc: AiProviderRequestError) -> str | None:
+    """The detail for a refused key or an exhausted account, else None.
 
-    Its message can quote part of a key, so a response never carries it.
+    The provider's own message can quote part of the key (OpenAI's 401
+    does), so a response describes these failures in the service's words;
+    its error code and fallback_reason still say which it was.
     """
-    reason: AiFallbackReason | None = exc.fallback_reason
-    return bool(reason and reason in _CREDENTIAL_REASONS) or (
-        exc.status_code in _PROVIDER_AUTH_STATUSES
-    )
+    if exc.fallback_reason is AiFallbackReason.QUOTA_EXHAUSTED:
+        return "The provider reported no quota or credit left on the account."
+    if (
+        exc.fallback_reason is AiFallbackReason.AUTH_REJECTED
+        or exc.status_code in _PROVIDER_AUTH_STATUSES
+    ):
+        return "The provider refused the credentials."
+    return None
 
 
 def _profile_credential_failure(
@@ -462,7 +468,7 @@ async def handle_provider_request_error(
     return _error_response(
         status_code=status_code,
         error_code=error_code,
-        detail=str(exc),
+        detail=credential_failure_detail(exc) or str(exc),
         engine=exc.provider_engine,
         provider_status=exc.status_code,
         fallback_reason=reason.value if reason else None,

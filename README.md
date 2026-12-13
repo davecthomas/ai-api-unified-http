@@ -1609,7 +1609,10 @@ data: {"text": "The contract renews yearly.", "tool_calls": [], "finish_reason":
   `provider_refused`, `turn_paused`), and from 2.2.0 its `detail` is the
   provider's message, as a buffered call's error body has it. A refused key,
   an exhausted account and a guardrail block are the exceptions: their
-  detail is written by the service, since the message can quote a key. A fallback
+  detail is written by the service, since the message can quote a key. From
+  2.2.0 that holds on buffered calls too: a 502 `provider_auth_failed` or a
+  quota failure no longer carries the provider's message, and its `error`
+  and `fallback_reason` still say which it was. A fallback
   chain moves to another model only before the first event.
 - `request_timeout_seconds` on a streamed turn limits the wait for each
   piece, not the whole answer. The service's own request limit (900 seconds

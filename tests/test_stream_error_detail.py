@@ -44,7 +44,7 @@ def test_a_refused_key_never_reaches_the_caller(error: AiProviderRequestError) -
     """Its message can quote part of the key, the deployment's or a profile's."""
     detail: str = stream_error_detail(error, "The turn")
     assert "sk-" not in detail
-    assert "credentials" in detail
+    assert detail.startswith("The provider")
 
 
 def test_a_guardrail_block_is_described_from_its_fields() -> None:

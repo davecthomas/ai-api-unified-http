@@ -43,7 +43,7 @@ from ai_api_unified import (
 from ai_api_unified.ai_provider_exceptions import AiProviderError
 from starlette.concurrency import run_in_threadpool
 
-from .errors import guardrail_block_detail, is_credential_failure
+from .errors import credential_failure_detail, guardrail_block_detail
 from .fallback import ServedRoute, report_outcome_fields
 
 logger: Final[logging.Logger] = logging.getLogger(__name__)
@@ -141,8 +141,10 @@ def stream_error_detail(error: BaseException, what: str) -> str:
     """
     if isinstance(error, AiGuardrailBlockedError):
         return guardrail_block_detail(error)
-    if isinstance(error, AiProviderRequestError) and is_credential_failure(error):
-        return "The provider refused the credentials or reported no quota left."
+    if isinstance(error, AiProviderRequestError):
+        credential: str | None = credential_failure_detail(error)
+        if credential is not None:
+            return credential
     if isinstance(error, AiProviderError):
         return str(error)
     return f"{what} failed: {type(error).__name__}."
