@@ -365,6 +365,97 @@ class TestKeepaliveAndDisconnect:
         assert closed == ["closed"]
 
 
+class TestClosedEarly:
+    """A stream closed before its final event is logged: from library 4.16.0
+    OpenAI and Bedrock stream as they write but report tokens only at the
+    end, so the cost events of such a turn show nothing."""
+
+    @staticmethod
+    async def _first_then_close(stream: AsyncIterator[str]) -> list[str]:
+        frames: list[str] = []
+        async for frame in stream:
+            frames.append(frame)
+            if "hello" in frame:
+                break
+        await stream.aclose()  # as Starlette does when the client goes away
+        return frames
+
+    @staticmethod
+    async def _events() -> AsyncIterator[Any]:
+        yield AIConversationStreamEvent(text="hello")
+        await asyncio.sleep(30)
+        yield AIConversationStreamEvent(text="never")
+
+    def test_a_turn_closed_after_text_is_logged(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        stream: AsyncIterator[str] = routes_v1._streamed_turn(
+            MagicMock(),
+            None,
+            "openai",
+            "gpt-test",
+            MagicMock(include_thinking=False),
+            self._events(),
+            "caller",
+        )
+        with caplog.at_level("WARNING", logger="ai_api_unified_http.turn_streaming"):
+            asyncio.run(asyncio.wait_for(self._first_then_close(stream), 5))
+        lines: list[str] = [
+            r.getMessage()
+            for r in caplog.records
+            if "before its final event" in r.getMessage()
+        ]
+        assert len(lines) == 1
+        assert "engine=openai" in lines[0] and "chunks=1" in lines[0]
+
+    def test_an_openai_compatible_turn_closed_after_text_is_logged(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        stream: AsyncIterator[str] = openai_compat._turn_stream(
+            self._events(),
+            client=MagicMock(),
+            scope=None,
+            engine="bedrock",
+            model="nova",
+            model_id="bedrock:nova",
+            include_usage=False,
+            include_reasoning=False,
+        )
+        with caplog.at_level("WARNING", logger="ai_api_unified_http.turn_streaming"):
+            asyncio.run(asyncio.wait_for(self._first_then_close(stream), 5))
+        assert any(
+            "before its final event" in r.getMessage()
+            and "engine=bedrock" in r.getMessage()
+            for r in caplog.records
+        )
+
+    def test_a_turn_that_fails_is_not_logged_as_closed(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        async def _fails() -> AsyncIterator[Any]:
+            yield AIConversationStreamEvent(text="hello")
+            raise RuntimeError("boom")
+
+        async def _read_all(stream: AsyncIterator[str]) -> list[str]:
+            return [frame async for frame in stream]
+
+        stream: AsyncIterator[str] = routes_v1._streamed_turn(
+            MagicMock(),
+            None,
+            "openai",
+            "gpt-test",
+            MagicMock(include_thinking=False),
+            _fails(),
+            "caller",
+        )
+        with caplog.at_level("WARNING", logger="ai_api_unified_http.turn_streaming"):
+            frames: list[str] = asyncio.run(asyncio.wait_for(_read_all(stream), 5))
+        assert "stream_failed" in frames[-1]
+        assert not any(
+            "before its final event" in r.getMessage() for r in caplog.records
+        )
+
+
 class TestOutputChecks:
     def test_reads_the_library_settings(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from ai_api_unified.middleware.middleware_config import GuardrailsSettingsModel

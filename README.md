@@ -1607,14 +1607,19 @@ data: {"text": "The contract renews yearly.", "tool_calls": [], "finish_reason":
   stream cut short, or a turn stopped in the middle of a tool call (length
   limit, content filter). The event's `error` is `stream_failed` (or
   `provider_refused`, `turn_paused`), and from 2.2.0 its `detail` is the
-  provider's message, as a buffered call's error body has it. A fallback
+  provider's message, as a buffered call's error body has it. A refused key,
+  an exhausted account and a guardrail block are the exceptions: their
+  detail is written by the service, since the message can quote a key. A fallback
   chain moves to another model only before the first event.
 - `request_timeout_seconds` on a streamed turn limits the wait for each
   piece, not the whole answer. The service's own request limit (900 seconds
   on Cloud Run) caps the whole.
 - A turn the client stops reading is metered with the tokens reported so
   far. OpenAI and Bedrock report them only at the end, so such a turn shows
-  no tokens there.
+  no tokens there, although the provider bills what it read and wrote. From
+  2.2.0 each such turn logs a warning ("stopped before its final event")
+  naming the caller and engine, so the spend the cost events miss can be
+  found.
 - On Bedrock a streamed turn calls ConverseStream, which needs the
   `bedrock:InvokeModelWithResponseStream` permission; a streamed completion
   already did.
