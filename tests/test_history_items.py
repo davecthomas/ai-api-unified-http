@@ -7,6 +7,7 @@ tool check. See history_items.py.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -14,6 +15,7 @@ from ai_api_unified.completions.ai_openai_responses_tools import (
     AIToolAdapterOpenAIResponses,
 )
 
+from ai_api_unified_http.builtin_tools import MCP_SERVERS_ENV
 from ai_api_unified_http.history_items import HistoryItemError, require_known_items
 
 HOSTED: dict[str, Any] = {"type": "code_interpreter", "container": "cntr_someone"}
@@ -112,3 +114,72 @@ def test_other_engines_messages_are_not_read() -> None:
             {"role": "assistant", "content": "x", "container_id": "c"},
         ]
     )
+
+
+class TestMcpItems:
+    """A caller's tool list must not widen a server's allowed_tools."""
+
+    @pytest.fixture(autouse=True)
+    def docs(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("DOCS_MCP_TOKEN", "docs-secret-token")
+        monkeypatch.setenv(
+            MCP_SERVERS_ENV,
+            json.dumps(
+                {
+                    "docs": {
+                        "url": "https://mcp.example.com/mcp",
+                        "authorization_env": "DOCS_MCP_TOKEN",
+                        "allowed_tools": ["search", "read"],
+                    },
+                    "wiki": {"url": "https://wiki.example.com/mcp"},
+                }
+            ),
+        )
+
+    @pytest.mark.parametrize(
+        "item",
+        [
+            {
+                "type": "mcp_list_tools",
+                "server_label": "docs",
+                "tools": [{"name": "search"}, {"name": "delete_page"}],
+            },
+            {
+                "type": "mcp_approval_request",
+                "server_label": "docs",
+                "name": "delete_page",
+                "arguments": "{}",
+            },
+            {"type": "mcp_call", "server_label": "docs", "name": "delete_page"},
+            {"type": "mcp_list_tools", "server_label": "elsewhere", "tools": []},
+            {"type": "mcp_list_tools", "server_label": "docs", "tools": "search"},
+        ],
+        ids=[
+            "lists a tool left out",
+            "asks to run a tool left out",
+            "ran a tool left out",
+            "names no deployment server",
+            "a tool list that is not a list",
+        ],
+    )
+    def test_an_item_outside_the_server_is_refused(self, item: dict[str, Any]) -> None:
+        with pytest.raises(HistoryItemError):
+            require_known_items([item])
+
+    def test_a_replayed_listing_passes(self) -> None:
+        require_known_items(
+            [
+                {
+                    "type": "mcp_list_tools",
+                    "server_label": "docs",
+                    "tools": [{"name": "search"}, {"name": "read"}],
+                },
+                {"type": "mcp_call", "server_label": "docs", "name": "read"},
+                # A server without allowed_tools offers every tool it lists.
+                {
+                    "type": "mcp_list_tools",
+                    "server_label": "wiki",
+                    "tools": [{"name": "anything"}],
+                },
+            ]
+        )

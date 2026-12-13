@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from typing import Any, Final
 
+from .builtin_tools import McpServer, mcp_servers
+
 # What OpenAI returns in a response's output, and what answers a call in it.
 _ITEM_TYPES: Final[frozenset[str]] = frozenset(
     {
@@ -54,6 +56,12 @@ _TOOL_SEARCH_OUTPUT: Final[str] = "tool_search_output"
 # Tools a caller defines itself; a namespace holds only these.
 _CALLER_TOOL_TYPES: Final[frozenset[str]] = frozenset({"function", "custom"})
 _NAMESPACE: Final[str] = "namespace"
+# Items that name a deployment MCP server's tools. While a tool list is in
+# context OpenAI does not fetch the server's again, so a caller's list could
+# offer a tool the server's allowed_tools leaves out.
+_MCP_ITEMS: Final[frozenset[str]] = frozenset(
+    {"mcp_list_tools", "mcp_approval_request", "mcp_call"}
+)
 
 
 class HistoryItemError(ValueError):
@@ -69,8 +77,9 @@ def require_known_items(messages: list[Any]) -> None:
     Raises:
         HistoryItemError: An untyped entry with no role or with an id, an item
             type outside the list, a typed item that claims the assistant's
-            role, or a tool search result that loads anything but function
-            and custom tools.
+            role, a tool search result that loads anything but function and
+            custom tools, or an MCP item naming a server this deployment does
+            not have or a tool outside its allowed_tools.
     """
     for index, entry in enumerate(messages):
         if not isinstance(entry, dict):
@@ -100,6 +109,42 @@ def require_known_items(messages: list[Any]) -> None:
                 f"messages[{index}]: a tool search result may load only "
                 "function and custom tools, and namespaces of them."
             )
+        if kind in _MCP_ITEMS:
+            _require_allowed_mcp_tools(index, kind, entry)
+
+
+def _require_allowed_mcp_tools(index: int, kind: str, entry: dict[str, Any]) -> None:
+    """Hold an MCP item to the deployment server it names.
+
+    Raises:
+        HistoryItemError: The item names no server this deployment has, or
+            a tool outside the server's allowed_tools.
+    """
+    label: Any = entry.get("server_label")
+    server: McpServer | None = (
+        mcp_servers().get(label) if isinstance(label, str) else None
+    )
+    if server is None:
+        raise HistoryItemError(
+            f"messages[{index}]: a {kind} item names no MCP server this "
+            "deployment has."
+        )
+    if server.allowed_tools is None:
+        return
+    names: list[Any] = [entry.get("name")]
+    if kind == "mcp_list_tools":
+        tools: Any = entry.get("tools") or []
+        names = (
+            [tool.get("name") if isinstance(tool, dict) else None for tool in tools]
+            if isinstance(tools, list)
+            else [None]
+        )
+    outside: list[Any] = [name for name in names if name not in server.allowed_tools]
+    if outside:
+        raise HistoryItemError(
+            f"messages[{index}]: a {kind} item names a tool outside the "
+            f"{label!r} server's allowed_tools: {outside!r}."
+        )
 
 
 def _caller_tools(tools: Any) -> bool:

@@ -1848,7 +1848,10 @@ an entry without a `type` that has no `role` or carries an `id` (OpenAI reads
 one as an `item_reference`). A
 `tool_search_output`, whether the caller wrote it or a tool result answering
 a `tool_search_call` became one, may load only `function` and `custom` tools
-and namespaces of them. The library sends history to OpenAI as written, so
+and namespaces of them. An `mcp_list_tools`, `mcp_approval_request` or
+`mcp_call` item must name a server this deployment has, and only tools in its
+`allowed_tools`: while a tool list is in context OpenAI does not fetch the
+server's own. The library sends history to OpenAI as written, so
 any of these would otherwise reach the provider past the deployment's policy,
 the options allowlist and the sandbox seal. The check applies on
 `/v1/conversations/turn`, `/v1/structured` (which also checks sandbox ids)
