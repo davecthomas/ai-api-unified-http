@@ -191,6 +191,8 @@ from .streaming import (
     guardrail_block_detail,
     sse_from_sync_iterator,
     sse_job_progress,
+    stream_error_code,
+    stream_error_detail,
 )
 from .tool_results import (
     InvalidToolResultError,
@@ -199,6 +201,7 @@ from .tool_results import (
 )
 from .turn_streaming import (
     SSE_KEEPALIVE,
+    log_closed_early,
     output_checks_configured,
     peek_first_event,
     with_keepalive,
@@ -532,11 +535,16 @@ async def _streamed_document_completion(
     """A document completion as SSE: `chunk` pieces, then `done` with the
     buffered response's body, or one `error` event."""
     chunk_count: int = 0
+    # False until the turn is over: closed before then, it may go unmetered.
+    finished: bool = False
     try:
         async for event in with_keepalive(events):
             if event is None:
                 yield SSE_KEEPALIVE
-            elif event.text:
+                continue
+            if event.turn is not None:
+                finished = True
+            if event.text:
                 chunk_count += 1
                 yield format_sse(EVENT_CHUNK, {"text": event.text})
             elif event.turn is not None and _unanswered(event.turn) is not None:
@@ -559,17 +567,22 @@ async def _streamed_document_completion(
                 )
                 yield format_sse(EVENT_DONE, response.model_dump(mode="json"))
     except AiGuardrailBlockedError as blocked:
+        finished = True
         yield _guardrail_error_event(blocked, request.engine, chunk_count)
     except Exception as error:  # noqa: BLE001 - the status line is already sent
+        finished = True
         yield format_sse(
             EVENT_ERROR,
             {
-                "error": "stream_failed",
-                "detail": f"The completion failed: {type(error).__name__}.",
+                "error": stream_error_code(error),
+                "detail": stream_error_detail(error, "The completion"),
                 "engine": request.engine,
                 "chunks_delivered": chunk_count,
             },
         )
+    finally:
+        if not finished:
+            log_closed_early("A streamed completion", request.engine, chunk_count)
 
 
 def _unanswered(turn: Any) -> tuple[str, str] | None:
@@ -1619,6 +1632,8 @@ async def _streamed_turn(
     provider stream.
     """
     chunk_count: int = 0
+    # False until the turn is over: closed before then, it may go unmetered.
+    finished: bool = False
     try:
         async for event in with_keepalive(events):
             if event is None:
@@ -1630,6 +1645,7 @@ async def _streamed_turn(
             elif event.thinking and request.include_thinking:
                 yield format_sse(EVENT_THINKING, {"text": event.thinking})
             elif event.turn is not None:
+                finished = True
                 turn: Any = event.turn
                 route: ServedRoute = served_route_of_result(client, engine, model, turn)
                 response: ConversationTurnResponse = _turn_response(
@@ -1642,8 +1658,10 @@ async def _streamed_turn(
                 )
                 yield format_sse(EVENT_DONE, response.model_dump(mode="json"))
     except AiGuardrailBlockedError as blocked:
+        finished = True
         yield _guardrail_error_event(blocked, engine, chunk_count)
     except Exception as error:  # noqa: BLE001 - the status line is already sent
+        finished = True
         logger.warning(
             "streamed turn failed after %s chunks: %s",
             chunk_count,
@@ -1652,12 +1670,15 @@ async def _streamed_turn(
         yield format_sse(
             EVENT_ERROR,
             {
-                "error": "stream_failed",
-                "detail": f"The turn failed: {type(error).__name__}.",
+                "error": stream_error_code(error),
+                "detail": stream_error_detail(error, "The turn"),
                 "engine": engine,
                 "chunks_delivered": chunk_count,
             },
         )
+    finally:
+        if not finished:
+            log_closed_early("A streamed turn", engine, chunk_count)
 
 
 def _turn_response(

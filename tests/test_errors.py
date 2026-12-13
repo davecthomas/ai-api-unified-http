@@ -8,6 +8,8 @@ that rate-limited or rejected the service's own credentials produces a 5xx,
 because callers never hold provider keys and can do nothing about either.
 """
 
+from typing import Any
+
 import pytest
 from ai_api_unified import (
     AiFallbackReason,
@@ -173,6 +175,28 @@ def test_provider_auth_failure_is_never_the_callers_fault(
     response = client.get(f"/boom/{kind}")
     assert response.status_code == 502
     assert response.json()["error"] == "provider_auth_failed"
+
+
+@pytest.mark.parametrize(
+    ("kind", "detail"),
+    [
+        ("provider_401", "The provider refused the credentials."),
+        ("provider_403", "The provider refused the credentials."),
+        ("spend_cap", "The provider reported no quota or credit left on the account."),
+        (
+            "gemini_daily_quota",
+            "The provider reported no quota or credit left on the account.",
+        ),
+    ],
+)
+def test_a_credential_failure_never_carries_the_providers_message(
+    client: TestClient, kind: str, detail: str
+) -> None:
+    # OpenAI's 401 quotes part of the key ("Incorrect API key provided:
+    # sk-ab***wxyz"), and that key is the deployment's, shared by every caller.
+    body: dict[str, Any] = client.get(f"/boom/{kind}").json()
+    assert body["detail"] == detail
+    assert str(_EXCEPTIONS[kind]) not in body["detail"]
 
 
 def test_provider_status_is_reported_without_becoming_the_response_status(

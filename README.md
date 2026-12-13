@@ -1,4 +1,4 @@
-# ai-api-unified-http 2.1.0
+# ai-api-unified-http 2.2.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -1066,9 +1066,10 @@ client.chat.completions.create(
   carries the outcome. From 1.40.0 every request streams on the library's
   conversation stream, history, tools, media, and sampling included: text
   deltas as they arrive (`reasoning_content` deltas with
-  `include_reasoning`), then tool calls whole. Only Claude streams natively;
-  other engines send the turn as one piece when it is done, with SSE
-  keepalive comments (`: keepalive`) every 15 seconds meanwhile. A client
+  `include_reasoning`), then tool calls whole. From 2.2.0 (library 4.16.0)
+  every engine streams as the model writes; before, only Claude did and the
+  others sent the turn as one piece. SSE keepalive comments (`: keepalive`)
+  go out every 15 seconds while nothing else does. A client
   that disconnects closes the provider stream. Three cases run first and
   are then sent as chunks: a grant key (its spend is recorded per turn), a
   deployment whose guardrails check output (a stream would skip the check),
@@ -1359,7 +1360,8 @@ accepted on `/v1/structured` and `/v1/conversations/turn`. The library offers
 no per-call setting for a plain text prompt, so for `/v1/completions` set
 `completions.retry_policy` to `none` on the deployment. A timeout that reaches
 the caller is a 504 `provider_timeout`. `request_timeout_seconds` must be above
-0; from 1.23.0 any other value is a 422. Streaming requests don't accept it.
+0; from 1.23.0 any other value is a 422. A streamed completion doesn't accept
+it; on a streamed turn it limits the wait for each piece (from 2.2.0).
 
 **Bedrock.** From 1.23.0 the Bedrock engines work on the buffered routes and
 in a fallback chain, for example `"bedrock:amazon.nova-lite-v1:0"`. They use
@@ -1593,10 +1595,37 @@ event: done
 data: {"text": "The contract renews yearly.", "tool_calls": [], "finish_reason": "complete", ...}
 ```
 
-- Only Claude streams natively. Other engines send the turn as one piece
-  when it is done, and the stream carries SSE keepalive comments
-  (`: keepalive`) every 15 seconds meanwhile, so an idle-timeout proxy does
+- From 2.2.0 (library 4.16.0) every engine streams the turn as the model
+  writes it: Claude, OpenAI (both engines), Gemini and Bedrock. Before, only
+  Claude did and the others sent the turn as one piece when it was done.
+  Piece sizes vary: OpenAI can send a web search answer in a few large
+  pieces, and a short answer in one. A silent stretch carries SSE keepalive
+  comments (`: keepalive`) every 15 seconds, so an idle-timeout proxy does
   not drop a long turn.
+- A failure after text has gone out ends the stream with one `error` event.
+  From 2.2.0 that can happen on every engine, not only Claude: a provider
+  stream cut short, or a turn stopped in the middle of a tool call (length
+  limit, content filter). The event's `error` is `stream_failed` (or
+  `provider_refused`, `turn_paused`), and from 2.2.0 its `detail` is the
+  provider's message, as a buffered call's error body has it. A refused key,
+  an exhausted account and a guardrail block are the exceptions: their
+  detail is written by the service, since the message can quote a key. From
+  2.2.0 that holds on buffered calls too: a 502 `provider_auth_failed` or a
+  quota failure no longer carries the provider's message, and its `error`
+  and `fallback_reason` still say which it was. A fallback
+  chain moves to another model only before the first event.
+- `request_timeout_seconds` on a streamed turn limits the wait for each
+  piece, not the whole answer. The service's own request limit (900 seconds
+  on Cloud Run) caps the whole.
+- A turn the client stops reading is metered with the tokens reported so
+  far. OpenAI and Bedrock report them only at the end, so such a turn shows
+  no tokens there, although the provider bills what it read and wrote. From
+  2.2.0 each such turn logs a warning ("stopped before its final event")
+  naming the caller and engine, so the spend the cost events miss can be
+  found.
+- On Bedrock a streamed turn calls ConverseStream, which needs the
+  `bedrock:InvokeModelWithResponseStream` permission; a streamed completion
+  already did.
 - A client that disconnects closes the provider stream at once.
 - A grant key (its spend is recorded per turn) and a deployment whose
   guardrails check output (a stream skips that check) get the same events,
@@ -1782,9 +1811,8 @@ by kind), `sources` (the pages the answer cites, each once; on Gemini the
 inline has its bytes, base64, in `data` with its `mime_type`. A file the
 provider keeps, such as one code wrote in its sandbox, has only a `file_id`
 (and `container_id`): this service does not download it. A stream carries
-the fields on its `done` event. With built-in tools only `claude` streams
-text as it arrives; the other engines send the answer as one piece, after
-keepalive comments.
+the fields on its `done` event. From 2.2.0 a stream with built-in tools sends
+text as it arrives on every engine that has them.
 
 **Errors.**
 

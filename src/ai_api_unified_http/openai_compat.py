@@ -96,7 +96,12 @@ from .run_grants import (
     run_grant_store,
 )
 from .sandbox_ids import SandboxIdError, verified_sandbox_ids
-from .streaming import SSE_HEADERS, SSE_MEDIA_TYPE, iterate_in_one_context
+from .streaming import (
+    SSE_HEADERS,
+    SSE_MEDIA_TYPE,
+    iterate_in_one_context,
+    stream_error_detail,
+)
 from .tool_results import (
     InvalidToolResultError,
     shape_tool_results,
@@ -104,6 +109,7 @@ from .tool_results import (
 )
 from .turn_streaming import (
     SSE_KEEPALIVE,
+    log_closed_early,
     output_checks_configured,
     peek_first_event,
     with_keepalive,
@@ -1295,11 +1301,14 @@ async def _turn_stream(
     the usage chunk carrying the outcome, then `[DONE]`: the shape the
     buffered stream sends, so the Responses route converts both the same
     way. A silent stretch sends an SSE keepalive comment. A failure goes
-    in-band as one error frame, naming the exception type only.
+    in-band as one error frame: a provider failure's message, or the type of
+    any other (see stream_error_detail).
     """
     completion_id: str = _completion_id()
     created: int = int(time.time())
     yield _chunk(completion_id, created, model_id, {"role": "assistant", "content": ""})
+    # False until the turn is over: closed before then, it may go unmetered.
+    finished: bool = False
     try:
         async for event in with_keepalive(events):
             if event is None:
@@ -1315,6 +1324,7 @@ async def _turn_stream(
                     {"reasoning_content": event.thinking},
                 )
             elif event.turn is not None:
+                finished = True
                 for frame in _turn_end_chunks(
                     event.turn,
                     client=client,
@@ -1326,11 +1336,15 @@ async def _turn_stream(
                 ):
                     yield frame
     except Exception as error:  # noqa: BLE001 - the status line is already sent
+        finished = True
         logger.warning("openai-compatible turn stream failed: %s", type(error).__name__)
         yield "data: " + json.dumps(
-            openai_error_body(502, f"The stream failed: {type(error).__name__}.")
+            openai_error_body(502, stream_error_detail(error, "The stream"))
         ) + "\n\n"
         return
+    finally:
+        if not finished:
+            log_closed_early("An OpenAI-compatible streamed turn", engine, 0)
     yield _DONE
 
 
