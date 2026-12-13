@@ -392,6 +392,48 @@ class TestThePolicy:
         assert denied.value.kind == "web_fetch"
         assert denied.value.engine == "claude"
 
+    @pytest.mark.parametrize(
+        ("pattern", "entry", "denied"),
+        [
+            # The version a plain web_search sends on Claude.
+            ("claude:web_search_20250305", "web_search", True),
+            (
+                "claude:tool_search_tool_regex_*",
+                {"kind": "tool_search", "options": {"variant": "regex"}},
+                True,
+            ),
+            (
+                "claude:tool_search_tool_regex_*",
+                {"kind": "tool_search", "options": {"variant": "bm25"}},
+                False,
+            ),
+        ],
+    )
+    def test_a_deployment_entry_by_provider_name_holds_on_a_profile(
+        self,
+        fake_client: MagicMock,
+        pattern: str,
+        entry: str | dict[str, Any],
+        denied: bool,
+    ) -> None:
+        tool: str | BuiltinTool = (
+            entry if isinstance(entry, str) else BuiltinTool(**entry)
+        )
+        with patch(
+            "ai_api_unified_http.builtin_tools.deployment_policy",
+            return_value=AIBuiltinToolPolicy(deny=[pattern]),
+        ):
+            if not denied:
+                assert requested_builtin_tools(
+                    [tool], fake_client, profile=True, one_shot=False
+                )
+                return
+            with pytest.raises(AiBuiltinToolDeniedError) as refused:
+                requested_builtin_tools(
+                    [tool], fake_client, profile=True, one_shot=False
+                )
+        assert pattern in refused.value.reason
+
     def test_a_denied_tool_from_the_library_is_a_403(
         self, client: TestClient, pooled: MagicMock, fake_client: MagicMock
     ) -> None:

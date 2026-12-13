@@ -361,7 +361,7 @@ def requested_builtin_tools(
 
     Raises:
         AiBuiltinToolDeniedError: On a profile call, the deployment's policy
-            denies a kind. Mapped to 403.
+            denies a tool, by its kind or the provider's name. Mapped to 403.
         HTTPException: 400 for a kind listed twice, an option the model's
             spec does not list or that names a resource, an MCP server or
             file store this deployment does not name, a tool the caller
@@ -377,16 +377,6 @@ def requested_builtin_tools(
     for raw in entries:
         entry: BuiltinTool = BuiltinTool(kind=raw) if isinstance(raw, str) else raw
         kind: str = entry.kind
-        if policy is not None and engine is not None:
-            reason: str | None = policy.denial_reason(engine, kind)
-            if reason is not None:
-                raise AiBuiltinToolDeniedError(
-                    f"This deployment does not allow the built-in tool {kind} "
-                    f"on {engine}: {reason}.",
-                    engine=engine,
-                    kind=kind,
-                    reason=reason,
-                )
         resource: str | None = entry.server or entry.store
         if (kind, resource) in seen:
             raise _bad(f"{kind!r} is listed twice.")
@@ -395,6 +385,8 @@ def requested_builtin_tools(
         options: dict[str, Any] = _caller_options(entry, spec)
         options.update(_resource_options(entry, engine, profile=profile))
         tool: AIBuiltinTool = _library_tool(entry, options)
+        if policy is not None:
+            _require_deployment_allows(client, policy, tool)
         if one_shot and spec is not None and _needs_caller(client, tool, spec):
             raise _bad(
                 f"{kind!r} needs the caller to run it or approve it, and a "
@@ -402,6 +394,37 @@ def requested_builtin_tools(
             )
         tools.append(tool)
     return tuple(tools)
+
+
+def _require_deployment_allows(
+    client: Any, policy: AIBuiltinToolPolicy, tool: AIBuiltinTool
+) -> None:
+    """Refuse a tool the deployment's lists deny, on a profile's call.
+
+    The library checks both of the tool's names: its kind, and the
+    provider's name for what the request would send, so an entry such as
+    `claude:web_search_20250305` or a variant's name applies too. That name
+    depends on the options, so the tool is checked once it is built.
+
+    Raises:
+        AiBuiltinToolDeniedError: The lists deny it. Mapped to 403.
+    """
+    serving: Any = _serving(client)
+    adapter: Any = getattr(serving, "TOOL_ADAPTER", None)
+    if adapter is None:
+        # The library refuses a kind on a client with no built-in tools.
+        return
+    reason: str | None = adapter.denial_reason(
+        policy, tool, str(getattr(serving, "model_name", "") or "")
+    )
+    if reason is not None:
+        raise AiBuiltinToolDeniedError(
+            f"This deployment does not allow the built-in tool {tool.kind} "
+            f"on {adapter.STR_ENGINE}: {reason}.",
+            engine=adapter.STR_ENGINE,
+            kind=tool.kind,
+            reason=reason,
+        )
 
 
 def _caller_options(

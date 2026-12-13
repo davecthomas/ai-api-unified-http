@@ -1659,7 +1659,10 @@ denies them all:
 
 A deployment opens the ones it wants with the library's allow and deny lists:
 entries are `engine:kind` globs (`claude:web_search`, `web_fetch` for every
-engine, `bedrock` for all of an engine's), and deny wins over allow. Check an
+engine, `bedrock` for all of an engine's), and deny wins over allow. An entry
+can also name one version of a tool by the provider's name
+(`claude:web_search_20250305`, `claude:tool_search_tool_regex_*`); it covers
+every request that would send that version. Check an
 edit with `poetry run python -m ai_api_unified.config_schema validate
 config/models.json`. They are off by default because:
 
