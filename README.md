@@ -1,4 +1,4 @@
-# ai-api-unified-http 2.0.0
+# ai-api-unified-http 2.1.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -190,6 +190,9 @@ grant key:
 - stops working once the run has spent its `spend_limit_usd` (402
   `run_grant_spend_limit`), when the grant expires, or when the issuer
   revokes it (401)
+- cannot use [built-in tools](#built-in-tools-web-search-and-web-fetch)
+  (403): web fetch reads any URL the conversation names, which would take the
+  run past its sandbox
 
 Grants need Redis, because the service runs as several processes and a grant
 issued by one must work on all of them. Set `HTTP_REDIS_URL`; without it the
@@ -1174,6 +1177,9 @@ Completions, structured output, and conversation turns also report
 When a fallback answered (see [Model fallback](#model-fallback)), `usd_cost`
 is priced at the fallback's rates, not the requested model's.
 
+A call that used [built-in tools](#built-in-tools-web-search-and-web-fetch)
+adds their fee to `usd_cost`, and reports it alone in `builtin_tool_usd`.
+
 ### Difficulty routing
 
 Send `engine: "auto"` to `/v1/completions`, `/v1/structured`, or
@@ -1615,6 +1621,90 @@ an engine produced unasked: it can repeat the system prompt, and no guardrail
 or redaction reads it. An OpenAI Responses summary needs a verified OpenAI
 organization.
 
+### Built-in tools: web search and web fetch
+
+A built-in tool is one the provider runs for the model during the call. The
+caller's code runs nothing. ai-api-unified 4.15.0 has two:
+
+- `web_search` searches the web and reads the results.
+- `web_fetch` reads the pages at URLs the conversation already names.
+
+`/v1/completions` and `/v1/conversations/turn` take them in `builtin_tools`,
+as kind names or as objects with options:
+
+```bash
+curl "$BASE/v1/completions" -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d '{
+  "engine": "claude",
+  "prompt": "What is the latest release of ai-api-unified?",
+  "builtin_tools": [{"kind": "web_search", "max_uses": 3, "allowed_domains": ["pypi.org"]}]
+}'
+# {"text": "...", "builtin_tool_uses": {"web_search": 1},
+#  "sources": [{"url": "https://pypi.org/project/ai-api-unified/", "title": "ai-api-unified"}],
+#  "builtin_tool_usd": "0.01", "usd_cost": "0.0142", ...}
+```
+
+The options are `max_uses` (at least 1), and `allowed_domains` or
+`blocked_domains` (not both, at most 100 bare domains with no scheme). A kind
+may appear once.
+
+**Off until a deployment turns it on.** `HTTP_BUILTIN_TOOLS` lists the kinds
+the deployment offers, for example `web_search,web_fetch`. Unset offers none,
+and a request naming a kind the deployment does not offer is a 400. There is
+no "all", so a kind a later library adds stays off until it is named. A
+misspelled kind stops the service at startup, because otherwise the tool
+would be off with nothing to say why. Two reasons it is off by default:
+
+- Each search costs money on top of tokens.
+- What a tool reads from the web reaches the model without passing the input
+  guardrails. Only the answer is checked on output. A web page can carry
+  instructions aimed at the model, which matters most when the caller's own
+  `tools` are offered on the same turn.
+
+**Which model has which.** `capabilities.builtin_tools` from
+`GET /v1/models?engine=<engine>&model=<model>` lists the kinds the model has
+and the deployment offers. Asking a model for a kind it lacks is a 400 that
+names the kinds it has.
+
+| Engine | Kinds | Options |
+|---|---|---|
+| `claude` (Anthropic's own API) | web_search, web_fetch | all; with the caller's `tools` on the same turn |
+| `openai-responses` (OpenAI's own API) | web_search | all |
+| `google-gemini`: 2.5, 3 and 4 | web_search, web_fetch | none, and not on the same turn as the caller's `tools` |
+| `google-gemini`: 2.0 | web_search | none |
+| `bedrock`: `us.amazon.nova-2-*` | web_search | none |
+| `openai` (Chat Completions), Azure OpenAI, Claude on Bedrock | none | |
+
+An option the provider cannot honor is a 400, never dropped. `/v1/structured`
+does not take built-in tools: the library refuses them on a structured call.
+Search first, then pass the answer to it. A run grant's turns cannot use them
+(403).
+
+**What comes back.** Completions and conversation turns return
+`builtin_tool_uses` (uses by kind; a kind not used is absent), `sources` (the
+pages the answer cites, each once, `title` null when the provider gives none),
+and `builtin_tool_usd`, the fee for those uses. A stream carries them on its
+`done` event. On Gemini a source's `url` is a Google redirect that leads to
+the page.
+
+**What it costs.** The fee is added to `usd_cost` and `usd_total`. The rates
+are list prices: $10 per 1,000 searches on Claude and OpenAI; $14 per 1,000
+search queries on Gemini 3 and later; $35 per 1,000 grounded answers on Gemini
+2.x. Web fetch costs tokens only. Amazon Nova's fee has no published rate, so
+there `builtin_tool_usd` and `usd_cost` are null while the uses are still
+counted. A call that offers a built-in tool is never answered from the
+response cache.
+
+**A paused turn.** On Claude, a long tool run can pause. The library resumes
+it up to five times, and a turn still paused after that comes back with
+`finish_reason: "paused"`. To continue it, send the conversation again with
+that turn's `conversation_token` as the last assistant message and no new
+user message. A completion cannot be continued, so a paused one is a 502 (an
+`error` event named `builtin_tools_paused` on a stream) that points to
+`/v1/conversations/turn`.
+
+The OpenAI-compatible routes do not take built-in tools yet;
+`/openai/v1/responses` still refuses a `web_search` tool by name.
+
 ### Speech
 
 Voice engines differ more than any other capability here, so read the catalogue
@@ -1852,6 +1942,19 @@ Google has retired: they were advertised here while a call to one answered 404.
 Pricing rates are strings. They are decimal money values, and binary floating
 point cannot hold them exactly: `0.075` arriving as `0.07499999999999999` would
 be wrong in a field used to compute cost.
+
+`capabilities` describes one model, named in `model`: the engine's default, or
+the one `?model=<name>` asks for. It is one model because the library reports
+capabilities per client. `capabilities.builtin_tools` lists the
+[built-in tools](#built-in-tools-web-search-and-web-fetch) that model has and
+this deployment offers; a client shows a tool selector only when it is not
+empty.
+
+```bash
+curl "$BASE/v1/models?engine=claude&model=claude-sonnet-5-5" -H "Authorization: Bearer $KEY"
+# {..., "model": "claude-sonnet-5-5",
+#  "capabilities": {"builtin_tools": ["web_search", "web_fetch"]}}
+```
 
 ### Conversations are stateless
 

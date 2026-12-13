@@ -285,6 +285,96 @@ SERVED_BY_FALLBACK_DESCRIPTION: Final[str] = (
 )
 
 
+# The library's AIBuiltinToolKind values; a test keeps them equal.
+BuiltinToolKind = Literal["web_search", "web_fetch"]
+
+# Longest domain filter the library takes (OpenAI's limit, the lowest).
+MAX_BUILTIN_TOOL_DOMAINS: Final[int] = 100
+
+BUILTIN_TOOLS_DESCRIPTION: Final[str] = (
+    "Tools the provider runs for the model during the call, each a kind "
+    "name or an object with options: 'web_search' searches the web; "
+    "'web_fetch' reads pages at URLs the conversation already names. Only "
+    "kinds this deployment offers (HTTP_BUILTIN_TOOLS, off by default) and "
+    "the model has; `capabilities.builtin_tools` from GET "
+    "/v1/models?engine=<engine>&model=<model> lists them, and any other is "
+    "a 400. Each search is billed on top of tokens. What a tool reads "
+    "reaches the model without passing the input guardrails, so a web page "
+    "can carry instructions aimed at it. Refused (403) on a run grant's "
+    "turns."
+)
+
+
+class BuiltinTool(BaseModel):
+    """A built-in tool with options; a bare kind name is the tool without them.
+
+    An engine whose provider lacks an option refuses the request with 400
+    rather than dropping it: Claude and OpenAI take every option, Gemini
+    and Amazon Nova none.
+    """
+
+    kind: BuiltinToolKind
+    max_uses: int | None = Field(
+        default=None,
+        ge=1,
+        description="Most times the model may use the tool in this call.",
+    )
+    allowed_domains: list[str] | None = Field(
+        default=None,
+        max_length=MAX_BUILTIN_TOOL_DOMAINS,
+        description=(
+            "Only these domains are searched or fetched. Bare domains such "
+            "as 'example.com', no scheme. Set this or blocked_domains, not "
+            "both."
+        ),
+    )
+    blocked_domains: list[str] | None = Field(
+        default=None,
+        max_length=MAX_BUILTIN_TOOL_DOMAINS,
+        description="These domains are never searched or fetched.",
+    )
+
+
+class WebSource(BaseModel):
+    """A web page a built-in tool gave the model for its answer."""
+
+    url: str = Field(
+        description=(
+            "The page's address. Gemini gives a Google redirect address that "
+            "leads to the page."
+        )
+    )
+    title: str | None = Field(
+        default=None,
+        description="The page's title, or its domain; null when the provider gives neither.",
+    )
+
+
+class BuiltinToolOutcome(BaseModel):
+    """What a call's built-in tools did and cost."""
+
+    builtin_tool_uses: dict[str, int] = Field(
+        default_factory=dict,
+        description=(
+            "How many times each built-in tool ran, by kind, e.g. "
+            '{"web_search": 2}. A kind offered and not used is absent.'
+        ),
+    )
+    sources: list[WebSource] = Field(
+        default_factory=list,
+        description="The web pages the answer cites, each once, in the order first cited.",
+    )
+    builtin_tool_usd: str | None = Field(
+        default=None,
+        description=(
+            "The answering call's fee for its built-in tool uses in USD, as a "
+            "decimal string, already included in `usd_cost`. Null when no "
+            "tool ran, or when the provider's fee has no price on record "
+            "(Amazon Nova), which makes `usd_cost` null too."
+        ),
+    )
+
+
 class CompletionRequest(EngineSelection, TaggedRequest):
     prompt: str = Field(max_length=MAX_PROMPT_CHARS)
     attachments: list[Attachment] | None = Field(
@@ -311,6 +401,11 @@ class CompletionRequest(EngineSelection, TaggedRequest):
         default=None, description=THINKING_DESCRIPTION
     )
     fallback: bool = Field(default=True, description=FALLBACK_DESCRIPTION)
+    builtin_tools: list[BuiltinToolKind | BuiltinTool] | None = Field(
+        default=None,
+        max_length=len(BuiltinToolKind.__args__),
+        description=BUILTIN_TOOLS_DESCRIPTION,
+    )
     stream: bool = Field(
         default=False,
         description="When true the response is text/event-stream (SSE). "
@@ -367,8 +462,9 @@ GUARDRAIL_FLAGS_DESCRIPTION: Final[str] = (
     "Empty when no check fired or guardrails are off."
 )
 USD_COST_DESCRIPTION: Final[str] = (
-    "Cost of this call in USD, priced from the usage above, or null when the "
-    "model carries no token rates in the registry. A string for the same "
+    "Cost of this call in USD, priced from the usage above plus any built-in "
+    "tool fee, or null when the model carries no token rates in the registry "
+    "or a built-in tool it used has no price on record. A string for the same "
     "reason the rates are strings: these are decimal money values, and binary "
     "floating point cannot hold them exactly. Null is not zero — null means "
     "the price is unknown, and a call that genuinely cost nothing reports a "
@@ -440,7 +536,7 @@ class CallOutcome(BaseModel):
     )
 
 
-class CompletionResponse(CallOutcome):
+class CompletionResponse(CallOutcome, BuiltinToolOutcome):
     """Buffered completion result.
 
     Sent with the library's `asend_prompt_with_result`, whose envelope says
@@ -759,7 +855,7 @@ class UserTokenRevokeResponse(BaseModel):
     )
 
 
-class ConversationTurnResponse(CallOutcome):
+class ConversationTurnResponse(CallOutcome, BuiltinToolOutcome):
     """One assistant turn.
 
     `conversation_token` is opaque. Store it and echo it back on the next turn
@@ -771,7 +867,13 @@ class ConversationTurnResponse(CallOutcome):
     text: str | None = None
     tool_calls: list[ToolCall] = Field(default_factory=list)
     finish_reason: str = Field(
-        description="One of: complete, length, tool_use, refusal."
+        description=(
+            "One of: complete, length, tool_use, refusal, paused. 'paused' "
+            "(Claude with built-in tools): the provider paused a long tool "
+            "run. Send the conversation again with this turn's "
+            "conversation_token as the last message and no new user message "
+            "to continue it."
+        )
     )
     thinking_text: str | None = Field(
         default=None,
@@ -865,6 +967,15 @@ class ConversationTurnRequest(EngineSelection, TaggedRequest):
             "Name of a tool the model must call. Claude Opus 5.5 and Fable 5.1 "
             "refuse any forced choice, and a request setting one on those "
             "models is answered with 400 before it reaches the provider."
+        ),
+    )
+    builtin_tools: list[BuiltinToolKind | BuiltinTool] | None = Field(
+        default=None,
+        max_length=len(BuiltinToolKind.__args__),
+        description=(
+            BUILTIN_TOOLS_DESCRIPTION
+            + " Claude takes them on the same turn as `tools`; Gemini refuses "
+            "the two together."
         ),
     )
     temperature: float | None = Field(
@@ -994,6 +1105,19 @@ class ModelInfo(BaseModel):
     pricing: ModelPricing | None = None
 
 
+class ModelCapabilities(BaseModel):
+    """What one completions model can do on this deployment."""
+
+    builtin_tools: list[BuiltinToolKind] = Field(
+        default_factory=list,
+        description=(
+            "Built-in tools the model has and this deployment offers, for a "
+            "request's `builtin_tools`. Empty when the deployment offers none "
+            "(HTTP_BUILTIN_TOOLS unset) or the model has none."
+        ),
+    )
+
+
 class ModelsResponse(BaseModel):
     """Model catalog for one engine.
 
@@ -1008,6 +1132,14 @@ class ModelsResponse(BaseModel):
     engine: str
     models: list[str]
     catalog: list[ModelInfo]
+    model: str | None = Field(
+        default=None,
+        description=(
+            "The model `capabilities` describes: the request's `model`, else "
+            "the engine's default."
+        ),
+    )
+    capabilities: ModelCapabilities = Field(default_factory=ModelCapabilities)
 
 
 class NotImplementedResponse(BaseModel):
