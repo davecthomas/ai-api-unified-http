@@ -764,18 +764,21 @@ def _mcp_options(entry: BuiltinTool) -> dict[str, Any]:
             f"`server`. It names: {', '.join(sorted(servers)) or 'none'}."
         )
     options: dict[str, Any] = server.options()
-    if server.allowed_tools is None:
-        return options
     wanted: Any = (entry.options or {}).get("allowed_tools")
-    if wanted is None:
-        options["allowed_tools"] = list(server.allowed_tools)
-    elif (
+    if wanted is not None and (
         not isinstance(wanted, list)
         or not wanted
-        or not all(isinstance(name, str) for name in wanted)
-        or not set(wanted) <= set(server.allowed_tools)
+        or not all(isinstance(name, str) and name for name in wanted)
     ):
-        # An empty list could read as no filter at all, so it is refused too.
+        # Checked on every server: Claude reads a string one tool per
+        # character, and fails on a number. An empty list could read as
+        # no filter at all.
+        raise _bad("an mcp entry's allowed_tools is a non-empty list of names.")
+    if server.allowed_tools is None:
+        return options
+    if wanted is None:
+        options["allowed_tools"] = list(server.allowed_tools)
+    elif not set(wanted) <= set(server.allowed_tools):
         raise _bad(
             f"MCP server {server.name!r} allows only "
             f"{', '.join(server.allowed_tools)}."

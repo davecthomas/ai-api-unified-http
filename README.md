@@ -1834,7 +1834,11 @@ a fresh sandbox. Any other sandbox id in an OpenAI item makes the history a
 400, since OpenAI needs it to replay the item. The arguments of a tool call
 are left as they are, so a tool of the caller's that takes a `container_id`
 keeps it. A deployment without `HTTP_USER_TOKEN_SECRETS` keeps no Claude
-sandbox between turns and refuses OpenAI `code_execution`. `/v1/route`
+sandbox between turns, so a paused Claude `code_execution` turn cannot be
+continued in its sandbox there, and it refuses OpenAI `code_execution`. A
+provider file id (`builtin_tool_calls[].files[].file_id`) is not sealed: it
+names a file under the shared provider key, so keep it to the caller it was
+returned to. `/v1/route`
 refuses a `provider_options` that names a `container`, `container_id` or
 `environment` at any depth. A completion cannot be continued, so a paused one
 is a 502 `turn_paused` that points to `/v1/conversations/turn`.

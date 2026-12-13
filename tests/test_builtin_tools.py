@@ -689,18 +689,28 @@ def test_a_value_the_library_refuses_is_a_400(fake_client: MagicMock) -> None:
 
 
 class TestMcpServersAndStores:
+    @pytest.mark.parametrize("server", ["docs", "wiki"])
     @pytest.mark.parametrize(
-        "wanted", [[["search"]], []], ids=["not names", "empty, read as no filter"]
+        "wanted",
+        [[["search"]], [], 3, "search", [""]],
+        ids=[
+            "not names",
+            "empty, read as no filter",
+            "a number, a 500 on Claude",
+            "a string, read one tool per character",
+            "a blank name",
+        ],
     )
     def test_allowed_tools_must_name_some_of_the_servers(
-        self, fake_client: MagicMock, mcp_docs: None, wanted: list[Any]
+        self, fake_client: MagicMock, mcp_docs: None, wanted: Any, server: str
     ) -> None:
+        """Whether or not the server limits its tools (wiki does not)."""
         with pytest.raises(HTTPException) as refused:
             requested_builtin_tools(
                 [
                     BuiltinTool(
                         kind="mcp",
-                        server="docs",
+                        server=server,
                         options={"allowed_tools": wanted},
                     )
                 ],
