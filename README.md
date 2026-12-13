@@ -1681,6 +1681,12 @@ deployment run without an `ffmpeg` on PATH offers only WAV on these models,
 and `/v1/voices?model=<name>` says so. The older models report a deprecation
 warning when their client is built until their shutdown date.
 
+Raw audio is large: a 20,000-character text is about 20 minutes, or 64 MB of
+WAV, and synthesis holds several copies of it. So each worker synthesizes at
+most 20,000 characters of text at once, on every engine. A request that would
+go over waits for the ones ahead of it, first come first served; short texts
+run side by side.
+
 ```bash
 curl -X POST "$BASE/v1/speech" -H "Authorization: Bearer $KEY" \
   -H 'content-type: application/json' \

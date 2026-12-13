@@ -144,6 +144,7 @@ from .schemas import (
     VoiceInfo,
     VoiceModelInfo,
 )
+from .speech_budget import SPEECH_BUDGET
 from .streaming import (
     EVENT_CHUNK,
     EVENT_DONE,
@@ -2448,64 +2449,73 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
             ),
         )
 
-    # Synthesis blocks and is the slow part, so it runs on a worker thread.
-    if request.emotion_prompt:
-        audio: bytes = await run_in_threadpool(
+    # The clip is held in memory, several times over, from synthesis until
+    # its duration is measured; the worker's character budget keeps the
+    # requests doing that at once within the instance's memory.
+    async with SPEECH_BUDGET.hold(
+        len(request.text) + len(request.emotion_prompt or "")
+    ):
+        # Synthesis blocks and is the slow part, so it runs on a worker thread.
+        if request.emotion_prompt:
+            audio: bytes = await run_in_threadpool(
+                partial(
+                    client.text_to_voice_with_emotion_prompt,
+                    emotion_prompt=request.emotion_prompt,
+                    text_to_convert=request.text,
+                    voice=voice,
+                    audio_format=audio_format,
+                    speaking_rate=request.speaking_rate,
+                )
+            )
+        else:
+            # Keyword-only: the concrete providers narrow the base signature and
+            # accept nothing positionally.
+            audio = await run_in_threadpool(
+                partial(
+                    client.text_to_voice,
+                    text_to_convert=request.text,
+                    voice=voice,
+                    audio_format=audio_format,
+                    speaking_rate=request.speaking_rate,
+                    use_ssml=request.use_ssml,
+                )
+            )
+
+        if not audio:
+            raise HTTPException(
+                status_code=502,
+                detail="The voice engine returned no audio for this request.",
+            )
+
+        extension: str = getattr(audio_format, "file_extension", "") or ""
+        stored = await run_in_threadpool(
             partial(
-                client.text_to_voice_with_emotion_prompt,
-                emotion_prompt=request.emotion_prompt,
-                text_to_convert=request.text,
-                voice=voice,
-                audio_format=audio_format,
-                speaking_rate=request.speaking_rate,
+                store_artifact,
+                _caller_of(http_request),
+                audio,
+                mime_type=_AUDIO_MIME_TYPES.get(
+                    extension.lower(), "application/octet-stream"
+                ),
+                kind="audio",
+                engine=str(getattr(client, "engine", "")) or None,
             )
         )
-    else:
-        # Keyword-only: the concrete providers narrow the base signature and
-        # accept nothing positionally.
-        audio = await run_in_threadpool(
-            partial(
-                client.text_to_voice,
-                text_to_convert=request.text,
-                voice=voice,
-                audio_format=audio_format,
-                speaking_rate=request.speaking_rate,
-                use_ssml=request.use_ssml,
-            )
-        )
 
-    if not audio:
-        raise HTTPException(
-            status_code=502,
-            detail="The voice engine returned no audio for this request.",
-        )
-
-    extension: str = getattr(audio_format, "file_extension", "") or ""
-    stored = await run_in_threadpool(
-        partial(
-            store_artifact,
-            _caller_of(http_request),
-            audio,
-            mime_type=_AUDIO_MIME_TYPES.get(
-                extension.lower(), "application/octet-stream"
-            ),
-            kind="audio",
-            engine=str(getattr(client, "engine", "")) or None,
-        )
-    )
-
-    duration: float | None
-    try:
-        duration = await run_in_threadpool(client.get_audio_duration, audio)
-    except Exception:  # noqa: BLE001 - a missing duration must not fail the call
-        # The clip exists and has been paid for; reporting its length is a
-        # convenience, not the result.
-        duration = None
-    if duration is not None and duration <= 0:
-        # The engine could not measure this format and answered zero. A clip
-        # with bytes has a length; zero here means unknown, and null says that
-        # where 0.0 would read as a measurement.
-        duration = None
+        duration: float | None
+        try:
+            duration = await run_in_threadpool(client.get_audio_duration, audio)
+        except Exception:  # noqa: BLE001 - a missing duration must not fail the call
+            # The clip exists and has been paid for; reporting its length is a
+            # convenience, not the result.
+            duration = None
+        if duration is not None and duration <= 0:
+            # The engine could not measure this format and answered zero. A clip
+            # with bytes has a length; zero here means unknown, and null says that
+            # where 0.0 would read as a measurement.
+            duration = None
+        # Let go of the clip before the budget does, so the next request's
+        # synthesis does not start while this one still holds it.
+        del audio
 
     return SpeechResponse(
         artifact=_artifact_ref(stored),
