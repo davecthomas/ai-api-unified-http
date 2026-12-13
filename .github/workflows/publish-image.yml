@@ -1,0 +1,160 @@
+# Publish the service image to GitHub's container registry.
+#
+# Each release tag v<version> builds this repo's Dockerfile and pushes
+# ghcr.io/davecthomas/ai-api-unified-http:<version>. A deployment that runs
+# this service can start FROM a released image and add only its own layer, so
+# it gets every build step in this Dockerfile (ffmpeg, for one) without
+# copying them.
+#
+# It runs three ways:
+#
+#   - A pushed tag v<version> publishes that version. A tag push runs the
+#     workflow as it is in the tagged commit, so a tag made before this file
+#     existed publishes nothing on its own.
+#   - By hand, for a tag made before this file existed:
+#
+#       gh workflow run publish-image.yml --ref main -f tag=v2.1.0
+#
+#     Start it from main, where this file exists. It checks out and builds
+#     the tag it is given, not main.
+#   - A pull request that changes the build builds the image without pushing
+#     it, so a broken Dockerfile shows up before a tag tries to publish it.
+#
+# A version is published once. A run for a version that already has an image
+# fails rather than replacing it: a deployment pins the image by digest, and a
+# replaced tag would no longer name the image that was tested.
+#
+# Authentication is the run's own GITHUB_TOKEN with packages: write, so this
+# repository holds no registry credential. The image holds no secrets either:
+# .dockerignore keeps .env and key files out of the build, and the service
+# reads its keys from the environment when it starts.
+
+name: publish image
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish, such as v2.1.0. Start the run from main."
+        required: true
+  pull_request:
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - pyproject.toml
+      - poetry.lock
+      - .github/workflows/publish-image.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  # One run per tag, so two runs for one version cannot both pass the
+  # already-published check and push. ref_name, not ref: a tag push's ref is
+  # refs/tags/v2.1.0 and a manual run's input is v2.1.0, and the two must
+  # share a group.
+  group: publish-image-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+    steps:
+      - name: Choose the tag
+        id: tag
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          case "$EVENT" in
+            push) tag="$GITHUB_REF_NAME" ;;
+            workflow_dispatch) tag="$INPUT_TAG" ;;
+            *)
+              # A pull request builds only.
+              echo "push=false" >> "$GITHUB_OUTPUT"
+              exit 0
+              ;;
+          esac
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'$tag' is not a release tag shaped v<major>.<minor>.<patch>"
+            exit 1
+          fi
+          {
+            echo "push=true"
+            echo "ref=refs/tags/$tag"
+            echo "version=${tag#v}"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        id: checkout
+        with:
+          # Empty on a pull request, which checks out the pull request.
+          ref: ${{ steps.tag.outputs.ref }}
+          persist-credentials: false
+
+      # An image tagged with a version the code does not carry would claim to
+      # be something it is not.
+      - name: Check the tag matches the service version
+        if: steps.tag.outputs.push == 'true'
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          code=$(sed -n 's/^__version__: str = "\(.*\)"$/\1/p' \
+            src/ai_api_unified_http/__version__.py)
+          if [ "$VERSION" != "$code" ]; then
+            echo "::error::tag v$VERSION does not match __version__ $code"
+            exit 1
+          fi
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        if: steps.tag.outputs.push == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Refuse to replace a published version
+        if: steps.tag.outputs.push == 'true'
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          if docker buildx imagetools inspect "$IMAGE:$VERSION" >/dev/null 2>&1; then
+            echo "::error::$IMAGE:$VERSION is already published, and a release image is never replaced"
+            exit 1
+          fi
+
+      # context: . builds the checkout above. Without it the action builds
+      # github.ref, which for a run started by hand is main, not the tag.
+      - name: Build, and push a release
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          push: ${{ steps.tag.outputs.push == 'true' }}
+          tags: ${{ env.IMAGE }}:${{ steps.tag.outputs.version || 'pull-request' }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.checkout.outputs.commit }}
+            org.opencontainers.image.version=${{ steps.tag.outputs.version }}
+
+      - name: Report the image
+        if: steps.tag.outputs.push == 'true'
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          echo "Published \`$IMAGE:$VERSION\`, digest \`$DIGEST\`." >> "$GITHUB_STEP_SUMMARY"
+          echo "Pin it as \`$IMAGE:$VERSION@$DIGEST\`." >> "$GITHUB_STEP_SUMMARY"
