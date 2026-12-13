@@ -21,6 +21,7 @@ import pytest
 from ai_api_unified import (
     AIBuiltinTool,
     AIBuiltinToolKind,
+    AIBuiltinToolOption,
     AIFinishReason,
     AiProviderCapabilityUnsupportedError,
     AIRequestCostLineItem,
@@ -40,7 +41,7 @@ from ai_api_unified_http.builtin_tools import (
     requested_builtin_tools,
     with_builtin_fee,
 )
-from ai_api_unified_http.schemas import BuiltinToolKind
+from ai_api_unified_http.schemas import BuiltinToolKind, BuiltinToolOption
 
 COMPLETIONS: str = "/v1/completions"
 TURN: str = "/v1/conversations/turn"
@@ -110,6 +111,7 @@ def fake_client() -> MagicMock:
         AIBuiltinToolKind.WEB_SEARCH,
         AIBuiltinToolKind.WEB_FETCH,
     )
+    client.capabilities.builtin_tool_options = tuple(AIBuiltinToolOption)
     client.asend_conversation = AsyncMock(return_value=_searched_turn())
     client.extend_messages_with_turn.side_effect = lambda messages, turn: [
         *messages,
@@ -144,8 +146,11 @@ def _events(body: str) -> list[tuple[str, dict[str, Any]]]:
     return events
 
 
-def test_the_schema_names_the_librarys_kinds() -> None:
+def test_the_schema_names_the_librarys_kinds_and_options() -> None:
     assert set(BuiltinToolKind.__args__) == {kind.value for kind in AIBuiltinToolKind}
+    assert set(BuiltinToolOption.__args__) == {
+        option.value for option in AIBuiltinToolOption
+    }
 
 
 class TestTheSetting:
@@ -549,6 +554,11 @@ class TestModelCapabilities:
         body: dict[str, Any] = client.get(MODELS, params={"engine": "claude"}).json()
         assert body["model"] == "claude-sonnet-5-5"
         assert body["capabilities"]["builtin_tools"] == ["web_search", "web_fetch"]
+        assert body["capabilities"]["builtin_tool_options"] == [
+            "max_uses",
+            "domain_filters",
+            "with_own_tools",
+        ]
 
     def test_a_named_model_gets_its_own_client(
         self, client: TestClient, listed: MagicMock, offered: None
@@ -571,6 +581,8 @@ class TestModelCapabilities:
     ) -> None:
         body: dict[str, Any] = client.get(MODELS, params={"engine": "claude"}).json()
         assert body["capabilities"]["builtin_tools"] == []
+        # An option with no tool to apply to is not offered either.
+        assert body["capabilities"]["builtin_tool_options"] == []
 
 
 class TestTheFee:

@@ -100,6 +100,20 @@ def offered_kinds(capabilities: Any) -> list[str]:
     return [kind.value for kind in model_kinds if kind in enabled]
 
 
+def offered_options(capabilities: Any) -> list[str]:
+    """What the model's built-in tools accept beyond the kind, by name.
+
+    Empty when the model offers no built-in tool on this deployment, where
+    an option has nothing to apply to.
+    """
+    if not offered_kinds(capabilities):
+        return []
+    options: Any = getattr(capabilities, "builtin_tool_options", None)
+    if not isinstance(options, (tuple, list)):
+        return []
+    return [option.value for option in options]
+
+
 def requested_builtin_tools(
     entries: list[str | BuiltinTool] | None, grant: Any = None
 ) -> tuple[AIBuiltinTool, ...] | None:

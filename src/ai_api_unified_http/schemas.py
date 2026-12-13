@@ -287,6 +287,8 @@ SERVED_BY_FALLBACK_DESCRIPTION: Final[str] = (
 
 # The library's AIBuiltinToolKind values; a test keeps them equal.
 BuiltinToolKind = Literal["web_search", "web_fetch"]
+# The library's AIBuiltinToolOption values; a test keeps them equal.
+BuiltinToolOption = Literal["max_uses", "domain_filters", "with_own_tools"]
 
 # Longest domain filter the library takes (OpenAI's limit, the lowest).
 MAX_BUILTIN_TOOL_DOMAINS: Final[int] = 100
@@ -308,9 +310,9 @@ BUILTIN_TOOLS_DESCRIPTION: Final[str] = (
 class BuiltinTool(BaseModel):
     """A built-in tool with options; a bare kind name is the tool without them.
 
-    An engine whose provider lacks an option refuses the request with 400
-    rather than dropping it: Claude and OpenAI take every option, Gemini
-    and Amazon Nova none.
+    A model that lacks an option refuses the request with 400 rather than
+    dropping it; `capabilities.builtin_tool_options` from /v1/models lists
+    the ones it has.
     """
 
     kind: BuiltinToolKind
@@ -974,8 +976,8 @@ class ConversationTurnRequest(EngineSelection, TaggedRequest):
         max_length=len(BuiltinToolKind.__args__),
         description=(
             BUILTIN_TOOLS_DESCRIPTION
-            + " Claude takes them on the same turn as `tools`; Gemini refuses "
-            "the two together."
+            + " A model takes them on the same turn as `tools` when its "
+            "`capabilities.builtin_tool_options` has 'with_own_tools'."
         ),
     )
     temperature: float | None = Field(
@@ -1114,6 +1116,16 @@ class ModelCapabilities(BaseModel):
             "Built-in tools the model has and this deployment offers, for a "
             "request's `builtin_tools`. Empty when the deployment offers none "
             "(HTTP_BUILTIN_TOOLS unset) or the model has none."
+        ),
+    )
+    builtin_tool_options: list[BuiltinToolOption] = Field(
+        default_factory=list,
+        description=(
+            "What the model's built-in tools accept beyond the kind: "
+            "'max_uses'; 'domain_filters' (allowed_domains and "
+            "blocked_domains); 'with_own_tools' (built-in tools on the same "
+            "turn as the request's `tools`). A request using one the model "
+            "lacks is a 400. Empty when `builtin_tools` is."
         ),
     )
 

@@ -484,7 +484,7 @@
         "type": "object"
       },
       "BuiltinTool": {
-        "description": "A built-in tool with options; a bare kind name is the tool without them.\n\nAn engine whose provider lacks an option refuses the request with 400\nrather than dropping it: Claude and OpenAI take every option, Gemini\nand Amazon Nova none.",
+        "description": "A built-in tool with options; a bare kind name is the tool without them.\n\nA model that lacks an option refuses the request with 400 rather than\ndropping it; `capabilities.builtin_tool_options` from /v1/models lists\nthe ones it has.",
         "properties": {
           "allowed_domains": {
             "anyOf": [
@@ -1410,7 +1410,7 @@
                 "type": "null"
               }
             ],
-            "description": "Tools the provider runs for the model during the call, each a kind name or an object with options: 'web_search' searches the web; 'web_fetch' reads pages at URLs the conversation already names. Only kinds this deployment offers (HTTP_BUILTIN_TOOLS, off by default) and the model has; `capabilities.builtin_tools` from GET /v1/models?engine=<engine>&model=<model> lists them, and any other is a 400. Each search is billed on top of tokens. What a tool reads reaches the model without passing the input guardrails, so a web page can carry instructions aimed at it. Refused (403) on a run grant's turns. Claude takes them on the same turn as `tools`; Gemini refuses the two together.",
+            "description": "Tools the provider runs for the model during the call, each a kind name or an object with options: 'web_search' searches the web; 'web_fetch' reads pages at URLs the conversation already names. Only kinds this deployment offers (HTTP_BUILTIN_TOOLS, off by default) and the model has; `capabilities.builtin_tools` from GET /v1/models?engine=<engine>&model=<model> lists them, and any other is a 400. Each search is billed on top of tokens. What a tool reads reaches the model without passing the input guardrails, so a web page can carry instructions aimed at it. Refused (403) on a run grant's turns. A model takes them on the same turn as `tools` when its `capabilities.builtin_tool_options` has 'with_own_tools'.",
             "title": "Builtin Tools"
           },
           "engine": {
@@ -2625,6 +2625,19 @@
       "ModelCapabilities": {
         "description": "What one completions model can do on this deployment.",
         "properties": {
+          "builtin_tool_options": {
+            "description": "What the model's built-in tools accept beyond the kind: 'max_uses'; 'domain_filters' (allowed_domains and blocked_domains); 'with_own_tools' (built-in tools on the same turn as the request's `tools`). A request using one the model lacks is a 400. Empty when `builtin_tools` is.",
+            "items": {
+              "enum": [
+                "max_uses",
+                "domain_filters",
+                "with_own_tools"
+              ],
+              "type": "string"
+            },
+            "title": "Builtin Tool Options",
+            "type": "array"
+          },
           "builtin_tools": {
             "description": "Built-in tools the model has and this deployment offers, for a request's `builtin_tools`. Empty when the deployment offers none (HTTP_BUILTIN_TOOLS unset) or the model has none.",
             "items": {

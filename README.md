@@ -1660,22 +1660,25 @@ would be off with nothing to say why. Two reasons it is off by default:
   instructions aimed at the model, which matters most when the caller's own
   `tools` are offered on the same turn.
 
-**Which model has which.** `capabilities.builtin_tools` from
-`GET /v1/models?engine=<engine>&model=<model>` lists the kinds the model has
-and the deployment offers. Asking a model for a kind it lacks is a 400 that
-names the kinds it has.
+**Which model has which.** `GET /v1/models?engine=<engine>&model=<model>`
+reports it in `capabilities`. `builtin_tools` lists the kinds the model has
+and the deployment offers. `builtin_tool_options` lists what they accept
+beyond the kind: `max_uses`, `domain_filters` (both domain lists), and
+`with_own_tools` (built-in tools on the same turn as the request's `tools`).
+Asking a model for a kind or an option it lacks is a 400 that names what it
+has. An option is never dropped.
 
 | Engine | Kinds | Options |
 |---|---|---|
-| `claude` (Anthropic's own API) | web_search, web_fetch | all; with the caller's `tools` on the same turn |
-| `openai-responses` (OpenAI's own API) | web_search | all |
-| `google-gemini`: 2.5, 3 and 4 | web_search, web_fetch | none, and not on the same turn as the caller's `tools` |
+| `claude` (Anthropic's own API) | web_search, web_fetch | all three |
+| `openai-responses` (OpenAI's own API) | web_search | all three |
+| `google-gemini`: 2.5, 3 and 4 | web_search, web_fetch | none |
 | `google-gemini`: 2.0 | web_search | none |
-| `bedrock`: `us.amazon.nova-2-*` | web_search | none |
+| `bedrock`: `us.amazon.nova-2-*` | web_search | with_own_tools |
 | `openai` (Chat Completions), Azure OpenAI, Claude on Bedrock | none | |
 
-An option the provider cannot honor is a 400, never dropped. `/v1/structured`
-does not take built-in tools: the library refuses them on a structured call.
+`/v1/structured` does not take built-in tools: the library refuses them on a
+structured call.
 Search first, then pass the answer to it. A run grant's turns cannot use them
 (403).
 
@@ -1948,12 +1951,14 @@ the one `?model=<name>` asks for. It is one model because the library reports
 capabilities per client. `capabilities.builtin_tools` lists the
 [built-in tools](#built-in-tools-web-search-and-web-fetch) that model has and
 this deployment offers; a client shows a tool selector only when it is not
-empty.
+empty. `capabilities.builtin_tool_options` lists what those tools accept
+beyond the kind, so a client can gray out the rest.
 
 ```bash
 curl "$BASE/v1/models?engine=claude&model=claude-sonnet-5-5" -H "Authorization: Bearer $KEY"
 # {..., "model": "claude-sonnet-5-5",
-#  "capabilities": {"builtin_tools": ["web_search", "web_fetch"]}}
+#  "capabilities": {"builtin_tools": ["web_search", "web_fetch"],
+#                   "builtin_tool_options": ["max_uses", "domain_filters", "with_own_tools"]}}
 ```
 
 ### Conversations are stateless

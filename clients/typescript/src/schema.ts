@@ -1199,9 +1199,9 @@ export interface components {
          * BuiltinTool
          * @description A built-in tool with options; a bare kind name is the tool without them.
          *
-         *     An engine whose provider lacks an option refuses the request with 400
-         *     rather than dropping it: Claude and OpenAI take every option, Gemini
-         *     and Amazon Nova none.
+         *     A model that lacks an option refuses the request with 400 rather than
+         *     dropping it; `capabilities.builtin_tool_options` from /v1/models lists
+         *     the ones it has.
          */
         BuiltinTool: {
             /**
@@ -1554,7 +1554,7 @@ export interface components {
         ConversationTurnRequest: {
             /**
              * Builtin Tools
-             * @description Tools the provider runs for the model during the call, each a kind name or an object with options: 'web_search' searches the web; 'web_fetch' reads pages at URLs the conversation already names. Only kinds this deployment offers (HTTP_BUILTIN_TOOLS, off by default) and the model has; `capabilities.builtin_tools` from GET /v1/models?engine=<engine>&model=<model> lists them, and any other is a 400. Each search is billed on top of tokens. What a tool reads reaches the model without passing the input guardrails, so a web page can carry instructions aimed at it. Refused (403) on a run grant's turns. Claude takes them on the same turn as `tools`; Gemini refuses the two together.
+             * @description Tools the provider runs for the model during the call, each a kind name or an object with options: 'web_search' searches the web; 'web_fetch' reads pages at URLs the conversation already names. Only kinds this deployment offers (HTTP_BUILTIN_TOOLS, off by default) and the model has; `capabilities.builtin_tools` from GET /v1/models?engine=<engine>&model=<model> lists them, and any other is a 400. Each search is billed on top of tokens. What a tool reads reaches the model without passing the input guardrails, so a web page can carry instructions aimed at it. Refused (403) on a run grant's turns. A model takes them on the same turn as `tools` when its `capabilities.builtin_tool_options` has 'with_own_tools'.
              */
             builtin_tools?: (("web_search" | "web_fetch") | components["schemas"]["BuiltinTool"])[] | null;
             /**
@@ -2093,6 +2093,11 @@ export interface components {
          * @description What one completions model can do on this deployment.
          */
         ModelCapabilities: {
+            /**
+             * Builtin Tool Options
+             * @description What the model's built-in tools accept beyond the kind: 'max_uses'; 'domain_filters' (allowed_domains and blocked_domains); 'with_own_tools' (built-in tools on the same turn as the request's `tools`). A request using one the model lacks is a 400. Empty when `builtin_tools` is.
+             */
+            builtin_tool_options?: ("max_uses" | "domain_filters" | "with_own_tools")[];
             /**
              * Builtin Tools
              * @description Built-in tools the model has and this deployment offers, for a request's `builtin_tools`. Empty when the deployment offers none (HTTP_BUILTIN_TOOLS unset) or the model has none.

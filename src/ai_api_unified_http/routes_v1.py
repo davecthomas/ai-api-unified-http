@@ -70,6 +70,7 @@ from .artifacts import (
 from .builtin_tools import (
     builtin_tool_fields,
     offered_kinds,
+    offered_options,
     requested_builtin_tools,
     with_builtin_fee,
 )
@@ -1730,7 +1731,10 @@ async def models(engine: str, model: str | None = None) -> ModelsResponse:
         catalog=catalog,
         model=described_name if isinstance(described_name, str) else model,
         capabilities=ModelCapabilities(
-            builtin_tools=offered_kinds(getattr(described, "capabilities", None))
+            builtin_tools=offered_kinds(getattr(described, "capabilities", None)),
+            builtin_tool_options=offered_options(
+                getattr(described, "capabilities", None)
+            ),
         ),
     )
 
