@@ -1722,7 +1722,9 @@ server. Gemini's tools cannot share a turn with the request's `tools`, and
 **One model per checked call.** These checks are made against the model that
 serves the call. So a model profile's call that offers built-in tools, and
 any call whose entries set `options`, `server` or `store`, runs on its first
-model with `fallback` off, and `engine: "auto"` cannot make one (400). A call
+model with `fallback` off, and `engine: "auto"` cannot make one (400). So does
+OpenAI's `code_execution` kind on a deployment without
+`HTTP_USER_TOKEN_SECRETS`, which only a named engine can refuse. A call
 that names only kinds and typed fields keeps its fallback chain: the library
 moves it only to a model that has the tools and that the deployment allows
 them on.
@@ -1819,10 +1821,12 @@ and works only for that caller: the Claude assistant message's
 a hosted `shell_call`'s environment and a cited container file. Any other
 sandbox id on a Claude assistant message is dropped, and the next turn starts
 a fresh sandbox. Any other sandbox id in an OpenAI item makes the history a
-400, since OpenAI needs it to replay the item. A deployment without
-`HTTP_USER_TOKEN_SECRETS` keeps no Claude sandbox between turns and refuses
-OpenAI `code_execution`. `/v1/route` refuses a `provider_options` that names
-a `container` at any depth. A completion cannot be continued, so a paused one
+400, since OpenAI needs it to replay the item. The arguments of a tool call
+are left as they are, so a tool of the caller's that takes a `container_id`
+keeps it. A deployment without `HTTP_USER_TOKEN_SECRETS` keeps no Claude
+sandbox between turns and refuses OpenAI `code_execution`. `/v1/route`
+refuses a `provider_options` that names a `container`, `container_id` or
+`environment` at any depth. A completion cannot be continued, so a paused one
 is a 502 `turn_paused` that points to `/v1/conversations/turn`.
 
 **Amazon Nova.** Web search runs in US regions only, on a US inference

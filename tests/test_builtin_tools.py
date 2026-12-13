@@ -614,6 +614,18 @@ class TestOptions:
             {"container": "cntr_other"},
             {"extra_body": {"container": "cntr_other"}},
             {"extra_body": {"tools": [{"container": {"id": "cntr_other"}}]}},
+            {
+                "tools": [
+                    {
+                        "type": "shell",
+                        "environment": {
+                            "type": "container_reference",
+                            "container_id": "cntr_other",
+                        },
+                    }
+                ]
+            },
+            {"input": [{"type": "code_interpreter_call", "container_id": "c"}]},
         ],
     )
     def test_the_route_endpoint_refuses_a_sandbox_too(
@@ -1233,6 +1245,76 @@ class TestSandboxIds:
         ]
         assert seal_sandbox_ids(history, "tests") == history
         assert verified_sandbox_ids(history, "tests") == history
+
+    def test_a_callers_type_on_an_assistant_message_is_still_read(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("HTTP_USER_TOKEN_SECRETS", SIGNING_KEY)
+        message: dict[str, Any] = {
+            "role": "assistant",
+            "type": "tool_result",
+            "content": "ok",
+            "container_id": "cntr_someone_else",
+        }
+        assert verified_sandbox_ids([message], "tests") == [
+            {"role": "assistant", "type": "tool_result", "content": "ok"}
+        ]
+
+    def test_a_callers_role_on_an_openai_item_is_still_read(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("HTTP_USER_TOKEN_SECRETS", SIGNING_KEY)
+        item: dict[str, Any] = {
+            "role": "user",
+            "type": "code_interpreter_call",
+            "container_id": "cntr_someone_else",
+        }
+        with pytest.raises(SandboxIdError):
+            verified_sandbox_ids([item], "tests")
+
+    @pytest.mark.parametrize("signing_key", [SIGNING_KEY, None])
+    def test_a_tool_that_takes_a_container_id_keeps_it(
+        self, monkeypatch: pytest.MonkeyPatch, signing_key: str | None
+    ) -> None:
+        if signing_key is None:
+            monkeypatch.delenv("HTTP_USER_TOKEN_SECRETS", raising=False)
+        else:
+            monkeypatch.setenv("HTTP_USER_TOKEN_SECRETS", signing_key)
+        history: list[dict[str, Any]] = [
+            {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "t1",
+                        "name": "restart",
+                        "input": {"container_id": "web-1"},
+                    }
+                ],
+            },
+            {
+                "role": "model",
+                "parts": [{"functionCall": {"args": {"container_id": "web-1"}}}],
+            },
+        ]
+        assert seal_sandbox_ids(history, "tests") == history
+        assert verified_sandbox_ids(history, "tests") == history
+
+    def test_without_a_signing_key_a_sealed_kind_stays_on_one_model(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("HTTP_USER_TOKEN_SECRETS", raising=False)
+        assert pins_first_model(["code_execution"], profile=False)
+        router: MagicMock = MagicMock()
+        router.TOOL_ADAPTER = None
+        router.capabilities.builtin_tool_specs = dict(OPENAI_SPECS)
+        with pytest.raises(HTTPException) as refused:
+            requested_builtin_tools(
+                ["code_execution"], router, profile=False, one_shot=False
+            )
+        assert "auto" in refused.value.detail
+        monkeypatch.setenv("HTTP_USER_TOKEN_SECRETS", SIGNING_KEY)
+        assert not pins_first_model(["code_execution"], profile=False)
 
     def test_openai_code_execution_needs_a_signing_key(
         self, monkeypatch: pytest.MonkeyPatch

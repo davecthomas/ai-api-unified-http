@@ -1854,7 +1854,13 @@ async def models(engine: str, model: str | None = None) -> ModelsResponse:
         info = _registry_entry(name)
         if info is not None:
             catalog.append(_model_info(info))
-    described: Any = client if model is None else get_completions_client(engine, model)
+    # Building a client for a model can call the provider, so it is not
+    # done on the event loop.
+    described: Any = (
+        client
+        if model is None
+        else await run_in_threadpool(get_completions_client, engine, model)
+    )
     described_name: Any = getattr(described, "model_name", None)
     tools_engine: str | None = tool_engine(described)
     specs: dict[str, Any] = capability_specs(described, tools_engine)

@@ -6,13 +6,13 @@ A provider code sandbox carried across turns, only by the caller it ran for.
 When a model runs code, the provider keeps the files in a sandbox (a
 container) for later turns, and the conversation's history names it:
 
-- Claude: library 4.15.0 puts a `container_id` key on the assistant message
-  of an unfinished turn, and sends the next request in that sandbox.
+- Claude: library 4.15.0 takes a `container_id` key off the top of an
+  assistant message and sends the next request in that sandbox.
 - OpenAI: the library sends the turn's output items back verbatim. A
   `code_interpreter_call` item carries `container_id`, a hosted `shell_call`
   carries `environment.container_id`, and a file the code wrote is cited
-  with a `container_id`. With an automatic container, OpenAI reuses an
-  active one that an earlier item in the context used.
+  with a `container_file_citation`. With an automatic container, OpenAI
+  reuses an active one that an earlier item in the context used.
 
 Every caller shares this service's provider keys, so any sandbox id works for
 any of them: a caller who sent another caller's id would reach that caller's
@@ -25,22 +25,26 @@ and the id. On the way back in, a `container_id` is kept only when its seal
 verifies for the same caller, and every seal is removed before the history
 reaches the library. One that does not verify is handled by where it sits:
 
-- On a Claude assistant message it is removed, and the next turn starts a
-  fresh sandbox.
-- Anywhere else (an OpenAI item) the history is refused with
-  SandboxIdError. OpenAI needs the id to replay the item, and removing the
-  item can strand the reasoning or output that belongs with it, so there is
-  no safe edit to make.
+- On top of an assistant message it is removed, and the next Claude turn
+  starts a fresh sandbox.
+- In an OpenAI object the history is refused with SandboxIdError. OpenAI
+  needs the id to replay the item, and removing the item can strand the
+  reasoning or output that belongs with it, so there is no safe edit to make.
 
 A deployment with no signing key seals nothing and lets no id out, so its
 Claude turns that ran code start a fresh sandbox on the next one.
 builtin_tools.py refuses OpenAI's sandbox tools on such a deployment, since a
 history without their ids could not be replayed.
 
-Only items the model wrote are read: assistant messages and provider output
-items, at any depth. What the caller wrote (user, system and tool messages,
-tool results, function outputs) is passed on untouched, so a caller's own
-data that happens to use the name `container_id` is never changed.
+Only the places a provider reads a sandbox id from are touched: the top of
+any assistant message, and OpenAI's `code_interpreter_call` and
+`container_file_citation` objects and a `shell_call`'s `environment`, at any
+depth of an entry that is not the caller's own. A plain message the caller
+wrote (user, system, developer, tool) and a tool result are passed on
+untouched. A caller's role on a provider item, or a caller's type on an
+assistant message, does not make it the caller's. A tool call's arguments
+are copied as they are, since the caller's own tools define them: a tool that
+takes a `container_id` keeps it.
 """
 
 import hmac
@@ -61,12 +65,24 @@ _CALLER_ROLES: Final[frozenset[str]] = frozenset(
 _CALLER_TYPES: Final[frozenset[str]] = frozenset(
     {"tool_result", "function_call_output", "custom_tool_call_output"}
 )
+# A caller's plain message: a role with no type, or OpenAI's `message`.
+_PLAIN_TYPES: Final[frozenset[Any]] = frozenset({None, "message"})
+# OpenAI objects whose own `container_id` names a sandbox.
+_SANDBOX_TYPES: Final[frozenset[str]] = frozenset(
+    {"code_interpreter_call", "container_file_citation"}
+)
+_SHELL_CALL: Final[str] = "shell_call"
+_ENVIRONMENT: Final[str] = "environment"
+# Fields that hold a tool call's arguments, as the caller's tool defines them.
+_ARGUMENT_KEYS: Final[frozenset[str]] = frozenset({"input", "args", "arguments"})
 # Keeps a sandbox seal from ever matching a user token's signature.
 _DOMAIN: Final[bytes] = b"ai-api-unified-http sandbox id v1\x00"
 
 logger: Final[logging.Logger] = logging.getLogger(__name__)
 
 Node = dict[str, Any]
+# Applied where a sandbox id sits; told whether it is on an assistant message.
+Action = Callable[[Node, bool], Node]
 
 
 class SandboxIdError(ValueError):
@@ -86,36 +102,50 @@ def _seal(key: bytes, caller: str, container_id: str) -> str:
     return hmac.new(key, message, sha256).hexdigest()
 
 
-def _model_written(item: Any) -> bool:
-    """Whether a history entry is one the model wrote: assistant or output."""
+def _read(item: Any) -> bool:
+    """Whether a history entry is read: anything but the caller's own."""
     if not isinstance(item, dict):
         return False
-    return (
-        item.get("role") not in _CALLER_ROLES and item.get("type") not in _CALLER_TYPES
-    )
+    role: Any = item.get("role")
+    kind: Any = item.get("type")
+    if role in _CALLER_ROLES:
+        return kind not in _PLAIN_TYPES
+    return not (role is None and kind in _CALLER_TYPES)
 
 
-def _rebuilt(value: Any, visit: Callable[[Node, bool], Node], top: bool) -> Any:
-    """A copy of a JSON value with `visit` applied to every object, inside out.
+def _at_sandbox(node: Node, top: bool, action: Action) -> Node:
+    """Apply `action` where a provider reads a sandbox id, and nowhere else."""
+    if top and node.get("role") == _ASSISTANT:
+        return action(node, True)
+    if node.get("type") in _SANDBOX_TYPES:
+        return action(node, False)
+    environment: Any = node.get(_ENVIRONMENT)
+    if node.get("type") == _SHELL_CALL and isinstance(environment, dict):
+        return {**node, _ENVIRONMENT: action(environment, False)}
+    return node
 
-    `visit` is told whether the object is the history entry itself.
+
+def _rebuilt(value: Any, action: Action, top: bool) -> Any:
+    """A copy of a JSON value with `action` applied at its sandbox ids.
+
+    Inside out, so a nested object is handled before the one holding it. A
+    tool call's arguments are copied as they are.
     """
     if isinstance(value, dict):
-        return visit(
-            {key: _rebuilt(inner, visit, False) for key, inner in value.items()},
-            top,
-        )
+        inner: Node = {
+            key: item if key in _ARGUMENT_KEYS else _rebuilt(item, action, False)
+            for key, item in value.items()
+        }
+        return _at_sandbox(inner, top, action)
     if isinstance(value, list):
-        return [_rebuilt(inner, visit, False) for inner in value]
+        return [_rebuilt(item, action, False) for item in value]
     return value
 
 
-def _each_model_item(
-    messages: list[dict[str, Any]], visit: Callable[[Node, bool], Node]
-) -> list[dict[str, Any]]:
-    """The history with `visit` applied throughout the items the model wrote."""
+def _each_entry(messages: list[dict[str, Any]], action: Action) -> list[dict[str, Any]]:
+    """The history with `action` applied in every entry that is read."""
     return [
-        _rebuilt(message, visit, True) if _model_written(message) else message
+        _rebuilt(message, action, True) if _read(message) else message
         for message in messages
     ]
 
@@ -146,7 +176,7 @@ def seal_sandbox_ids(
     """
     keys: list[bytes] = signing_keys()
 
-    def visit(node: Node, top: bool) -> Node:
+    def seal(node: Node, on_assistant: bool) -> Node:
         container_id: str | None = _sandbox_id(node)
         if container_id is None:
             return node
@@ -159,7 +189,7 @@ def seal_sandbox_ids(
             SEAL_KEY: _seal(keys[0], caller, container_id),
         }
 
-    return _each_model_item(messages, visit)
+    return _each_entry(messages, seal)
 
 
 def verified_sandbox_ids(
@@ -172,26 +202,33 @@ def verified_sandbox_ids(
         caller: The label the request is attributed to.
 
     Returns:
-        list[dict[str, Any]]: The history with every seal removed from what
-            the model wrote, and an unverified id removed from a Claude
-            assistant message.
+        list[dict[str, Any]]: The history with every seal removed, and an
+            unverified id removed from the top of an assistant message.
 
     Raises:
-        SandboxIdError: An id anywhere else does not verify for the caller.
+        SandboxIdError: An id in an OpenAI object does not verify for the
+            caller.
     """
     keys: list[bytes] = signing_keys()
 
-    def visit(node: Node, top: bool) -> Node:
-        container_id: str | None = _sandbox_id(node)
-        if container_id is None:
+    def verify(node: Node, on_assistant: bool) -> Node:
+        raw: Any = node.get(CONTAINER_ID_KEY)
+        if raw is None or raw == "":
+            # Names no sandbox; only a stray seal goes.
             return _without(node, SEAL_KEY) if SEAL_KEY in node else node
-        seal: Any = node.get(SEAL_KEY)
         rest: Node = _without(node, CONTAINER_ID_KEY, SEAL_KEY)
-        if isinstance(seal, str) and any(
-            hmac.compare_digest(_seal(key, caller, container_id), seal) for key in keys
+        container_id: str | None = _sandbox_id(node)
+        seal: Any = node.get(SEAL_KEY)
+        if (
+            container_id is not None
+            and isinstance(seal, str)
+            and any(
+                hmac.compare_digest(_seal(key, caller, container_id), seal)
+                for key in keys
+            )
         ):
             return {**rest, CONTAINER_ID_KEY: container_id}
-        if top and node.get("role") == _ASSISTANT:
+        if on_assistant:
             logger.info("dropped a sandbox id the caller was not issued")
             return rest
         raise SandboxIdError(
@@ -200,15 +237,15 @@ def verified_sandbox_ids(
             "it, or start a new conversation."
         )
 
-    return _each_model_item(messages, visit)
+    return _each_entry(messages, verify)
 
 
 def without_sandbox_ids(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """A turn's messages with no sandbox id, for a route that names no caller."""
 
-    def visit(node: Node, top: bool) -> Node:
+    def strip(node: Node, on_assistant: bool) -> Node:
         if CONTAINER_ID_KEY not in node and SEAL_KEY not in node:
             return node
         return _without(node, CONTAINER_ID_KEY, SEAL_KEY)
 
-    return _each_model_item(messages, visit)
+    return _each_entry(messages, strip)

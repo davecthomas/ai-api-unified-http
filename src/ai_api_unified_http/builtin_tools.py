@@ -109,6 +109,9 @@ _SANDBOX_OPTIONS: Final[dict[str, frozenset[str]]] = {
 _SEALED_SANDBOX_KINDS: Final[dict[str, frozenset[str]]] = {
     "openai-responses": frozenset({"code_execution"}),
 }
+_ANY_SEALED_KIND: Final[frozenset[str]] = frozenset().union(
+    *_SEALED_SANDBOX_KINDS.values()
+)
 # Never an option: the provider's tool type is the library's to set.
 _NEVER_OPTIONS: Final[frozenset[str]] = frozenset({"type"})
 # Options that are fields of a request entry rather than keys of `options`.
@@ -343,9 +346,10 @@ def pins_first_model(entries: list[str | BuiltinTool] | None, *, profile: bool) 
 
     The service checks a call against the model that serves it: the
     deployment's policy on a model profile's call, and each tool's options,
-    MCP server and file store everywhere. A fallback chain could move the
-    call to another model, even another engine, that was not checked, and
-    the library sends an option that model's spec does not list on to the
+    MCP server and file store everywhere, and without a signing key the
+    kinds whose sandbox must be sealed. A fallback chain could move the call
+    to another model, even another engine, that was not checked, and the
+    library sends an option that model's spec does not list on to the
     provider unchanged. So such a call runs with no fallback.
 
     Args:
@@ -359,11 +363,21 @@ def pins_first_model(entries: list[str | BuiltinTool] | None, *, profile: bool) 
         return False
     if profile:
         return True
+    if not sandbox_ids_kept() and any(
+        _kind_of(entry) in _ANY_SEALED_KIND for entry in entries
+    ):
+        # The check that refuses it without a signing key needs the engine.
+        return True
     return any(
         isinstance(entry, BuiltinTool)
         and bool(entry.options or entry.server or entry.store)
         for entry in entries
     )
+
+
+def _kind_of(entry: str | BuiltinTool) -> str:
+    """An entry's kind name."""
+    return entry if isinstance(entry, str) else entry.kind
 
 
 def refuse_on_grant(entries: list[str | BuiltinTool] | None, grant: Any) -> None:
@@ -478,7 +492,8 @@ def _require_one_model(client: Any, *, profile: bool) -> None:
         why: str = (
             "a model profile's call"
             if profile
-            else "a call whose tools set options, server or store"
+            else "a call whose tools set options, server or store, or that "
+            "needs a sealed sandbox,"
         )
         raise _bad(
             f"{why} is checked against the one model that serves it, so it "

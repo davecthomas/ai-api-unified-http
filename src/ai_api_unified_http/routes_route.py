@@ -62,8 +62,12 @@ def _router_config(document: dict[str, Any]) -> AIRouterConfig:
     return config
 
 
-# The provider_options key that names a provider sandbox.
-_SANDBOX_OPTION: Final[str] = "container"
+# The provider_options keys that name a provider sandbox: Claude's and
+# code_execution's `container`, OpenAI's `container_id`, and a hosted shell's
+# `environment`.
+_SANDBOX_OPTIONS: Final[frozenset[str]] = frozenset(
+    {"container", "container_id", "environment"}
+)
 
 
 def _names_sandbox(value: Any) -> bool:
@@ -74,7 +78,7 @@ def _names_sandbox(value: Any) -> bool:
     """
     if isinstance(value, dict):
         return any(
-            key == _SANDBOX_OPTION or _names_sandbox(inner)
+            key in _SANDBOX_OPTIONS or _names_sandbox(inner)
             for key, inner in value.items()
         )
     if isinstance(value, list):
@@ -117,7 +121,10 @@ async def route(http_request: Request, request: RouteRequest) -> RouteResponse:
         # provider key is shared: another caller's id would reach its files.
         raise HTTPException(
             status_code=400,
-            detail="provider_options cannot name a provider sandbox (container).",
+            detail=(
+                "provider_options cannot name a provider sandbox (container, "
+                "container_id or environment)."
+            ),
         )
     config: AIRouterConfig = _router_config(request.router)
     scope: ProfileScope | None = await _profile_scope(http_request, None)
