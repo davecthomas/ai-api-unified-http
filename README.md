@@ -1179,8 +1179,9 @@ report there, not the turn's summed `usage`.
 
 **OpenAI keeps nothing.** From 2.3.0 (library 4.17.0) every OpenAI call is
 sent with `store: false`, so OpenAI does not keep it for later retrieval;
-before, it kept Responses API calls for 30 days. The service never reads a
-call back by id.
+before, it kept Responses API calls for 30 days. A conversation's history
+still works: OpenAI returns a reasoning model's reasoning encrypted, and the
+next turn sends it back, so nothing has to be looked up by id.
 
 A buffered `/v1/completions` call reports `usage` and `usd_cost` too, from the
 envelope the library's `send_prompt_with_result` returns (3.16.0). A stream's
