@@ -1,4 +1,4 @@
-# ai-api-unified-http 2.2.0
+# ai-api-unified-http 2.3.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -566,7 +566,8 @@ curl -H "Authorization: Bearer $KEY" \
 {
   "from": "2026-11-01", "to": "2026-11-30", "group_by": "team", "currency": "USD",
   "total": {"usd": "412.18", "requests": 18234, "failed": 41,
-            "unpriced_requests": 0, "input_tokens": 9123456, "output_tokens": 812345},
+            "unpriced_requests": 0, "estimated_requests": 3,
+            "input_tokens": 9123456, "output_tokens": 812345},
   "groups": [{"key": "search", "usd": "301.02", "requests": 12011, ...}]
 }
 ```
@@ -581,7 +582,11 @@ curl -H "Authorization: Bearer $KEY" \
   key in `HTTP_ADMIN_KEYS` opens this route too and sees every key.
 - **What is counted.** Each request is counted once, from its
   `ai_api_request_cost` event. A request the library could not fully price
-  counts its priced part and adds to `unpriced_requests`.
+  counts its priced part and adds to `unpriced_requests`. From 2.3.0
+  (library 4.17.0) a request with a call priced from estimated tokens, a
+  stream its caller left before OpenAI or Bedrock reported usage, adds to
+  `estimated_requests`; its cost is in `usd`. Days counted before 2.3.0 show
+  0 there.
 - **Durability.** Counters are written from an in-process queue once a
   second, so the request path never waits on Redis. If Redis fails, that batch
   is dropped and logged as `cost_rollup.dropped`; the JSONL sink still has
@@ -1159,7 +1164,23 @@ one-hour cache costs more to fill than a five-minute one. `usage` reports
 `cached_input_tokens`, `cache_write_5m_tokens`, and `cache_write_1h_tokens`
 separately, `usd_cost` prices all three, and `/v1/models` publishes the rates.
 A caller warming a large cache would otherwise see a figure understated by
-orders of magnitude rather than slightly.
+orders of magnitude rather than slightly. From 2.3.0 (library 4.17.0) OpenAI's
+own cache writes, from GPT-5.6 on, are reported as `cache_write_30m_tokens`
+and `cache_write_12h_tokens` and priced at their rates
+(`cache_write_30m_per_1m`, `cache_write_12h_per_1m`). Unlike Anthropic's
+writes, they are already counted in `input_tokens`.
+
+**Long prompts cost more on some models.** From 2.3.0 a request above a
+model's long-prompt threshold is priced at the provider's higher rate: Claude
+Haiku 5.5 above 100K prompt tokens, Gemini 3.1 Pro above 200K, and OpenAI
+from GPT-5.4 above 272K (not mini or nano). A turn the library resumed is
+several requests, each priced alone, so `usd_cost` follows the request cost
+report there, not the turn's summed `usage`.
+
+**OpenAI keeps nothing.** From 2.3.0 (library 4.17.0) every OpenAI call is
+sent with `store: false`, so OpenAI does not keep it for later retrieval;
+before, it kept Responses API calls for 30 days. The service never reads a
+call back by id.
 
 A buffered `/v1/completions` call reports `usage` and `usd_cost` too, from the
 envelope the library's `send_prompt_with_result` returns (3.16.0). A stream's
@@ -1450,6 +1471,17 @@ curl -X POST "$BASE/v1/images" -H "Authorization: Bearer $KEY" \
 curl "$BASE/v1/artifacts/<id>/content" -H "Authorization: Bearer $KEY" -o out.png
 ```
 
+The shipped `config/models.json` generates images with `gemini-nano-banana-3`
+and video with `gemini-omni-1.2-flash` (from 2.3.0, library 4.17.0). Google
+retired the models it named before, `imagen-4.0-ultra-generate-001` on
+2026-08-17 and `veo-3.1-lite-generate-preview` on 2026-10-22, and a client for
+a retired model is refused when it is built.
+
+Gemini Omni Flash makes one video of 3 to 15 seconds per job and refuses
+`seed`. A job that asks for something the model refuses fails before
+anything is billed, and its `error` says what was refused. The Veo models
+need Vertex AI, which the shipped config does not use.
+
 Video takes minutes, which is longer than a request should live, so it is a job:
 
 ```bash
@@ -1618,11 +1650,12 @@ data: {"text": "The contract renews yearly.", "tool_calls": [], "finish_reason":
   piece, not the whole answer. The service's own request limit (900 seconds
   on Cloud Run) caps the whole.
 - A turn the client stops reading is metered with the tokens reported so
-  far. OpenAI and Bedrock report them only at the end, so such a turn shows
-  no tokens there, although the provider bills what it read and wrote. From
-  2.2.0 each such turn logs a warning ("stopped before its final event")
-  naming the caller and engine, so the spend the cost events miss can be
-  found.
+  far. OpenAI and Bedrock report them only at the end. In 2.2.0 such a turn
+  showed no cost there; from 2.3.0 (library 4.17.0) its tokens are estimated
+  from the text sent and received, and its cost event says
+  `estimated: true` and adds to `estimated_requests` in
+  `/v1/costs/summary`. Each such turn also logs a warning ("stopped before
+  its final event") naming the caller and engine.
 - On Bedrock a streamed turn calls ConverseStream, which needs the
   `bedrock:InvokeModelWithResponseStream` permission; a streamed completion
   already did.

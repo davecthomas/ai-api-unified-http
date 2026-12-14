@@ -2164,6 +2164,12 @@
       "CostCounters": {
         "description": "Spend and counts for a set of requests. Money is a decimal string.",
         "properties": {
+          "estimated_requests": {
+            "default": 0,
+            "description": "Requests with at least one call priced from estimated tokens: a stream its caller left before the provider reported usage.",
+            "title": "Estimated Requests",
+            "type": "integer"
+          },
           "failed": {
             "title": "Failed",
             "type": "integer"
@@ -2203,6 +2209,12 @@
       },
       "CostGroup": {
         "properties": {
+          "estimated_requests": {
+            "default": 0,
+            "description": "Requests with at least one call priced from estimated tokens: a stream its caller left before the provider reported usage.",
+            "title": "Estimated Requests",
+            "type": "integer"
+          },
           "failed": {
             "title": "Failed",
             "type": "integer"
@@ -4886,6 +4898,17 @@
       "TokenRates": {
         "description": "Per-million-token prices.\n\nSerialized as strings, not floats. These are decimal money values, and\nbinary floating point cannot represent them exactly \u2014 a rate of 0.075\nbecoming 0.07499999999999999 in JSON would be wrong in a field callers may\nuse to compute or display cost.",
         "properties": {
+          "cache_write_12h_per_1m": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Write 12H Per 1M"
+          },
           "cache_write_1h_per_1m": {
             "anyOf": [
               {
@@ -4896,6 +4919,17 @@
               }
             ],
             "title": "Cache Write 1H Per 1M"
+          },
+          "cache_write_30m_per_1m": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Write 30M Per 1M"
           },
           "cache_write_5m_per_1m": {
             "anyOf": [
@@ -4944,6 +4978,18 @@
       "TokenUsage": {
         "description": "Token counts for one call, as the provider reported them.\n\nEvery field is optional because not every provider reports every count,\nand the library passes through what it was given rather than inventing\nzeros that would read as measured values.",
         "properties": {
+          "cache_write_12h_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "OpenAI: tokens written to a 12-hour prompt cache, billed further above it. Already counted in input_tokens.",
+            "title": "Cache Write 12H Tokens"
+          },
           "cache_write_1h_tokens": {
             "anyOf": [
               {
@@ -4955,6 +5001,18 @@
             ],
             "description": "Tokens written to a one-hour cache, billed further above it.",
             "title": "Cache Write 1H Tokens"
+          },
+          "cache_write_30m_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "OpenAI: tokens written to a 30-minute prompt cache, billed above the input rate. Already counted in input_tokens.",
+            "title": "Cache Write 30M Tokens"
           },
           "cache_write_5m_tokens": {
             "anyOf": [
@@ -6009,7 +6067,7 @@
   "info": {
     "description": "HTTP interface to the ai-api-unified Python library. Breaking API changes bump the URI version (/v1 -> /v2); the service itself follows semantic versioning independently.",
     "title": "ai-api-unified-http",
-    "version": "2.2.0"
+    "version": "2.3.0"
   },
   "openapi": "3.1.0",
   "paths": {

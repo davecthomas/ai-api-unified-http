@@ -60,6 +60,8 @@ def _priced_client(
         cached_input_tokens: int = 0,
         cache_write_5m_tokens: int = 0,
         cache_write_1h_tokens: int = 0,
+        cache_write_30m_tokens: int = 0,
+        cache_write_12h_tokens: int = 0,
     ) -> Decimal:
         per_million = Decimal(1_000_000)
         cost = Decimal(input_tokens) * Decimal(input_rate) / per_million
@@ -70,6 +72,13 @@ def _priced_client(
         # the fake bills them the way the library does.
         cost += Decimal(cache_write_5m_tokens) * Decimal("1.25") / per_million
         cost += Decimal(cache_write_1h_tokens) * Decimal("2.00") / per_million
+        # OpenAI's writes (library 4.17.0): 1.25x and 2.5x the input rate.
+        cost += (
+            Decimal(cache_write_30m_tokens) * Decimal(input_rate) * Decimal("1.25")
+        ) / per_million
+        cost += (
+            Decimal(cache_write_12h_tokens) * Decimal(input_rate) * Decimal("2.5")
+        ) / per_million
         return cost
 
     pricing = SimpleNamespace(
@@ -251,6 +260,72 @@ class TestCostOnResponses:
         body = response.json()
         assert body["usd_cost"] is None
         assert body["usd_cost"] != "0"
+
+
+class TestOpenAICacheWrites:
+    """Library 4.17.0 reports OpenAI's prompt-cache writes. Unlike Anthropic's,
+    they are already counted in input_tokens, so they come out of the plain
+    input before being priced at their own rate."""
+
+    def test_a_write_is_priced_once_at_its_own_rate(self) -> None:
+        usage = SimpleNamespace(
+            input_tokens=1_000_000,
+            output_tokens=0,
+            cached_input_tokens=0,
+            cache_write_30m_tokens=200_000,
+            cache_write_12h_tokens=100_000,
+            total_tokens=1_000_000,
+        )
+        # 700K plain at $3/1M = 2.1; 200K at 3.75 = 0.75; 100K at 7.5 = 0.75.
+        assert Decimal(_usd_cost(_priced_client(), usage)) == Decimal("3.6")
+
+
+class TestPricedPerRequest:
+    """Library 4.17.0 picks a long-prompt rate from the counts it is given. A
+    resumed turn's usage sums its requests, so the cost comes from the
+    report, which prices each request alone."""
+
+    @staticmethod
+    def _item(usd: str, *, served: bool, fee: str | None = None) -> SimpleNamespace:
+        return SimpleNamespace(
+            served=served,
+            usd_cost=Decimal(usd),
+            builtin_tool_usd=Decimal(fee) if fee is not None else None,
+        )
+
+    def test_a_resumed_turn_is_the_sum_of_its_served_requests(self) -> None:
+        result = SimpleNamespace(
+            cache_hit=False,
+            cost=SimpleNamespace(
+                calls=[
+                    self._item("0.30", served=False),  # a discarded attempt
+                    self._item("0.40", served=True, fee="0.01"),
+                    self._item("0.50", served=True),
+                ]
+            ),
+        )
+        # The summed usage would price differently; the report wins, and the
+        # tool fee is left for with_builtin_fee to add once.
+        assert _usd_cost(_priced_client(), USAGE, result) == "0.89"
+
+    def test_an_unpriced_served_request_falls_back_to_the_usage(self) -> None:
+        result = SimpleNamespace(
+            cache_hit=False,
+            cost=SimpleNamespace(
+                calls=[
+                    SimpleNamespace(served=True, usd_cost=None, builtin_tool_usd=None)
+                ]
+            ),
+        )
+        assert _usd_cost(_priced_client(), USAGE, result) == "0.0105"
+
+    def test_a_model_with_no_rates_stays_unpriced(self) -> None:
+        result = SimpleNamespace(
+            cache_hit=False,
+            cost=SimpleNamespace(calls=[self._item("0.40", served=True)]),
+        )
+        client = MagicMock(capabilities=SimpleNamespace(pricing=None))
+        assert _usd_cost(client, USAGE, result) is None
 
 
 class TestEmbeddingsInputType:

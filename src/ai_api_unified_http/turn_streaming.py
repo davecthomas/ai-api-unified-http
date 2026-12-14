@@ -15,9 +15,9 @@ Three things a streamed turn needs that a buffered one does not:
   response. The pending read is cancelled with it, which closes the library's
   stream, and the library shuts the provider's connection down (4.0.0), so a
   stalled provider is not left holding a socket and a worker thread.
-  OpenAI and Bedrock report a turn's tokens only at its end, so a turn closed
-  early is metered with none: `log_closed_early` records it, so the spend
-  the cost events miss is visible.
+  OpenAI and Bedrock report a turn's tokens only at its end. From library
+  4.17.0 a turn closed before then is metered from estimated tokens and
+  marked `estimated`; `log_closed_early` names its caller as well.
 - **What cannot stream.** The library runs no output guardrail checks on a
   stream, so a deployment that checks output answers stream requests on the
   buffered path, checked, and sends the result as one piece. A run grant's
@@ -49,16 +49,16 @@ logger: Final[logging.Logger] = logging.getLogger(__name__)
 def log_closed_early(what: str, engine: str | None, chunks: int) -> None:
     """Record a stream the client closed before its final event.
 
-    Library 4.16.0 meters such a call with the tokens reported so far, and
-    OpenAI and Bedrock report them only at the end, so its cost events show
-    nothing although the provider bills what it read and wrote. This line
-    names the caller so the gap can be found and attributed.
+    OpenAI and Bedrock report a stream's tokens only at its end. From library
+    4.17.0 such a call is metered from tokens estimated from the text sent
+    and received, and its cost event says `estimated: true`. This line names
+    the caller so an estimate can be traced to who caused it.
     """
     caller: Any = getattr(get_observability_context(), "caller_id", None)
     logger.warning(
         "%s stopped before its final event, most likely closed by the client: "
-        "caller=%s engine=%s chunks=%s; on OpenAI and Bedrock its cost is not "
-        "recorded",
+        "caller=%s engine=%s chunks=%s; on OpenAI and Bedrock its cost is "
+        "estimated",
         what,
         caller,
         engine,

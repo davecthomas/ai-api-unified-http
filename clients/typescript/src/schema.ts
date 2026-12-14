@@ -1912,6 +1912,12 @@ export interface components {
          * @description Spend and counts for a set of requests. Money is a decimal string.
          */
         CostCounters: {
+            /**
+             * Estimated Requests
+             * @description Requests with at least one call priced from estimated tokens: a stream its caller left before the provider reported usage.
+             * @default 0
+             */
+            estimated_requests: number;
             /** Failed */
             failed: number;
             /** Input Tokens */
@@ -1930,6 +1936,12 @@ export interface components {
         };
         /** CostGroup */
         CostGroup: {
+            /**
+             * Estimated Requests
+             * @description Requests with at least one call priced from estimated tokens: a stream its caller left before the provider reported usage.
+             * @default 0
+             */
+            estimated_requests: number;
             /** Failed */
             failed: number;
             /** Input Tokens */
@@ -3147,8 +3159,12 @@ export interface components {
          *     use to compute or display cost.
          */
         TokenRates: {
+            /** Cache Write 12H Per 1M */
+            cache_write_12h_per_1m?: string | null;
             /** Cache Write 1H Per 1M */
             cache_write_1h_per_1m?: string | null;
+            /** Cache Write 30M Per 1M */
+            cache_write_30m_per_1m?: string | null;
             /** Cache Write 5M Per 1M */
             cache_write_5m_per_1m?: string | null;
             /** Cached Input Per 1M */
@@ -3168,10 +3184,20 @@ export interface components {
          */
         TokenUsage: {
             /**
+             * Cache Write 12H Tokens
+             * @description OpenAI: tokens written to a 12-hour prompt cache, billed further above it. Already counted in input_tokens.
+             */
+            cache_write_12h_tokens?: number | null;
+            /**
              * Cache Write 1H Tokens
              * @description Tokens written to a one-hour cache, billed further above it.
              */
             cache_write_1h_tokens?: number | null;
+            /**
+             * Cache Write 30M Tokens
+             * @description OpenAI: tokens written to a 30-minute prompt cache, billed above the input rate. Already counted in input_tokens.
+             */
+            cache_write_30m_tokens?: number | null;
             /**
              * Cache Write 5M Tokens
              * @description Tokens written to a five-minute cache, billed above the input rate.

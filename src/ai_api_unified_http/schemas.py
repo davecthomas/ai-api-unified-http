@@ -604,6 +604,20 @@ class TokenUsage(BaseModel):
         default=None,
         description="Tokens written to a one-hour cache, billed further above it.",
     )
+    cache_write_30m_tokens: int | None = Field(
+        default=None,
+        description=(
+            "OpenAI: tokens written to a 30-minute prompt cache, billed above "
+            "the input rate. Already counted in input_tokens."
+        ),
+    )
+    cache_write_12h_tokens: int | None = Field(
+        default=None,
+        description=(
+            "OpenAI: tokens written to a 12-hour prompt cache, billed further "
+            "above it. Already counted in input_tokens."
+        ),
+    )
     total_tokens: int | None = None
 
 
@@ -1197,6 +1211,8 @@ class TokenRates(BaseModel):
     cached_input_per_1m: str | None = None
     cache_write_5m_per_1m: str | None = None
     cache_write_1h_per_1m: str | None = None
+    cache_write_30m_per_1m: str | None = None
+    cache_write_12h_per_1m: str | None = None
 
 
 class ModelPricing(BaseModel):
@@ -2307,6 +2323,13 @@ class CostCounters(BaseModel):
     failed: int
     unpriced_requests: int = Field(
         description="Requests with at least one call the library could not price."
+    )
+    estimated_requests: int = Field(
+        default=0,
+        description=(
+            "Requests with at least one call priced from estimated tokens: a "
+            "stream its caller left before the provider reported usage."
+        ),
     )
     input_tokens: int
     output_tokens: int
