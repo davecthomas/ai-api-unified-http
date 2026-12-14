@@ -77,6 +77,20 @@ logger: Final[logging.Logger] = logging.getLogger(__name__)
 _ENV_VAR_PATTERN: Final[re.Pattern[str]] = re.compile(r"\b([A-Z][A-Z0-9_]{4,})\b")
 
 
+class ModelRetiredError(ValueError):
+    """A model the caller named that its provider has withdrawn.
+
+    From library 4.16.1 a retired model is refused when its client is built,
+    and the library's message names the replacement. The caller chose it, so
+    it is theirs to change: a 400, where a retired model the deployment's own
+    config names stays the deployment's 503.
+    """
+
+    def __init__(self, message: str, *, engine: str | None) -> None:
+        super().__init__(message)
+        self.engine: str | None = engine
+
+
 class ProviderNotConfiguredError(RuntimeError):
     """Raised when a provider client cannot be built from the environment.
 
@@ -645,6 +659,18 @@ async def handle_configuration_error(request: Request, exc: Exception) -> JSONRe
     )
 
 
+async def handle_model_retired(request: Request, exc: Exception) -> JSONResponse:
+    """Map a caller's retired model onto 400 naming its replacement."""
+    assert isinstance(exc, ModelRetiredError)
+    logger.info("refusing a retired model: %s", exc)
+    return _error_response(
+        status_code=400,
+        error_code="model_retired",
+        detail=str(exc),
+        engine=exc.engine,
+    )
+
+
 async def handle_provider_not_configured(
     request: Request, exc: Exception
 ) -> JSONResponse:
@@ -742,6 +768,7 @@ def has_own_handler(error: BaseException) -> bool:
 # walks the MRO, so the subclasses must be registered before their bases.
 EXCEPTION_HANDLERS: Final[list[tuple[type[Exception], object]]] = [
     (InvalidTagsError, handle_invalid_tags),
+    (ModelRetiredError, handle_model_retired),
     (AiModelDeniedError, handle_model_denied),
     (AiBuiltinToolDeniedError, handle_builtin_tool_denied),
     (AiProviderRefusalError, handle_provider_refusal),

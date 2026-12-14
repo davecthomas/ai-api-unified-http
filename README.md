@@ -1402,6 +1402,13 @@ response is a 400 `provider_rejected_request`. Under a model profile either
 case is a 424 `profile_client_unavailable`. An unlisted model has no price, so
 `usd_cost` is null and a run grant refuses it.
 
+**A retired model.** From 2.3.0 (ai-api-unified 4.17.0, with 4.16.1) the
+library refuses a model its provider has withdrawn, such as `gpt-5` or
+`claude-sonnet-4-5`, when its client is built, before any call. A model the
+request named answers 400 `model_retired`, and `detail` names the
+replacement. A retired model the deployment's own config names is the
+deployment's to fix: 503 `provider_not_configured`.
+
 **An engine with no model.** From 1.45.3 (ai-api-unified 4.11.1) a request
 that names an engine but no model gets that engine's own default model,
 never the configured model of another engine. `azure-openai` and
@@ -1483,7 +1490,9 @@ whatever is asked, so from 2.3.0 each artifact's `mime_type` (and the
 format is used only for bytes of no known image type.
 
 Gemini Omni Flash makes one video of 3 to 15 seconds per job and refuses
-`seed`. A job that asks for something the model refuses fails before
+`seed`. The library asks Google to keep each Omni request (`store: true` on
+Google's Interactions API), so Google holds the prompt and the video for
+that API's retention period. A job that asks for something the model refuses fails before
 anything is billed, and its `error` says what was refused. The Veo models
 need Vertex AI, which the shipped config does not use.
 
