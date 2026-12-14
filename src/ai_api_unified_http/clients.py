@@ -49,9 +49,17 @@ from ai_api_unified.ai_provider_exceptions import (
 from ai_api_unified.completions.ai_fallback_completions import (
     parse_fallback_candidates,
 )
+from ai_api_unified.pricing.pricing_registry import (
+    PROVIDER_ANTHROPIC,
+    PROVIDER_BEDROCK,
+    PROVIDER_GOOGLE,
+    PROVIDER_OPENAI,
+    ModelLifecycleStatus,
+    get_model_info,
+)
 from ai_api_unified.util.env_settings import EnvSettings
 
-from .errors import ProviderNotConfiguredError, missing_variable_from
+from .errors import ModelRetiredError, ProviderNotConfiguredError, missing_variable_from
 from .fallback import AUTO_ENGINE, configured_fallbacks
 
 # The library setting that holds the router, filled from models.json's
@@ -794,7 +802,11 @@ def _build(factory: Any, engine: str, **kwargs: Any) -> Any:
         # keys over plaintext). The message already names the field and the
         # fix, so no variable is lifted from it: the first upper-case word
         # there is often the deprecated environment key, and "set it" would
-        # be the wrong advice for a value that is set and wrong.
+        # be the wrong advice for a value that is set and wrong. A retired
+        # model the caller named is the caller's to change (a 400).
+        requested: str | None = _requested_model(kwargs)
+        if requested and _is_retired(requested):
+            raise ModelRetiredError(str(error), engine=engine) from error
         raise ProviderNotConfiguredError(
             str(error), engine=engine, missing_variable=None
         ) from error
@@ -840,6 +852,23 @@ def _model_required_types() -> tuple[type[BaseException], ...]:
 def _requested_engine(kwargs: dict[str, Any]) -> bool:
     """Whether a client build was asked for an engine by name."""
     return any(kwargs.get(name) for name in _ENGINE_ARGUMENTS)
+
+
+_LIFECYCLE_PROVIDERS: Final[tuple[str, ...]] = (
+    PROVIDER_ANTHROPIC,
+    PROVIDER_OPENAI,
+    PROVIDER_GOOGLE,
+    PROVIDER_BEDROCK,
+)
+
+
+def _is_retired(model: str) -> bool:
+    """Whether the library's catalog lists a model as retired at a provider."""
+    return any(
+        (info := get_model_info(provider, model)) is not None
+        and info.status is ModelLifecycleStatus.RETIRED
+        for provider in _LIFECYCLE_PROVIDERS
+    )
 
 
 def _requested_model(kwargs: dict[str, Any]) -> str | None:

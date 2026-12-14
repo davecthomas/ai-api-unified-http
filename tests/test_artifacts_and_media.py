@@ -375,9 +375,9 @@ class TestImages:
         fetched = client.get(body["artifacts"][0]["url_path"], headers=_auth())
         assert fetched.content == PNG
 
-    def test_the_requested_format_decides_the_served_type(
-        self, client: TestClient, store
-    ) -> None:
+    def test_the_bytes_decide_the_served_type(self, client: TestClient, store) -> None:
+        # Gemini's image models ignore image_format and answer in PNG or
+        # JPEG; labelling PNG bytes image/webp would break a client's decoder.
         fake = MagicMock()
         fake.generate_images = MagicMock(return_value=[PNG])
         with patch(
@@ -388,7 +388,35 @@ class TestImages:
                 json={"prompt": "a cat", "image_format": "webp"},
                 headers=_auth(),
             ).json()
+        assert body["artifacts"][0]["mime_type"] == "image/png"
+
+    def test_bytes_with_no_known_signature_take_the_requested_type(
+        self, client: TestClient, store
+    ) -> None:
+        fake = MagicMock()
+        fake.generate_images = MagicMock(return_value=[b"not a known image"])
+        with patch(
+            "ai_api_unified_http.routes_v1.get_images_client", return_value=fake
+        ):
+            body = client.post(
+                "/v1/images",
+                json={"prompt": "a cat", "image_format": "webp"},
+                headers=_auth(),
+            ).json()
         assert body["artifacts"][0]["mime_type"] == "image/webp"
+
+    @pytest.mark.parametrize(
+        ("blob", "mime_type"),
+        [
+            (b"\xff\xd8\xff\xe0rest", "image/jpeg"),
+            (b"RIFF\x00\x00\x00\x00WEBPVP8 ", "image/webp"),
+            (b"GIF89a....", "image/gif"),
+        ],
+    )
+    def test_each_signature_is_read(self, blob: bytes, mime_type: str) -> None:
+        from ai_api_unified_http.routes_v1 import _image_mime_type
+
+        assert _image_mime_type(blob) == mime_type
 
     def test_too_many_images_is_refused(self, client: TestClient, store) -> None:
         response = client.post(

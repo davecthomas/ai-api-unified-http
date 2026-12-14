@@ -57,6 +57,7 @@ _COUNTER_FIELDS: Final[tuple[str, ...]] = (
     "requests",
     "failed",
     "unpriced_requests",
+    "estimated_requests",
     "input_tokens",
     "output_tokens",
 )
@@ -81,6 +82,7 @@ class RollupEntry:
     unpriced: bool
     input_tokens: int
     output_tokens: int
+    estimated: bool = False
 
     def combination(self) -> str:
         """The dimension values, as the member stored in the day's set."""
@@ -142,6 +144,7 @@ def entry_from_fields(fields: dict[str, Any]) -> RollupEntry | None:
         unpriced=_int(fields.get("unpriced_calls")) > 0,
         input_tokens=input_tokens,
         output_tokens=output_tokens,
+        estimated=_int(fields.get("estimated_calls")) > 0,
     )
 
 
@@ -177,6 +180,7 @@ class CostRollupStore:
                 pipe.hincrby(hash_key, "requests", 1)
                 pipe.hincrby(hash_key, "failed", int(entry.failed))
                 pipe.hincrby(hash_key, "unpriced_requests", int(entry.unpriced))
+                pipe.hincrby(hash_key, "estimated_requests", int(entry.estimated))
                 pipe.hincrby(hash_key, "input_tokens", entry.input_tokens)
                 pipe.hincrby(hash_key, "output_tokens", entry.output_tokens)
                 pipe.expire(hash_key, self._retention_seconds)

@@ -140,6 +140,17 @@ class TestEntries:
         )
         assert entry is not None and entry.day == "2026-12-01"
 
+    def test_an_estimated_request_is_flagged(self) -> None:
+        # Library 4.17.0: a stream left early is priced from estimated tokens.
+        entry = entry_from_fields(
+            {
+                "event": "ai_api_request_cost",
+                **_request_event("tests", None, "1"),
+                "estimated_calls": 1,
+            }
+        )
+        assert entry is not None and entry.estimated
+
     def test_call_events_are_not_counted(self) -> None:
         assert entry_from_fields({"event": "ai_api_call_cost", "usd_cost": "1"}) is None
 

@@ -795,7 +795,12 @@ def _apply_user(http_request: Request, user: str | None) -> None:
 
 
 def openai_usage(usage: Any) -> dict[str, Any]:
-    """OpenAI's usage object from the library's token usage."""
+    """OpenAI's usage object from the library's token usage.
+
+    Anthropic's 5m and 1h cache writes are counted outside input_tokens and
+    are added back. OpenAI's 30m and 12h writes (library 4.17.0) are already
+    inside it, so they are not.
+    """
     cache_writes: int = (getattr(usage, "cache_write_5m_tokens", None) or 0) + (
         getattr(usage, "cache_write_1h_tokens", None) or 0
     )
@@ -1111,7 +1116,7 @@ async def chat_completions(
 
     route: ServedRoute = served_route_of_result(client, engine, model, result)
     usd_cost: str | None = _usd_cost(
-        _pricing_client(client, route, scope), result.usage
+        _pricing_client(client, route, scope), result.usage, result
     )
     if bool(getattr(result, "cache_hit", False)):
         usd_cost = "0"
@@ -1384,7 +1389,9 @@ def _turn_end_chunks(
         # A routed request asked for no model; its closing chunks name the
         # one that answered, as the buffered response does.
         model_id = _model_id(route.engine, route.model)
-    usd_cost: str | None = _usd_cost(_pricing_client(client, route, scope), turn.usage)
+    usd_cost: str | None = _usd_cost(
+        _pricing_client(client, route, scope), turn.usage, turn
+    )
     outcome: dict[str, Any] = _outcome(
         route, {**outcome_fields(turn), "usd_cost": usd_cost}
     )

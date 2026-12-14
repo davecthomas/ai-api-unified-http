@@ -173,6 +173,68 @@ def test_a_configuration_value_error_names_no_variable_to_set() -> None:
     assert clients.pool_sizes()["completions"] == 0
 
 
+def test_a_retired_model_the_caller_named_is_their_400() -> None:
+    # Library 4.16.1 refuses a retired model when its client is built. A
+    # caller that named one can change it; the deployment is not broken.
+    from ai_api_unified import AiProviderConfigurationValueError
+
+    from ai_api_unified_http.errors import ModelRetiredError
+
+    retired = AiProviderConfigurationValueError(
+        "Model 'gpt-5' (openai) is retired; withdrawn on 2026-12-11; use "
+        "'gpt-6.2-sol' instead. (building the completions client for engine "
+        "'openai')"
+    )
+    with (
+        patch(
+            "ai_api_unified_http.clients.AIFactory.get_ai_completions_client",
+            side_effect=retired,
+        ),
+        pytest.raises(ModelRetiredError) as caught,
+    ):
+        clients.get_completions_client("openai", "gpt-5")
+
+    assert "gpt-6.2-sol" in str(caught.value)
+    assert caught.value.engine == "openai"
+
+
+def test_a_retired_default_stays_the_deployments_503() -> None:
+    from ai_api_unified import AiProviderConfigurationValueError
+
+    from ai_api_unified_http.errors import ProviderNotConfiguredError
+
+    retired = AiProviderConfigurationValueError(
+        "Model 'veo-3.1-lite-generate-preview' (google) is retired."
+    )
+    with (
+        patch(
+            "ai_api_unified_http.clients.AIFactory.get_ai_completions_client",
+            side_effect=retired,
+        ),
+        pytest.raises(ProviderNotConfiguredError),
+    ):
+        clients.get_completions_client("openai", None)
+
+
+def test_a_retired_model_answers_400_model_retired() -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from ai_api_unified_http.errors import EXCEPTION_HANDLERS, ModelRetiredError
+
+    app = FastAPI()
+    for kind, handler in EXCEPTION_HANDLERS:
+        app.add_exception_handler(kind, handler)
+
+    @app.get("/boom")
+    def boom() -> None:
+        raise ModelRetiredError("Model 'gpt-5' (openai) is retired.", engine="openai")
+
+    body = TestClient(app).get("/boom")
+    assert body.status_code == 400
+    assert body.json()["error"] == "model_retired"
+
+
 def test_a_missing_key_still_names_the_variable() -> None:
     # The SDKs' own missing-key ValueError is not the library's new type,
     # and its variable name is the fix.

@@ -779,7 +779,7 @@ class TestARealEngineFailureIsCharged:
         )
         engine: Any = AIFactory.get_ai_completions_client(
             completions_engine="claude",
-            model_name="claude-sonnet-4-5",
+            model_name="claude-sonnet-5-5",
             api_keys={"anthropic": "sk-test"},
             credential_id="t",
         )

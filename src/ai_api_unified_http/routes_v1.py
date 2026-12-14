@@ -676,7 +676,7 @@ def _document_completion_response(
         **{
             "usage": _usage(turn.usage),
             "usd_cost": with_builtin_fee(
-                _usd_cost(_pricing_client(client, route, scope), turn.usage),
+                _usd_cost(_pricing_client(client, route, scope), turn.usage, turn),
                 tool_fields,
             ),
             **tool_fields,
@@ -700,6 +700,8 @@ def _usage(usage: Any) -> TokenUsage:
         cached_input_tokens=usage.cached_input_tokens,
         cache_write_5m_tokens=getattr(usage, "cache_write_5m_tokens", None),
         cache_write_1h_tokens=getattr(usage, "cache_write_1h_tokens", None),
+        cache_write_30m_tokens=getattr(usage, "cache_write_30m_tokens", None),
+        cache_write_12h_tokens=getattr(usage, "cache_write_12h_tokens", None),
         total_tokens=usage.total_tokens,
     )
 
@@ -762,7 +764,43 @@ def _temperature_field(result: Any) -> dict[str, Any]:
     }
 
 
-def _usd_cost(client: Any, usage: Any) -> str | None:
+def _served_token_cost(result: Any) -> Decimal | None:
+    """The token cost of the calls that made a result's answer, or None.
+
+    Library 4.17.0 prices a request above a long-prompt threshold (Claude
+    Haiku 5.5 above 100K prompt tokens, Gemini 3.1 Pro above 200K, OpenAI
+    from GPT-5.4 above 272K) at a higher rate, and decides that from the
+    counts it is given, so it must price one provider request at a time. A
+    turn the library resumed (a paused Claude turn) is several requests, and
+    its usage is their sum, which can pass a threshold no single request
+    did. The cost report prices each request alone and marks every request
+    of the answer served, so their sum is the answer's cost. The built-in
+    tool fee in each is taken out: with_builtin_fee adds it once.
+
+    Returns:
+        Decimal | None: The sum, or None when there is no report (a test
+            double, a cache hit) or a served call has no price.
+    """
+    if result is None or getattr(result, "cache_hit", False) is True:
+        return None
+    calls: Any = getattr(getattr(result, "cost", None), "calls", None)
+    if not isinstance(calls, list):
+        return None
+    served: list[Any] = [
+        item for item in calls if getattr(item, "served", False) is True
+    ]
+    if not served or not all(
+        isinstance(getattr(item, "usd_cost", None), Decimal) for item in served
+    ):
+        return None
+    total: Decimal = Decimal(0)
+    for item in served:
+        fee: Any = getattr(item, "builtin_tool_usd", None)
+        total += item.usd_cost - (fee if isinstance(fee, Decimal) else Decimal(0))
+    return total
+
+
+def _usd_cost(client: Any, usage: Any, result: Any = None) -> str | None:
     """Price measured usage, or return None when the model has no rates.
 
     The library's `compute_completion_cost` answers 0.0 for a model with no
@@ -782,6 +820,8 @@ def _usd_cost(client: Any, usage: Any) -> str | None:
     Args:
         client: The pooled client that served the call, carrying the rates.
         usage: The library's token usage for the call.
+        result: The call's result envelope. Its cost report, when it has one,
+            prices each provider request alone (see _served_token_cost).
 
     Returns:
         str | None: The exact decimal cost as a string, or None when the model
@@ -790,9 +830,16 @@ def _usd_cost(client: Any, usage: Any) -> str | None:
     pricing: Any = getattr(getattr(client, "capabilities", None), "pricing", None)
     if pricing is None or getattr(pricing, "token_rates", None) is None:
         return None
+    served: Decimal | None = _served_token_cost(result)
+    if served is not None:
+        return str(served)
 
     cached: int = usage.cached_input_tokens or 0
-    non_cached: int = max((usage.input_tokens or 0) - cached, 0)
+    # OpenAI's cache writes (library 4.17.0) are counted inside input_tokens,
+    # unlike Anthropic's 5m and 1h writes, so they come out of the remainder.
+    write_30m: int = getattr(usage, "cache_write_30m_tokens", None) or 0
+    write_12h: int = getattr(usage, "cache_write_12h_tokens", None) or 0
+    non_cached: int = max((usage.input_tokens or 0) - cached - write_30m - write_12h, 0)
     # Writing to a cache costs more than ordinary input, not less: a five-minute
     # cache bills above the input rate and a one-hour cache further above it.
     # Omitting these understates a caching caller's bill by orders of magnitude,
@@ -806,6 +853,8 @@ def _usd_cost(client: Any, usage: Any) -> str | None:
             cached_input_tokens=cached,
             cache_write_5m_tokens=write_5m,
             cache_write_1h_tokens=write_1h,
+            cache_write_30m_tokens=write_30m,
+            cache_write_12h_tokens=write_12h,
         )
     except (ArithmeticError, TypeError, ValueError):
         logger.warning("could not price a completed call; reporting no cost")
@@ -1161,6 +1210,8 @@ def _token_rates(rates: Any) -> TokenRates:
         ),
         cache_write_5m_per_1m=_rate_str(rates, "cache_write_5m_per_1m"),
         cache_write_1h_per_1m=_rate_str(rates, "cache_write_1h_per_1m"),
+        cache_write_30m_per_1m=_rate_str(rates, "cache_write_30m_per_1m"),
+        cache_write_12h_per_1m=_rate_str(rates, "cache_write_12h_per_1m"),
     )
 
 
@@ -1322,7 +1373,9 @@ async def completions(
         served_by_fallback=route.served_by_fallback,
         **{
             "usage": _usage(result.usage),
-            "usd_cost": _usd_cost(_pricing_client(client, route, scope), result.usage),
+            "usd_cost": _usd_cost(
+                _pricing_client(client, route, scope), result.usage, result
+            ),
             **_cache_fields(result),
             **_guardrail_fields(result),
             **outcome_fields(result),
@@ -1424,7 +1477,9 @@ async def structured(
         finish_reason=result.finish_reason.value,
         **{
             "usage": _usage(result.usage),
-            "usd_cost": _usd_cost(_pricing_client(client, route, scope), result.usage),
+            "usd_cost": _usd_cost(
+                _pricing_client(client, route, scope), result.usage, result
+            ),
             **_cache_fields(result),
             **_guardrail_fields(result),
             **outcome_fields(result),
@@ -1600,7 +1655,8 @@ def _turn_cost_fields(
     tool_fields: dict[str, Any] = builtin_tool_fields(turn)
     return {
         "usd_cost": with_builtin_fee(
-            _usd_cost(_pricing_client(client, route, scope), turn.usage), tool_fields
+            _usd_cost(_pricing_client(client, route, scope), turn.usage, turn),
+            tool_fields,
         ),
         **_cache_fields(turn),
         **tool_fields,
@@ -2100,6 +2156,12 @@ async def get_batch_results(
                     cache_write_1h_tokens=getattr(
                         item, "provider_cache_write_1h_tokens", None
                     ),
+                    cache_write_30m_tokens=getattr(
+                        item, "provider_cache_write_30m_tokens", None
+                    ),
+                    cache_write_12h_tokens=getattr(
+                        item, "provider_cache_write_12h_tokens", None
+                    ),
                 ),
             )
             for item in items
@@ -2193,6 +2255,25 @@ def _job_response(record: JobRecord, refs: list[ArtifactRef]) -> JobResponse:
     )
 
 
+def _image_mime_type(blob: bytes) -> str | None:
+    """The image type the bytes are, read from their signature, or None.
+
+    A model may answer in a format other than the one asked for: Gemini's
+    image models ignore `image_format` and return PNG or JPEG. The stored
+    artifact is labelled with what it is, so a client that trusts its
+    Content-Type can decode it.
+    """
+    if blob.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if blob.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if blob[:4] == b"RIFF" and blob[8:12] == b"WEBP":
+        return "image/webp"
+    if blob[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    return None
+
+
 @router.post(
     "/images",
     responses={
@@ -2235,7 +2316,7 @@ async def images(request: Request, body: ImageRequest) -> ImageResponse:
     )
 
     caller: str = _caller_of(request)
-    mime_type: str = _IMAGE_MIME_TYPES.get(
+    requested: str = _IMAGE_MIME_TYPES.get(
         body.image_format.lower(), "application/octet-stream"
     )
     refs: list[ArtifactRef] = []
@@ -2245,7 +2326,7 @@ async def images(request: Request, body: ImageRequest) -> ImageResponse:
                 store_artifact,
                 caller,
                 blob,
-                mime_type=mime_type,
+                mime_type=_image_mime_type(blob) or requested,
                 kind="image",
                 model=body.model,
             )
