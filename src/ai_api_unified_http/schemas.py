@@ -1449,7 +1449,14 @@ class ImageRequest(TaggedRequest):
     )
     width: int | None = Field(default=None, ge=64, le=4096)
     height: int | None = Field(default=None, ge=64, le=4096)
-    image_format: str = Field(default="png", description="One of: png, jpeg, webp.")
+    image_format: str = Field(
+        default="png",
+        description=(
+            "One of: png, jpeg, webp. A request: Gemini's image models answer "
+            "in PNG or JPEG whatever is asked, and each artifact's mime_type "
+            "says what it is."
+        ),
+    )
     quality: str = Field(default="medium", description="Provider quality hint.")
     background: str = Field(default="auto", description="Provider background hint.")
     num_images: int = Field(

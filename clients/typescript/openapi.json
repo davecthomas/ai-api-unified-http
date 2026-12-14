@@ -2757,7 +2757,7 @@
           },
           "image_format": {
             "default": "png",
-            "description": "One of: png, jpeg, webp.",
+            "description": "One of: png, jpeg, webp. A request: Gemini's image models answer in PNG or JPEG whatever is asked, and each artifact's mime_type says what it is.",
             "title": "Image Format",
             "type": "string"
           },

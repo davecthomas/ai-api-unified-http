@@ -2184,7 +2184,7 @@ export interface components {
             height?: number | null;
             /**
              * Image Format
-             * @description One of: png, jpeg, webp.
+             * @description One of: png, jpeg, webp. A request: Gemini's image models answer in PNG or JPEG whatever is asked, and each artifact's mime_type says what it is.
              * @default png
              */
             image_format: string;

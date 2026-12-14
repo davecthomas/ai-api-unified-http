@@ -1477,6 +1477,11 @@ retired the models it named before, `imagen-4.0-ultra-generate-001` on
 2026-08-17 and `veo-3.1-lite-generate-preview` on 2026-10-22, and a client for
 a retired model is refused when it is built.
 
+`image_format` is a request. Gemini's image models answer in PNG or JPEG
+whatever is asked, so from 2.3.0 each artifact's `mime_type` (and the
+`Content-Type` it is served with) is read from its bytes, and the requested
+format is used only for bytes of no known image type.
+
 Gemini Omni Flash makes one video of 3 to 15 seconds per job and refuses
 `seed`. A job that asks for something the model refuses fails before
 anything is billed, and its `error` says what was refused. The Veo models

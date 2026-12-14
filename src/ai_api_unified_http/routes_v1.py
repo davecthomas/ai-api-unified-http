@@ -2255,6 +2255,25 @@ def _job_response(record: JobRecord, refs: list[ArtifactRef]) -> JobResponse:
     )
 
 
+def _image_mime_type(blob: bytes) -> str | None:
+    """The image type the bytes are, read from their signature, or None.
+
+    A model may answer in a format other than the one asked for: Gemini's
+    image models ignore `image_format` and return PNG or JPEG. The stored
+    artifact is labelled with what it is, so a client that trusts its
+    Content-Type can decode it.
+    """
+    if blob.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if blob.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if blob[:4] == b"RIFF" and blob[8:12] == b"WEBP":
+        return "image/webp"
+    if blob[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    return None
+
+
 @router.post(
     "/images",
     responses={
@@ -2297,7 +2316,7 @@ async def images(request: Request, body: ImageRequest) -> ImageResponse:
     )
 
     caller: str = _caller_of(request)
-    mime_type: str = _IMAGE_MIME_TYPES.get(
+    requested: str = _IMAGE_MIME_TYPES.get(
         body.image_format.lower(), "application/octet-stream"
     )
     refs: list[ArtifactRef] = []
@@ -2307,7 +2326,7 @@ async def images(request: Request, body: ImageRequest) -> ImageResponse:
                 store_artifact,
                 caller,
                 blob,
-                mime_type=mime_type,
+                mime_type=_image_mime_type(blob) or requested,
                 kind="image",
                 model=body.model,
             )
