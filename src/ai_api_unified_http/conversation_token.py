@@ -99,6 +99,10 @@ def encode_conversation_token(raw_content: Any) -> str | None:
     tool-use support, whose `extend_messages_with_turn` refuses). Replay then
     wraps the content in the caller's assistant message.
 
+    Content holding bytes, which v1's plain JSON cannot carry, is written
+    instead as a v3 token of the message v1 replay would build,
+    `{"role": "assistant", "content": raw_content}`.
+
     Args:
         raw_content: The library's `raw_content` for this turn.
 
@@ -106,16 +110,15 @@ def encode_conversation_token(raw_content: Any) -> str | None:
         str | None: The token, or None when the turn carried no content, so
             the field is absent from the response rather than holding an
             encoded null. Also None, with a warning, when the content holds
-            a value JSON cannot carry: the turn has already been paid for,
-            so its text and tool calls still go back.
+            a value that is neither JSON nor bytes: the turn has already been
+            paid for, so its text and tool calls still go back.
     """
     if raw_content is None:
         return None
     try:
         return _pack(_RAW_CONTENT_VERSION, raw_content)
-    except (TypeError, ValueError) as error:
-        logger.warning("No conversation token for this turn: %s", error)
-        return None
+    except (TypeError, ValueError):
+        return encode_turn_messages([{"role": "assistant", "content": raw_content}])
 
 
 def encode_turn_messages(messages: list[dict[str, Any]]) -> str | None:

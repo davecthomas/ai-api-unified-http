@@ -170,7 +170,9 @@ made `json.dumps` raise and the turn answered 500. Library 4.18.0 added
 service's v2 and whose v3 tags each bytes value as `{"__bytes__": "<base64>"}`
 (and wraps a look-alike one-key object as `{"__literal__": {...}}`). The
 service packs and reads v2 and v3 through that module and keeps v1 as its
-own. A turn holding a value that is neither JSON nor bytes gets no token and
+own. A model without tool use whose raw content holds bytes gets a v3 token
+of the message v1 replay would build, `{"role": "assistant", "content": ...}`.
+A turn holding a value that is neither JSON nor bytes gets no token and
 a warning, as in the library's `turn_replay_token`: the provider call is
 already paid for, so its text and tool calls still go back. The same
 release fixed the fallback chain's history routing across instances: a

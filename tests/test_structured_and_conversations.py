@@ -364,6 +364,41 @@ class TestConversationTurn:
         assert token.startswith("v1.")
         assert decode_conversation_token(token) == [{"type": "text", "text": "hello"}]
 
+    def test_a_model_without_tool_use_keeps_its_bytes(
+        self, client: TestClient, pooled: MagicMock, fake_client: MagicMock
+    ) -> None:
+        # v1 is plain JSON, so content holding bytes goes out as a v3 token of
+        # the message v1 replay would have built.
+        fake_client.extend_messages_with_turn.side_effect = (
+            AiProviderCapabilityUnsupportedError("no tool use")
+        )
+        content: list[dict[str, Any]] = BEDROCK_REDACTED_TURN["content"]
+        fake_client.asend_conversation.return_value = AITurnResult(
+            text="hello",
+            tool_calls=[],
+            finish_reason=AIFinishReason.COMPLETE,
+            raw_content=content,
+            usage=USAGE,
+        )
+        token: str = client.post(
+            TURN, json={"engine": "bedrock", "system_prompt": "s", "messages": []}
+        ).json()["conversation_token"]
+        assert token.startswith("v3.")
+
+        client.post(
+            TURN,
+            json={
+                "engine": "bedrock",
+                "system_prompt": "s",
+                "messages": [
+                    {"role": "user", "content": "first"},
+                    {"role": "assistant", "content": token},
+                ],
+            },
+        )
+        args, _ = fake_client.asend_conversation.call_args
+        assert args[1][1] == {"role": "assistant", "content": content}
+
     def test_a_bedrock_turn_with_encrypted_reasoning_replays_its_bytes(
         self, client: TestClient, pooled: MagicMock, fake_client: MagicMock
     ) -> None:
