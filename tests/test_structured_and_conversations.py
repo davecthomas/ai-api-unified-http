@@ -9,6 +9,9 @@ schemas without executing anything, and round-tripping provider content
 through an opaque token the caller never has to understand.
 """
 
+import base64
+import json
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -29,6 +32,7 @@ from ai_api_unified_http.conversation_token import (
     decode_conversation_token,
     encode_conversation_token,
     encode_turn_messages,
+    replay_messages,
 )
 
 STRUCTURED: str = "/v1/structured"
@@ -37,6 +41,17 @@ TURN: str = "/v1/conversations/turn"
 USAGE = AITokenUsage(
     input_tokens=10, output_tokens=5, cached_input_tokens=0, total_tokens=15
 )
+
+# A Bedrock turn whose reasoning came back encrypted. boto3 hands
+# `redactedContent` over as bytes, and Bedrock wants the same bytes back on
+# the next turn.
+BEDROCK_REDACTED_TURN: dict[str, Any] = {
+    "role": "assistant",
+    "content": [
+        {"reasoningContent": {"redactedContent": b"\x00\x9f encrypted \xff"}},
+        {"text": "hello"},
+    ],
+}
 
 
 @pytest.fixture
@@ -349,6 +364,57 @@ class TestConversationTurn:
         assert token.startswith("v1.")
         assert decode_conversation_token(token) == [{"type": "text", "text": "hello"}]
 
+    def test_a_bedrock_turn_with_encrypted_reasoning_replays_its_bytes(
+        self, client: TestClient, pooled: MagicMock, fake_client: MagicMock
+    ) -> None:
+        # Plain JSON cannot carry bytes, so packing this turn was a 500 after
+        # the provider call had been paid for. A v3 token tags them.
+        fake_client.extend_messages_with_turn.side_effect = lambda messages, turn: [
+            *messages,
+            BEDROCK_REDACTED_TURN,
+        ]
+        first = client.post(
+            TURN, json={"engine": "bedrock", "system_prompt": "s", "messages": []}
+        )
+        assert first.status_code == 200
+        token: str = first.json()["conversation_token"]
+        assert token.startswith("v3.")
+
+        client.post(
+            TURN,
+            json={
+                "engine": "bedrock",
+                "system_prompt": "s",
+                "messages": [
+                    {"role": "user", "content": "first"},
+                    {"role": "assistant", "content": token},
+                    {"role": "user", "content": "follow up"},
+                ],
+            },
+        )
+        args, _ = fake_client.asend_conversation.call_args
+        assert args[1] == [
+            {"role": "user", "content": "first"},
+            BEDROCK_REDACTED_TURN,
+            {"role": "user", "content": "follow up"},
+        ]
+
+    def test_a_turn_the_token_cannot_carry_still_returns(
+        self, client: TestClient, pooled: MagicMock, fake_client: MagicMock
+    ) -> None:
+        # The turn is already paid for: its text goes back without a token
+        # rather than as a 500.
+        fake_client.extend_messages_with_turn.side_effect = lambda messages, turn: [
+            *messages,
+            {"role": "assistant", "content": {"not", "json"}},
+        ]
+        response = client.post(
+            TURN, json={"engine": "bedrock", "system_prompt": "s", "messages": []}
+        )
+        assert response.status_code == 200
+        assert response.json()["text"] == "hello"
+        assert response.json()["conversation_token"] is None
+
     def test_a_v2_token_without_a_turn_is_refused(
         self, client: TestClient, pooled: MagicMock, fake_client: MagicMock
     ) -> None:
@@ -396,7 +462,8 @@ class TestConversationTurn:
         assert args[1][0]["content"] == token
 
     @pytest.mark.parametrize(
-        "bad_token", ["v1.!!!not-base64!!!", "v99.eyJhIjogMX0=", "v1."]
+        "bad_token",
+        ["v1.!!!not-base64!!!", "v99.eyJhIjogMX0=", "v1.", "v3.!!!not-base64!!!"],
     )
     def test_an_unusable_token_is_400_not_a_provider_call(
         self, client: TestClient, pooled: MagicMock, bad_token: str
@@ -519,7 +586,43 @@ class TestConversationToken:
             decode_conversation_token("v99.eyJhIjogMX0=")
         assert "new conversation" in str(caught.value)
 
-    @pytest.mark.parametrize("bad", ["no-separator", "v1.@@@", "v1.aGVsbG8="])
+    @pytest.mark.parametrize(
+        "bad", ["no-separator", "v1.@@@", "v1.aGVsbG8=", "v3.@@@", "v3.aGVsbG8="]
+    )
     def test_malformed_tokens_raise(self, bad: str) -> None:
         with pytest.raises(InvalidConversationTokenError):
             decode_conversation_token(bad)
+
+    def test_bytes_survive_the_round_trip(self) -> None:
+        token: str | None = encode_turn_messages([BEDROCK_REDACTED_TURN])
+        assert token is not None and token.startswith("v3.")
+        assert decode_conversation_token(token) == {"messages": [BEDROCK_REDACTED_TURN]}
+        assert replay_messages({"role": "assistant", "content": token}) == [
+            BEDROCK_REDACTED_TURN
+        ]
+
+    def test_a_plain_json_turn_stays_v2(self) -> None:
+        # Tokens already in callers' hands are v2; a turn without bytes keeps
+        # that encoding.
+        turn: dict[str, Any] = {"role": "assistant", "content": "Blue."}
+        token: str | None = encode_turn_messages([turn])
+        assert token is not None and token.startswith("v2.")
+        assert decode_conversation_token(token) == {"messages": [turn]}
+
+    def test_a_v3_token_with_corrupt_bytes_raises(self) -> None:
+        body: dict[str, Any] = {
+            "messages": [{"role": "assistant", "content": [{"__bytes__": "!!"}]}]
+        }
+        token: str = "v3." + base64.urlsafe_b64encode(json.dumps(body).encode()).decode(
+            "ascii"
+        )
+        with pytest.raises(InvalidConversationTokenError) as caught:
+            decode_conversation_token(token)
+        assert "Echo the token back" in str(caught.value)
+
+    def test_content_json_cannot_carry_produces_no_token(self) -> None:
+        assert encode_conversation_token({"not", "json"}) is None
+        assert (
+            encode_turn_messages([{"role": "assistant", "content": {"not", "json"}}])
+            is None
+        )

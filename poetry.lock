@@ -2,14 +2,14 @@
 
 [[package]]
 name = "ai-api-unified"
-version = "4.17.0"
+version = "4.18.0"
 description = "Unified access layer for AI completions (LLM), embedding (semantic), image, video, and voice services"
 optional = false
 python-versions = "<3.14,>=3.11"
 groups = ["main"]
 files = [
-    {file = "ai_api_unified-4.17.0-py3-none-any.whl", hash = "sha256:836ee20fc00fdafadcacff838e545ab797d29ed0e470557cdfa4ebee6fcf39fd"},
-    {file = "ai_api_unified-4.17.0.tar.gz", hash = "sha256:a117fd704bb088bd29a8ccba5885780c564c36ca5dbaf6aec53f92028d519378"},
+    {file = "ai_api_unified-4.18.0-py3-none-any.whl", hash = "sha256:686b18a6de20c13ca4944ccba1f4e96e86cb554f53994371708acb60b2484f0e"},
+    {file = "ai_api_unified-4.18.0.tar.gz", hash = "sha256:1e28bcadeec6476d986759ddf7f7b246aebac32a07b17f4e07f1f9eca0d0b8ee"},
 ]
 
 [package.dependencies]
@@ -36,6 +36,7 @@ usaddress = {version = ">=0.5.16,<0.6.0", optional = true, markers = "extra == \
 websockets = {version = ">=14.0,<18.0", optional = true, markers = "extra == \"openai\" and extra == \"openai-speech\""}
 
 [package.extras]
+adk = ["google-adk (>=2.10.0,<3.0.0)"]
 anthropic = ["anthropic (>=2.0.0,<3.0.0)"]
 azure-openai = ["azure-identity (>=1.20.0,<2.0.0)", "openai (>=2.0.0,<4.0.0)"]
 azure-tts = ["audioop-lts (>=0.2.0) ; python_version >= \"3.13\"", "azure-cognitiveservices-speech (>=1.37.0,<2.0.0)", "pydub (>=0.25.1,<0.26.0)"]
@@ -5155,4 +5156,4 @@ dev = ["black", "fakeredis", "httpx", "pytest", "ruff"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<3.14"
-content-hash = "ae9612329a1e77800d2a109b3204f7ca8445048c14755d102cb21503bac46e8d"
+content-hash = "b166ba14549ead1ea9edcd746a31937435ea10402ba3a86bc97f103bb534108f"
