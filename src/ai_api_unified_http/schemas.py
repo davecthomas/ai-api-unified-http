@@ -509,8 +509,9 @@ class CompletionRequest(EngineSelection, TaggedRequest):
     )
     stream: bool = Field(
         default=False,
-        description="When true the response is text/event-stream (SSE). "
-        "Streaming responses bypass PII redaction middleware by library design.",
+        description="When true the response is text/event-stream (SSE). With "
+        "PII redaction on input only, the prompt is redacted before the stream "
+        "opens. While redaction covers output, a stream is refused with 400.",
     )
 
 
@@ -1124,10 +1125,10 @@ class ConversationTurnRequest(EngineSelection, TaggedRequest):
             "Stream the turn over SSE: `chunk` events with text pieces "
             "(`thinking` pieces too with include_thinking), then one `done` "
             "event carrying the same body a buffered turn returns, or one "
-            "`error` event. Only Claude streams natively; other engines send "
-            "the turn as one piece when it is done, with SSE keepalive "
-            "comments while it runs. A grant key, or a deployment whose "
-            "guardrails check output, gets the same events in one piece."
+            "`error` event. Every engine streams the turn as the model "
+            "writes it. A grant key, or a deployment whose guardrails check "
+            "output, gets the same events in one piece. While PII redaction "
+            "covers output, a stream is refused with 400."
         ),
     )
     max_response_tokens: int | None = None

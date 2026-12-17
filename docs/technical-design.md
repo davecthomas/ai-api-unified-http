@@ -30,7 +30,7 @@ enforcement, and middleware stay in the library.
 | Endpoint | Library call | Notes |
 |---|---|---|
 | `POST /v1/completions` | `asend_prompt(...)` | True coroutine; handler awaits it. Attachments travel in `other_params`, which both this and the streaming call accept. The library decides which MIME types are acceptable and validates list alignment and size caps. The service classifies the type and turns the library's refusal into a 400, with no allowlist of its own. `prompt_cache` travels in `other_params` too, so it reaches the streaming call as well. A request with only a cache hint still builds the parameters object. |
-| `POST /v1/completions` + `stream: true` | `send_prompt_streaming(...)` | Sync generator bridged to SSE via `StreamingResponse` in the threadpool. No PII redaction (library rule). No retries on streams (library rule). A fallback chain fails a stream over before its first chunk only; the `done` event names the model that served (see "Model fallback"). |
+| `POST /v1/completions` + `stream: true` | `send_prompt_streaming(...)` | Sync generator bridged to SSE via `StreamingResponse` in the threadpool. Under input-only PII redaction the prompt is redacted before the stream opens; output redaction refuses the stream with 400 (library 4.20.0). No retries on streams (library rule). A fallback chain fails a stream over before its first chunk only; the `done` event names the model that served (see "Model fallback"). |
 | `POST /v1/structured` | `asend_structured_output(...)` | `data` is null on `length`/`refusal` finish reasons; surface `finish_reason` to the caller. `prompt_cache` maps to the library's `AIPromptCacheHint` keyword (2.30.0). |
 | `POST /v1/conversations/turn` | `asend_conversation(...)` | Stateless: the caller sends the full history each turn and runs tools itself (ADR-0018 in the library repo). Before library 2.26.1, google-genai's own validator rejected a string `content`, so a Gemini caller got a 500 from this endpoint and from `/v1/structured`. 2.26.1 made the documented `{role, content}` history work on Gemini. The handler passes `prompt_cache` as the `AIPromptCacheHint` keyword. The `conversation_token` holds the messages the serving engine's `extend_messages_with_turn` appends for the turn (v2), so replay splices in that engine's wire shape; see "Model fallback". From 2.28.0 the library refuses a forced `tool_choice` on Claude Opus 5.5 and Fable 5.1 with a bare `ValueError` before the network call. The handler matches that error by the library's wording and turns it into a 400. Any other `ValueError` stays a 500. |
 | `POST /v1/completions` or `/v1/conversations/turn` + `builtin_tools` | `asend_conversation(..., builtin_tools=...)` | From 2.1.0, on library 4.15.0. Which kinds a deployment allows is the library's `completions.builtin_tools` policy in models.json, shipped as `deny: ["*"]`; the library drops a denied kind from `capabilities` and raises `AiBuiltinToolDeniedError` (403). builtin_tools.py adds the service's own checks before any provider call: a grant key's turn takes none (403); on a profile's call the deployment's policy is checked too, since the profile's document replaces it, and an unreadable models.json allows none; such a call, and any whose entries set options, server or store, runs on its first model with no fallback, and `auto` is refused, so the checks hold for the model that serves; the advisor's model is held to a user token's model list; options are taken by allowlist from the model's spec, less those that name a server, a store or a provider sandbox; MCP servers and file stores come from `HTTP_MCP_SERVERS` and `HTTP_FILE_SEARCH_STORES`, by name, and never on a profile's call; a completion refuses a tool the caller would run. A completion offering them goes on the conversation call, as a document completion does, so the final turn carries the uses, sources and calls to a stream's `done` event; a refused or paused turn becomes `AiProviderRefusalError` (422) or `AiProviderTurnPausedError` (502). `usd_cost` is priced here from tokens, so the served calls' `builtin_tool_usd` is added once; a use with no price makes it null. A sandbox id (`container_id` on a Claude assistant message, and anywhere in an OpenAI output item) leaves in the conversation token with an HMAC seal bound to the caller, and comes back into a history only when the seal verifies (sandbox_ids.py): the provider key is shared, so another caller's id would reach that caller's files. An unverified Claude id is dropped; an unverified OpenAI one refuses the history (400), since OpenAI replays the item verbatim. Without a signing key, OpenAI `code_execution` is refused. |
@@ -512,20 +512,41 @@ file when unset, so a stock deployment starts with observability and cost
 emission already on. `verify_cost_capture` reads the library's resolved
 settings, so it checks whichever source the library is using.
 
-PII redaction is off in that profile. The library refuses to stream while
-redaction is on, because redaction cannot be guaranteed across chunk
-boundaries. The profile is process-wide with no per-call override, so a
-deployment gets one or the other. The default keeps the whole documented
-surface working.
+PII redaction is off in that profile, with direction `input_only` ready
+for a deployment that turns it on. The profile is process-wide with no
+per-call override. Before library 4.20.0 the library refused every stream
+and every conversation call while redaction was on. From 4.20.0 (service
+2.4.0) only output redaction limits what runs: redaction cannot be
+guaranteed across stream chunk boundaries, so the library refuses a stream
+when redaction covers output.
 
-| `pii_redaction.enabled` | Buffered | Streaming |
+| `pii_redaction` | Buffered | Streaming |
 |---|---|---|
-| `false` (shipped default) | works | works |
-| `true` | works, redacted | 400 with the library's explanation |
+| off (shipped default) | works | works |
+| on, `input_only` | works, input redacted | works, input redacted before the stream opens |
+| on, `output_only` or `input_output` | works, input and reply text redacted; no `conversation_token` | 400 with the library's explanation |
 
-Deployments handling personal data set the flag and accept that streaming
-stops. The choice belongs to whoever configures the deployment, which is why
-it is a profile setting.
+Input redaction covers the prompt and system prompt, the caller's user,
+tool, system and developer messages, text files, and the names, titles and
+contexts of media parts. The model's own earlier turns, which a
+conversation token replays, go back unchanged.
+
+Under output redaction the library redacts a turn's `text` and
+`thinking_text`, not its `raw_content` or tool calls: raw content has to
+reach the provider as written, and a tool call's arguments are the input
+the caller's tool runs on. A conversation token is built from that raw
+content and decodes with base64, so it would hand the caller the reply that
+`text` redacted. `_turn_token` therefore issues none while output redaction
+is on (`conversation_token.output_redaction_on`), on the native turn route
+and in the OpenAI-compatible tool call ids alike. Without a token, a caller
+continues by sending the turn's text; on the OpenAI-compatible routes only an
+OpenAI engine takes back a tool-calling turn, and other engines answer 400
+`unsupported_tool_history`. Refusing the turn instead would also refuse
+every OpenAI-compatible chat call, since those run on the conversation call
+and return correctly redacted text.
+
+The choice of direction belongs to whoever configures the deployment, which
+is why it is a profile setting.
 
 ## Cost-event capture
 
