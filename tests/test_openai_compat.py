@@ -168,6 +168,21 @@ class TestChat:
         assert history[2]["content"][0]["tool_use_id"] == "toolu_1"
         assert history[2]["content"][0]["content"] == {"output": "found"}
 
+    def test_output_redaction_leaves_the_token_off_tool_call_ids(
+        self, sdk: openai.OpenAI, pooled: MagicMock, fake_client: MagicMock
+    ) -> None:
+        # The token would carry the model's unredacted turn to the caller.
+        fake_client.asend_conversation = AsyncMock(return_value=TOOL_TURN)
+        with patch(
+            "ai_api_unified_http.routes_v1.output_redaction_on", return_value=True
+        ):
+            first = sdk.chat.completions.create(
+                model="claude",
+                messages=[{"role": "user", "content": "find x"}],
+                tools=TOOLS,
+            )
+        assert first.choices[0].message.tool_calls[0].id == "toolu_1"
+
     def test_foreign_tool_history_is_refused_off_openai(
         self, sdk: openai.OpenAI, pooled: MagicMock
     ) -> None:

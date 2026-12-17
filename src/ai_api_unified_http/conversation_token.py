@@ -45,6 +45,11 @@ Versions:
 v2 and v3 are the library's own replay tokens
 (`ai_api_unified.conversation_replay`, from 4.18.0), so the service and the
 library pack a turn the same way. v1 is the service's alone.
+
+No token is issued while PII redaction covers model output. The library then
+redacts a turn's `text` and `thinking_text` but not its `raw_content`, which
+must reach the provider as written, and a token carries that raw content to
+the caller in a form anyone can decode. See `output_redaction_on`.
 """
 
 import base64
@@ -55,6 +60,11 @@ import re
 from typing import Any, Final
 
 from ai_api_unified import conversation_replay
+from ai_api_unified.middleware import MiddlewareConfig
+from ai_api_unified.middleware.pii_redactor import (
+    DIRECTION_INPUT_OUTPUT,
+    DIRECTION_OUTPUT_ONLY,
+)
 
 logger: Final[logging.Logger] = logging.getLogger(__name__)
 
@@ -75,6 +85,23 @@ _SEPARATOR: Final[str] = "."
 # clear message; letting it fall through would replay "v99.eyJ..." to a
 # provider as literal assistant text.
 TOKEN_PATTERN: Final[re.Pattern[str]] = re.compile(r"^v\d+\.")
+
+
+def output_redaction_on() -> bool:
+    """Return whether the library's PII middleware redacts model output.
+
+    The setting is process-wide: every client's middleware reads the same
+    profile, `pii_redaction` in the models.json `middleware` list.
+
+    Returns:
+        bool: True when redaction is enabled with direction `output_only` or
+            `input_output`.
+    """
+    settings: Any = MiddlewareConfig().get_pii_redaction_settings()
+    return settings is not None and settings.direction in (
+        DIRECTION_OUTPUT_ONLY,
+        DIRECTION_INPUT_OUTPUT,
+    )
 
 
 def looks_like_conversation_token(value: object) -> bool:

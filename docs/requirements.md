@@ -26,8 +26,8 @@ record: 2026-08-04.
    deployment (the `middleware` section of `config/models.json`) configures
    the library's observability and PII redaction for every call.
    Observability with cost emission is on in the shipped profile;
-   PII redaction is a per-deployment choice, off by default so the streaming
-   endpoint works, since the library will not stream while redaction is on.
+   PII redaction is a per-deployment choice, off by default. Input-only
+   redaction keeps every endpoint working; output redaction refuses streams.
 3. **Cost events reach a durable destination.** The library emits per-call cost
    events as log records on the `ai_api_unified.observability.cost` logger.
    The service attaches a logging handler to that topic and forwards events to
@@ -90,9 +90,11 @@ Voice output shipped in 1.8.0. The earlier note read:
 
 ## Constraints inherited from the library
 
-- Streaming and PII redaction are mutually exclusive: the library raises when
-  both are enabled. A deployment that turns redaction on loses streaming, and
-  callers needing redaction use the buffered endpoint.
+- Streaming and output PII redaction are mutually exclusive: the library
+  refuses a stream when redaction covers output, since it cannot redact
+  across chunk boundaries. Input-only redaction streams (library 4.20.0).
+  Under output redaction the service issues no conversation token, which
+  would carry the unredacted turn.
 - boto3 has no async client. The library runs each buffered Bedrock call on a
   worker thread, so a Bedrock call occupies a thread until it returns.
 - Bedrock engines cannot run under a model profile: they authenticate with

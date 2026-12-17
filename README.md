@@ -1,4 +1,4 @@
-# ai-api-unified-http 2.3.1
+# ai-api-unified-http 2.4.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -610,9 +610,24 @@ The service adds two behaviors:
   event per call, and `emit_cost` defaults to false, so a profile without it
   publishes nothing. Startup checks the resolved setting and the handler, then
   fails with `CostEventNotCapturedError` naming the fix.
-- **PII redaction is off in the shipped profile.** The library will not stream
-  while redaction is on, and the profile is process-wide, so a deployment gets
-  redaction or streaming. Turning it on makes streaming calls return 400.
+- **PII redaction is off in the shipped profile.** Turn it on with
+  `pii_redaction.enabled` in `config/models.json`; the setting is
+  process-wide. From 2.4.0 (library 4.20.0) what it allows depends on its
+  `direction`:
+  - `input_only`, the shipped direction: the prompt, the system prompt and
+    the caller's messages are redacted before they leave, including text
+    files and the names of media parts (file bytes are not changed). The
+    model's own earlier turns go back as they are. Streaming, conversations
+    and built-in tools all work. Before 4.20.0 streaming calls returned 400
+    and conversations were refused.
+  - `output_only` or `input_output`: the reply's `text` and `thinking_text`
+    are redacted too. A streaming call returns 400, since redaction cannot
+    be guaranteed across chunks. Conversation turns carry no
+    `conversation_token`, because the token would hold the model's
+    unredacted turn. Only `text` and `thinking_text` are redacted: tool call
+    arguments, and built-in tools' uses, sources and outputs, come back as
+    the provider returned them. A deployment that must redact all model
+    output keeps built-in tools denied, as the shipped profile does.
 
 `HTTP_COST_LOG_PATH` sets the sink, defaulting to `cost-events.jsonl`. On Cloud
 Run, events go to stdout and land in Cloud Logging.
@@ -1453,9 +1468,15 @@ fields a log pipeline can alert on.
 ### Embedding queries and documents
 
 `/v1/embeddings` takes an optional `input_type`, forwarded to the provider
-unchanged. Voyage and Gemini embed a search query differently from a stored
-document, so an index built without it and searched with it returns worse
-matches. Engines that do not distinguish the two ignore it.
+unchanged. Voyage embeds a search query differently from a stored document,
+so an index built without it and searched with it returns worse matches.
+Engines that do not distinguish the two, Gemini among them, ignore it.
+
+Gemini takes a task type instead, set for the whole deployment with
+`embeddings.task_type` in `config/models.json` (library 4.20.0), for example
+`RETRIEVAL_DOCUMENT`. Unset, the request carries none. It changes the vectors
+on gemini-embedding-001, so set it only when the stored index was built with
+the same task type; gemini-embedding-2 ignores it.
 
 ### Images and video
 
@@ -1942,9 +1963,9 @@ profile (`us.amazon.nova-2-lite-v1:0`). Nova can spend its token limit on
 reasoning and return no text; raise `max_response_tokens` if an answer comes
 back empty.
 
-**PII redaction.** A deployment with the PII redaction middleware on cannot
-use built-in tools: the library refuses conversation calls while redaction is
-on, and both routes send built-in tools on one.
+**PII redaction.** From 2.4.0 (library 4.20.0) built-in tools work with the
+PII redaction middleware on. Both routes send built-in tools on a
+conversation call, which the library refused under redaction before.
 
 `/v1/structured` does not take built-in tools, because the library runs none
 on a structured call; it answers `builtin_tools` with a 400 rather than
@@ -2251,6 +2272,12 @@ From 1.11.0 the token holds the turn in the answering engine's own replay
 shape. Before that, an OpenAI or Gemini token could not be replayed at all:
 the second turn came back as a 400 from the provider. Claude tokens from
 earlier versions (`v1.`) are still accepted.
+
+A deployment whose PII redaction covers output returns no token (from
+2.4.0): the token would carry the model's unredacted turn. Continue such a
+conversation by sending the turn's `text` as the assistant message. A tool
+loop needs a deployment that redacts input only, since without the token
+only an OpenAI engine can take the turn back.
 
 From 2.3.1 (library 4.18.0) a Bedrock turn whose reasoning came back
 encrypted gets a token starting `v3.`. Before, packing that turn failed and

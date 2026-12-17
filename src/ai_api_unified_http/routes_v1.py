@@ -95,6 +95,7 @@ from .conversation_token import (
     encode_conversation_token,
     encode_turn_messages,
     looks_like_conversation_token,
+    output_redaction_on,
     replay_messages,
 )
 from .delivery import artifact_response, not_found
@@ -1056,6 +1057,9 @@ def _turn_token(client: Any, turn: Any, caller: str | None = None) -> str | None
     A model without tool-use support refuses that call, and its turn is
     carried as raw content instead.
 
+    No token is issued while PII redaction covers output: the token would
+    carry the model's unredacted turn to a caller whose `text` is redacted.
+
     Args:
         client: The pooled client that ran the turn.
         turn: The library's `AITurnResult`.
@@ -1064,9 +1068,10 @@ def _turn_token(client: Any, turn: Any, caller: str | None = None) -> str | None
             the id is left out.
 
     Returns:
-        str | None: The token, or None when the turn carried no content.
+        str | None: The token, or None when the turn carried no content or
+            output is redacted.
     """
-    if turn.raw_content is None:
+    if turn.raw_content is None or output_redaction_on():
         return None
     try:
         messages: list[dict[str, Any]] = client.extend_messages_with_turn([], turn)

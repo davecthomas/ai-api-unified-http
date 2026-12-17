@@ -32,6 +32,7 @@ from ai_api_unified_http.conversation_token import (
     decode_conversation_token,
     encode_conversation_token,
     encode_turn_messages,
+    output_redaction_on,
     replay_messages,
 )
 
@@ -399,6 +400,22 @@ class TestConversationTurn:
         args, _ = fake_client.asend_conversation.call_args
         assert args[1][1] == {"role": "assistant", "content": content}
 
+    def test_output_redaction_withholds_the_token(
+        self, client: TestClient, pooled: MagicMock, fake_client: MagicMock
+    ) -> None:
+        # The library redacts the turn's text, not its raw content, and the
+        # token would hand that raw content to the caller.
+        with patch(
+            "ai_api_unified_http.routes_v1.output_redaction_on", return_value=True
+        ):
+            response = client.post(
+                TURN, json={"engine": "claude", "system_prompt": "s", "messages": []}
+            )
+        assert response.status_code == 200
+        assert response.json()["text"] == "hello"
+        assert response.json()["conversation_token"] is None
+        fake_client.extend_messages_with_turn.assert_not_called()
+
     def test_a_bedrock_turn_with_encrypted_reasoning_replays_its_bytes(
         self, client: TestClient, pooled: MagicMock, fake_client: MagicMock
     ) -> None:
@@ -627,6 +644,32 @@ class TestConversationToken:
     def test_malformed_tokens_raise(self, bad: str) -> None:
         with pytest.raises(InvalidConversationTokenError):
             decode_conversation_token(bad)
+
+    @pytest.mark.parametrize(
+        ("direction", "expected"),
+        [
+            ("input_only", False),
+            ("output_only", True),
+            ("input_output", True),
+        ],
+    )
+    def test_output_redaction_follows_the_direction(
+        self, direction: str, expected: bool
+    ) -> None:
+        settings = MagicMock(direction=direction)
+        with patch("ai_api_unified_http.conversation_token.MiddlewareConfig") as config:
+            config.return_value.get_pii_redaction_settings.return_value = settings
+            assert output_redaction_on() is expected
+
+    def test_redaction_off_redacts_no_output(self) -> None:
+        with patch("ai_api_unified_http.conversation_token.MiddlewareConfig") as config:
+            config.return_value.get_pii_redaction_settings.return_value = None
+            assert output_redaction_on() is False
+
+    def test_the_shipped_profile_redacts_no_output(self) -> None:
+        # Read through the real library: the shipped models.json has
+        # redaction off, so tokens are issued.
+        assert output_redaction_on() is False
 
     def test_bytes_survive_the_round_trip(self) -> None:
         token: str | None = encode_turn_messages([BEDROCK_REDACTED_TURN])
