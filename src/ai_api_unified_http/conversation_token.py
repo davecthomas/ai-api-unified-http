@@ -38,20 +38,35 @@ Versions:
   in place of the caller's assistant message. A fallback client reads that
   shape to send the next turn back to the engine that produced it, for the
   shapes it recognizes (see docs/technical-design.md, "Model fallback").
+- `v3` is v2 for a turn that holds bytes, such as Bedrock's encrypted
+  reasoning (`reasoningContent.redactedContent`), which plain JSON cannot
+  carry. Each bytes value is tagged so it reads back as bytes.
+
+v2 and v3 are the library's own replay tokens
+(`ai_api_unified.conversation_replay`, from 4.18.0), so the service and the
+library pack a turn the same way. v1 is the service's alone.
 """
 
 import base64
 import binascii
 import json
+import logging
 import re
 from typing import Any, Final
 
-# Bumped when the encoding changes. New tokens are written at TOKEN_VERSION;
-# ACCEPTED_VERSIONS are the ones replay still understands.
-TOKEN_VERSION: Final[str] = "v2"
+from ai_api_unified import conversation_replay
+
+logger: Final[logging.Logger] = logging.getLogger(__name__)
+
 _RAW_CONTENT_VERSION: Final[str] = "v1"
+# The versions replay still understands. New tokens are v2, or v3 when the
+# turn holds bytes; v1 only for a model without tool use.
 ACCEPTED_VERSIONS: Final[frozenset[str]] = frozenset(
-    {_RAW_CONTENT_VERSION, TOKEN_VERSION}
+    {
+        _RAW_CONTENT_VERSION,
+        conversation_replay.REPLAY_TOKEN_VERSION,
+        conversation_replay.REPLAY_TOKEN_VERSION_TAGGED,
+    }
 )
 _SEPARATOR: Final[str] = "."
 
@@ -84,18 +99,26 @@ def encode_conversation_token(raw_content: Any) -> str | None:
     tool-use support, whose `extend_messages_with_turn` refuses). Replay then
     wraps the content in the caller's assistant message.
 
+    Content holding bytes, which v1's plain JSON cannot carry, is written
+    instead as a v3 token of the message v1 replay would build,
+    `{"role": "assistant", "content": raw_content}`.
+
     Args:
-        raw_content: The library's `raw_content` for this turn. Verified
-            JSON-safe across engines: each builds plain dicts and lists.
+        raw_content: The library's `raw_content` for this turn.
 
     Returns:
         str | None: The token, or None when the turn carried no content, so
             the field is absent from the response rather than holding an
-            encoded null.
+            encoded null. Also None, with a warning, when the content holds
+            a value that is neither JSON nor bytes: the turn has already been
+            paid for, so its text and tool calls still go back.
     """
     if raw_content is None:
         return None
-    return _pack(_RAW_CONTENT_VERSION, raw_content)
+    try:
+        return _pack(_RAW_CONTENT_VERSION, raw_content)
+    except (TypeError, ValueError):
+        return encode_turn_messages([{"role": "assistant", "content": raw_content}])
 
 
 def encode_turn_messages(messages: list[dict[str, Any]]) -> str | None:
@@ -106,11 +129,15 @@ def encode_turn_messages(messages: list[dict[str, Any]]) -> str | None:
             an empty history for this turn.
 
     Returns:
-        str | None: The token, or None when the turn produced no messages.
+        str | None: A v2 token, or v3 when the messages hold bytes. None when
+            the turn produced no messages, or, with a warning, when they hold
+            a value that is neither JSON nor bytes.
     """
-    if not messages:
+    try:
+        return conversation_replay.encode_turn_messages(messages)
+    except conversation_replay.AIConversationReplayError as error:
+        logger.warning("No conversation token for this turn: %s", error)
         return None
-    return _pack(TOKEN_VERSION, {"messages": messages})
 
 
 def decode_conversation_token(token: str) -> Any:
@@ -120,7 +147,8 @@ def decode_conversation_token(token: str) -> Any:
         token: The token the client echoed back.
 
     Returns:
-        Any: The provider content, ready to replay to the library.
+        Any: For v1, the provider content. For v2 and v3,
+            `{"messages": [...]}`, with v3's bytes restored.
 
     Raises:
         InvalidConversationTokenError: When the token is malformed or was
@@ -140,6 +168,13 @@ def decode_conversation_token(token: str) -> Any:
             f"service version (expected one of {sorted(ACCEPTED_VERSIONS)}). "
             f"Start a new conversation."
         )
+    if version != _RAW_CONTENT_VERSION:
+        try:
+            return {"messages": conversation_replay.decode_turn_messages(token)}
+        except conversation_replay.AIConversationReplayError as e:
+            raise InvalidConversationTokenError(
+                f"{e} Echo the token back exactly as it was received."
+            ) from e
     try:
         payload: bytes = base64.urlsafe_b64decode(body.encode("ascii"))
         return json.loads(payload.decode("utf-8"))
@@ -157,8 +192,9 @@ def replay_messages(message: dict[str, Any]) -> list[dict[str, Any]]:
         message: The caller's assistant message whose content is a token.
 
     Returns:
-        list[dict[str, Any]]: For a v2 token, the engine-shaped messages it
-            carries. For v1, the caller's message with the content decoded.
+        list[dict[str, Any]]: For a v2 or v3 token, the engine-shaped
+            messages it carries. For v1, the caller's message with the
+            content decoded.
 
     Raises:
         InvalidConversationTokenError: When the token cannot be decoded.
@@ -167,10 +203,5 @@ def replay_messages(message: dict[str, Any]) -> list[dict[str, Any]]:
     decoded: Any = decode_conversation_token(token)
     if token.startswith(f"{_RAW_CONTENT_VERSION}{_SEPARATOR}"):
         return [{**message, "content": decoded}]
-    messages: Any = decoded.get("messages") if isinstance(decoded, dict) else None
-    if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):
-        raise InvalidConversationTokenError(
-            "Conversation token does not carry a turn. Echo the token back "
-            "exactly as it was received."
-        )
+    messages: list[dict[str, Any]] = decoded["messages"]
     return messages

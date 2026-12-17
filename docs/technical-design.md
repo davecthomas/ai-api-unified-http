@@ -163,6 +163,22 @@ stamp). Replay splices them in place of the caller's message. A model
 without tool-use support refuses `extend_messages_with_turn`, so the service
 still encodes its turn as v1. The service still accepts v1 tokens.
 
+**Conversation tokens (v3), from 2.3.1.** v2 is plain JSON, so a Bedrock
+turn with encrypted reasoning (`reasoningContent.redactedContent`, bytes)
+made `json.dumps` raise and the turn answered 500. Library 4.18.0 added
+`ai_api_unified.conversation_replay`, whose v2 is byte-for-byte this
+service's v2 and whose v3 tags each bytes value as `{"__bytes__": "<base64>"}`
+(and wraps a look-alike one-key object as `{"__literal__": {...}}`). The
+service packs and reads v2 and v3 through that module and keeps v1 as its
+own. A model without tool use whose raw content holds bytes gets a v3 token
+of the message v1 replay would build, `{"role": "assistant", "content": ...}`.
+A turn holding a value that is neither JSON nor bytes gets no token and
+a warning, as in the library's `turn_replay_token`: the provider call is
+already paid for, so its text and tool calls still go back. The same
+release fixed the fallback chain's history routing across instances: a
+fresh fallback client builds the candidate whose shape the history is in,
+where before it checked only candidates already built in that process.
+
 **Library 2.33.0 to 2.35.0.** The service passes these through with no logic
 of its own beyond the error-body fields above:
 

@@ -1,4 +1,4 @@
-# ai-api-unified-http 2.3.0
+# ai-api-unified-http 2.3.1
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -2251,6 +2251,14 @@ From 1.11.0 the token holds the turn in the answering engine's own replay
 shape. Before that, an OpenAI or Gemini token could not be replayed at all:
 the second turn came back as a 400 from the provider. Claude tokens from
 earlier versions (`v1.`) are still accepted.
+
+From 2.3.1 (library 4.18.0) a Bedrock turn whose reasoning came back
+encrypted gets a token starting `v3.`. Before, packing that turn failed and
+the request answered 500. Other turns still get `v2.` tokens. Treat both
+the same: echo the token back as it is. A turn a fallback answered now
+replays to that fallback engine on any instance. Before, an instance that
+had not yet used the fallback sent the history to the primary, which
+rejected it.
 
 `tool_choice` forces the model to call the named tool. Claude Opus 5.5 and
 Fable 5.1 refuse any forced choice, so a turn setting one on those models is
