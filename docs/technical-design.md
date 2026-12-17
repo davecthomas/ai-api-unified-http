@@ -545,6 +545,13 @@ OpenAI engine takes back a tool-calling turn, and other engines answer 400
 every OpenAI-compatible chat call, since those run on the conversation call
 and return correctly redacted text.
 
+The library does not redact a turn's built-in tool fields either
+(`builtin_tool_uses`, `sources`, `builtin_tool_calls`), and the service
+returns them as they are. They are their own fields, the substance of a
+search or a code run, not a copy of the redacted text as the token is, so
+they are documented rather than withheld. A deployment that must redact all
+model output keeps built-in tools denied, as the shipped profile does.
+
 The choice of direction belongs to whoever configures the deployment, which
 is why it is a profile setting.
 

@@ -624,7 +624,10 @@ The service adds two behaviors:
     are redacted too. A streaming call returns 400, since redaction cannot
     be guaranteed across chunks. Conversation turns carry no
     `conversation_token`, because the token would hold the model's
-    unredacted turn. Tool call arguments come back as the model wrote them.
+    unredacted turn. Only `text` and `thinking_text` are redacted: tool call
+    arguments, and built-in tools' uses, sources and outputs, come back as
+    the provider returned them. A deployment that must redact all model
+    output keeps built-in tools denied, as the shipped profile does.
 
 `HTTP_COST_LOG_PATH` sets the sink, defaulting to `cost-events.jsonl`. On Cloud
 Run, events go to stdout and land in Cloud Logging.
