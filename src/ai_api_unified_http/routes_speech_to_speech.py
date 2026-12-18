@@ -64,7 +64,7 @@ from .clients import (
     model_denial,
 )
 from .cors import CORS_ORIGINS_ENV, origin_allowed
-from .errors import error_for
+from .errors import error_code_for_status, error_for
 from .profiles import ProfileScope
 from .rate_limit import (
     bucket_of,
@@ -243,7 +243,7 @@ async def _refusal_for(
     if isinstance(error, HTTPException):
         return SessionRefusedError(
             close_code_for(error.status_code),
-            "forbidden" if error.status_code == 403 else "invalid_request",
+            error_code_for_status(error.status_code),
             str(error.detail),
         )
     mapped: tuple[int, ErrorResponse] | None = await error_for(connection, error)

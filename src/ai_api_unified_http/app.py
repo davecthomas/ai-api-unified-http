@@ -10,11 +10,13 @@ Run locally with:
 
 import logging
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from typing import Any
 
 from ai_api_unified.__version__ import __version__ as library_version
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -22,6 +24,7 @@ from .__version__ import __version__ as service_version
 from .auth import ApiKeyAuthMiddleware, verify_auth_configured
 from .builtin_tools import log_builtin_tools_config
 from .caller_context import CallerContextMiddleware
+from .clients import verify_default_models
 from .config import load_env_file, log_env_file_result
 from .cors import cors_origins
 from .cost import (
@@ -32,7 +35,11 @@ from .cost import (
     verify_cost_capture,
 )
 from .cost_rollup import CostRollupStore, CostRollupWriter, cost_rollup_store
-from .errors import EXCEPTION_HANDLERS, ErrorEnvelopeMiddleware
+from .errors import (
+    EXCEPTION_HANDLERS,
+    ErrorEnvelopeMiddleware,
+    handle_request_validation,
+)
 from .fallback import verify_fallback_config
 from .logging_setup import configure_logging
 from .openai_compat import (
@@ -54,6 +61,7 @@ from .request_limits import (
     max_media_request_bytes,
     max_request_bytes,
 )
+from .router_guard import verify_router_config
 from .routes_admin import router as admin_router
 from .routes_costs import router as costs_router
 from .routes_profiles import router as profiles_router
@@ -70,6 +78,7 @@ from .run_grants import (
 )
 from .schemas import HealthResponse, ReadinessResponse
 from .secret_store import SECRET_BACKEND_ENV, secret_resolver
+from .settings import verify_settings
 from .user_tokens import USER_TOKEN_SECRETS_ENV, verify_user_token_config
 
 API_VERSION: str = "v1"
@@ -131,6 +140,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     log_env_file_result(env_applied)
 
+    # Every HTTP_* setting, the env file's included, before anything reads
+    # one: a malformed number or flag used to be replaced by its default in
+    # silence, so a typo turned a limit off.
+    verify_settings()
+
     # The configuration file has to be resolved first: its middleware section
     # decides both whether the library emits cost events and which topic it
     # publishes them on.
@@ -142,6 +156,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     # Refuses a chain naming an engine or a reason that does not exist.
     verify_fallback_config()
+
+    # Refuses a router whose follow-up mode keeps state on the shared client.
+    verify_router_config()
+
+    # Builds the default completions, image and video clients, so a missing
+    # or retired default model stops the deploy instead of failing the first
+    # request. On worker threads: the builds can probe the provider.
+    await verify_default_models()
 
     # Refuses a misspelled built-in tool kind, which would leave it off.
     log_builtin_tools_config()
@@ -238,6 +260,36 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     shutdown_opentelemetry()
 
 
+def _document_validation_error_code(app: FastAPI) -> None:
+    """Add the `error` field to the 422 body FastAPI documents.
+
+    FastAPI documents every 422 as its own HTTPValidationError, a `detail`
+    list. handle_request_validation adds `error` to that body, so the schema
+    gains it too, and the generated clients type it.
+    """
+    generate: Callable[[], dict[str, Any]] = app.openapi
+
+    def openapi() -> dict[str, Any]:
+        if app.openapi_schema is not None:
+            return app.openapi_schema
+        schema: dict[str, Any] = generate()
+        validation: dict[str, Any] | None = (
+            schema.get("components", {}).get("schemas", {}).get("HTTPValidationError")
+        )
+        if validation is not None:
+            validation.setdefault("properties", {})["error"] = {
+                "type": "string",
+                "title": "Error",
+                "description": "Machine-readable error code: invalid_request.",
+            }
+            required: list[str] = validation.setdefault("required", [])
+            if "error" not in required:
+                required.append("error")
+        return schema
+
+    app.openapi = openapi  # type: ignore[method-assign]
+
+
 def create_app() -> FastAPI:
     """Build the FastAPI app with the v1 router and health endpoint."""
     app = FastAPI(
@@ -252,6 +304,10 @@ def create_app() -> FastAPI:
     )
     for exception_type, handler in EXCEPTION_HANDLERS:
         app.add_exception_handler(exception_type, handler)
+    # Its body keeps FastAPI's list under `detail`, so it is not an
+    # ErrorResponse and stays out of EXCEPTION_HANDLERS, which error_for reads.
+    app.add_exception_handler(RequestValidationError, handle_request_validation)
+    _document_validation_error_code(app)
     app.add_exception_handler(OpenAIRequestError, handle_openai_request_error)
     # Starlette runs the last-added middleware outermost, so CORS is added
     # after auth in order to wrap it. A 401 raised by auth has to carry CORS
