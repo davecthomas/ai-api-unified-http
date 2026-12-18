@@ -710,8 +710,10 @@ The service adds two behaviors:
 `cost-events.jsonl`, one JSON object per line. Set it to `-` (3.1.0) to write
 each event as one JSON line to standard output instead. The image sets `-`,
 so on Cloud Run each event lands in Cloud Logging with its fields, such as
-`jsonPayload.usd_cost`, which you can filter and sum. Startup refuses to run
-when the file cannot be written (3.1.0).
+`jsonPayload.usd_cost`, which you can filter and sum. The plain log line for
+each event stays too, so OpenTelemetry log export still receives it. Filter
+on `jsonPayload.event` to count each event once. Startup refuses to run when
+the file cannot be written (3.1.0).
 
 Two kinds of event land there. `ai_api_call_cost` is one provider call, as
 before. `ai_api_request_cost` (library 3.3.0) is one request: its `calls`
@@ -914,8 +916,11 @@ Deploys to Google Cloud Run, into your own project with your own provider
 keys. The image is a plain container, so any container host will run it.
 From 3.1.0 it runs as a user that can write `/artifacts`, and it sets
 `HTTP_ARTIFACT_DIR=/artifacts` and `HTTP_COST_LOG_PATH=-`. Generated files
-then work with no setup, but they stay inside that one container: mount a
-volume or bucket at `/artifacts` to keep them, as `make gcp-deploy` does.
+then work with no setup, but they stay inside that one container and are
+never deleted. Mount a volume or bucket at `/artifacts`, as `make gcp-deploy`
+does. On Cloud Run this matters more: the container's files are held in
+memory, so startup logs a warning when `/artifacts` is not a mounted volume.
+A deploy from the Cloud Run button has no bucket, so it gets that warning.
 
 Scales to zero, wakes in seconds, and the always-free tier covers 2M requests
 and 180k vCPU-seconds a month. A billing account is required even inside the

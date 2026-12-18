@@ -641,7 +641,7 @@ Implemented in `cost.py`, attached and verified by the app lifespan.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `HTTP_COST_LOG_PATH` | `cost-events.jsonl` | Sink file; startup creates parent directories and refuses to run when it cannot append to the file. `-` writes each event as one JSON line to standard output and stops the cost topic propagating to the root logger, which would print it again as text. The image sets `-` (3.1.0) |
+| `HTTP_COST_LOG_PATH` | `cost-events.jsonl` | Sink file; startup creates parent directories and refuses to run when it cannot append to the file. `-` writes each event as one JSON line to standard output, in one `os.write` so that workers sharing the pipe cannot split an event of up to 4 KiB. The topic still propagates, so the root handler prints each event again as text: OpenTelemetry's log exporter listens on the root logger. The image sets `-` (3.1.0) |
 | `HTTP_COST_TOPIC` | `ai_api_unified.observability.cost` | Logger to attach to; set it when a deployment changes the library's `emit_cost_topic` |
 
 Startup attaches the handler, then calls `verify_cost_capture()`, which raises

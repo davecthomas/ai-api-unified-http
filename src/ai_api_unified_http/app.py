@@ -21,6 +21,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from .__version__ import __version__ as service_version
+from .artifacts import warn_on_artifacts_in_memory
 from .auth import ApiKeyAuthMiddleware, verify_auth_configured
 from .builtin_tools import log_builtin_tools_config
 from .caller_context import CallerContextMiddleware
@@ -181,6 +182,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logging.getLogger(__name__).info(
             "batches: off (set %s to enable)", USER_TOKEN_SECRETS_ENV
         )
+
+    warn_on_artifacts_in_memory()
 
     limit: int = rate_limit()
     if limit:

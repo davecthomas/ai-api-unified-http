@@ -205,13 +205,36 @@ class JsonLinesCostHandler(logging.Handler):
             payload.update(_structured_fields(record))
             line: str = json.dumps(payload, default=str) + "\n"
             if self.path is None:
-                sys.stdout.write(line)
-                sys.stdout.flush()
+                _write_stdout(line)
             else:
                 with self.path.open("a", encoding="utf-8") as sink:
                     sink.write(line)
         except Exception:  # noqa: BLE001 - logging must never raise into callers
             self.handleError(record)
+
+
+def _write_stdout(line: str) -> None:
+    """Write one event to standard output in a single system call.
+
+    Several workers share one stdout pipe, and a pipe keeps a write whole
+    only when it is one call of at most 4 KiB. A buffered `sys.stdout.write`
+    may split a line across calls, so the line is encoded and handed to the
+    file descriptor at once. Where stdout has no descriptor, as under a test's
+    capture, it is written the ordinary way.
+    """
+    data: bytes = line.encode("utf-8")
+    try:
+        fd: int = sys.stdout.fileno()
+    except (AttributeError, OSError, ValueError):
+        sys.stdout.write(line)
+        sys.stdout.flush()
+        return
+    # Text already buffered goes out first, so lines stay in order.
+    sys.stdout.flush()
+    view: memoryview = memoryview(data)
+    while view:
+        written: int = os.write(fd, view)
+        view = view[written:]
 
 
 def cost_topic() -> str:
@@ -248,10 +271,9 @@ def attach_cost_handler() -> logging.Handler | None:
     # Cost events are records the service must not drop, so the topic opts out
     # of whatever level the root logger is set to.
     topic_logger.setLevel(logging.INFO)
-    if path is None:
-        # The root handler also writes to standard output, as plain text, so
-        # each event would appear twice: once as text, once as JSON.
-        topic_logger.propagate = False
+    # The topic keeps propagating, even to standard output, where the root
+    # handler prints each event again as text: OpenTelemetry's log exporter
+    # listens on the root logger, and cost events must reach it too.
     logger.info(
         "cost events -> %s (topic %s)",
         "standard output" if path is None else path,
