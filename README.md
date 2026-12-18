@@ -1,4 +1,4 @@
-# ai-api-unified-http 3.0.0
+# ai-api-unified-http 3.0.1
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -693,15 +693,18 @@ The service adds two behaviors:
     files and the names of media parts (file bytes are not changed). The
     model's own earlier turns go back as they are. Streaming, conversations
     and built-in tools all work. Before 4.20.0 streaming calls returned 400
-    and conversations were refused.
+    and conversations were refused. From 3.0.1 (library 4.20.4) the router's
+    classifier reads the redacted text too, on `/v1/route` and on routed
+    calls, and so does each Claude batch request's system prompt.
   - `output_only` or `input_output`: the reply's `text` and `thinking_text`
     are redacted too. A streaming call returns 400, since redaction cannot
     be guaranteed across chunks. Conversation turns carry no
     `conversation_token`, because the token would hold the model's
-    unredacted turn. Only `text` and `thinking_text` are redacted: tool call
-    arguments, and built-in tools' uses, sources and outputs, come back as
-    the provider returned them. A deployment that must redact all model
-    output keeps built-in tools denied, as the shipped profile does.
+    unredacted turn. From 3.0.1 (library 4.20.4) built-in tools' results
+    are redacted too: each source's URL and title, and each built-in tool
+    call's input, output and file names. Images and other binary files keep
+    their bytes. Tool call arguments come back as the provider returned
+    them, because your own tool runs on them.
 
 `HTTP_COST_LOG_PATH` sets the sink, defaulting to `cost-events.jsonl`. On Cloud
 Run, events go to stdout and land in Cloud Logging.
@@ -2102,7 +2105,9 @@ back empty.
 
 **PII redaction.** From 2.4.0 (library 4.20.0) built-in tools work with the
 PII redaction middleware on. Both routes send built-in tools on a
-conversation call, which the library refused under redaction before.
+conversation call, which the library refused under redaction before. From
+3.0.1 (library 4.20.4) output redaction covers what they return: sources,
+inputs, outputs and file names.
 
 `/v1/structured` does not take built-in tools, because the library runs none
 on a structured call; it answers `builtin_tools` with a 400 rather than
