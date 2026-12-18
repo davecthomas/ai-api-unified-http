@@ -31,6 +31,7 @@ from .artifacts import (
     store_artifact,
     write_job,
 )
+from .errors import public_error_text, scrub_secrets
 
 logger: Final[logging.Logger] = logging.getLogger(__name__)
 
@@ -124,8 +125,12 @@ def run_video_job(
 
         if status in {"failed", "canceled", "cancelled"}:
             record.status = "failed"
-            record.error = getattr(provider_job, "error_message", None) or (
-                f"Provider reported the job as {status}."
+            # Stored, then served on poll and on the event stream, so it is
+            # cleaned before it is kept: the provider's text can quote the
+            # service's key.
+            record.error = scrub_secrets(
+                getattr(provider_job, "error_message", None)
+                or f"Provider reported the job as {status}."
             )
             write_job(caller, record)
             return
@@ -159,5 +164,5 @@ def run_video_job(
     except Exception as error:
         logger.exception("video job %s failed", record.job_id)
         record.status = "failed"
-        record.error = str(error)
+        record.error = public_error_text(error)
         write_job(caller, record)

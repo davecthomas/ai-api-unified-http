@@ -1,4 +1,4 @@
-# ai-api-unified-http 2.5.0
+# ai-api-unified-http 3.0.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -129,6 +129,42 @@ stops the deploy rather than failing calls later. It refuses to start when:
   and an outage passes. The builds also warm the clients the first requests
   use.
 
+### The service's secret
+
+Some features need a secret that only this service knows: a long random value
+in the `HTTP_USER_TOKEN_SECRETS` setting. It never leaves the service. The
+service uses it to stamp what it hands out, and checks the stamp when it comes
+back. Only the service can make a stamp that matches.
+
+You need it for:
+
+- **Batches** (3.0.0). The service stamps each batch id for the app that
+  submitted it, so only that app can read, collect or cancel the batch.
+  Without the secret, every `/v1/batches` endpoint answers 503. See
+  [Batches](#batches).
+- **User tokens.** Without the secret, `POST /v1/user-tokens` answers 503. See
+  [User tokens](#user-tokens-one-user-from-a-browser).
+- **Code sandboxes kept across turns.** See [Built-in tools](#built-in-tools).
+
+Make one with:
+
+```bash
+openssl rand -hex 32
+```
+
+It must be at least 32 characters. Keep it in the environment, never in a file
+in the repo. Locally, put it in `.env`. On Google Cloud, `make
+gcp-service-secret` creates it in Secret Manager (see [Deploy](#deploy)). On
+another host, store it with your other secrets.
+
+To change it, put the new value first and keep the old one after a comma:
+`HTTP_USER_TOKEN_SECRETS=new,old`. The first value stamps, and the service
+accepts every value listed. Drop the old value once you have collected its
+batches and its tokens have expired. If you drop it sooner, every batch id and
+token it stamped stops working.
+
+Startup logs whether batches and user tokens are on.
+
 ### Authentication
 
 Every `/v1` endpoint spends provider credits, and callers never hold provider
@@ -220,7 +256,9 @@ grant key:
 
 - opens only `POST /v1/conversations/turn`; every other endpoint answers 403
 - runs every turn on the grant's engine and model, whatever the request body
-  names, so the body can leave `engine` and `model` out
+  names, so the body can leave `engine` and `model` out. A turn never moves
+  to a [fallback model](#model-fallback) (3.0.0), so the spend limit counts
+  every turn.
 - stops working once the run has spent its `spend_limit_usd` (402
   `run_grant_spend_limit`), when the grant expires, or when the issuer
   revokes it (401)
@@ -569,17 +607,19 @@ The service enforces what the token says, whatever the browser sends:
   `<engine>:<model>` for one, and `auto` for
   [difficulty routing](#difficulty-routing). A completions or embeddings call
   outside the list answers 403. A request that leaves `model` out needs the
-  bare engine. Omit `models` to allow any.
+  bare engine. Omit `models` to allow any. A call made with a token that has
+  a `models` list never moves to a [fallback model](#model-fallback) (3.0.0):
+  the service checked the list against the model the request named.
 - **The profile.** `profile_id` names one of the key's model profiles, which
   the token's calls run under. `X-Model-Profile` with a token answers 403.
 - **The lifetime.** 15 minutes by default, at most an hour.
 - **The rate limit.** Each user counts on their own, so one browser cannot
   spend the application's whole budget.
 
-Tokens are signed with `HTTP_USER_TOKEN_SECRETS` (HMAC-SHA256) and stored
-nowhere. The first key signs and every listed key verifies, so a key is rotated
-by putting the new one first and removing the old one an hour later. Removing
-the issuing API key from `HTTP_API_KEYS` ends its tokens too.
+The service signs each token with [its secret](#the-services-secret) and
+stores none of them. To change the secret, put the new value first and remove
+the old one an hour later, once its tokens have expired. Removing the issuing
+API key from `HTTP_API_KEYS` ends its tokens too.
 
 `POST /v1/user-tokens/revoke` with `{"user_id": ...}` refuses every token the
 key minted for that user up to now. It needs `HTTP_REDIS_URL`. With Redis set,
@@ -881,8 +921,17 @@ From a checkout, with `gcloud` installed:
 gcloud auth login
 make gcp-project PROJECT=your-project-id BILLING=0000-0000-0000   # once
 make gcp-secrets PROJECT=your-project-id
+make gcp-service-secret PROJECT=your-project-id                   # once
 make gcp-deploy  PROJECT=your-project-id
 ```
+
+`make gcp-service-secret` creates [the service's secret](#the-services-secret)
+in Secret Manager from a random value, and lets the service read it. If the
+secret already exists, it leaves it alone. `make gcp-deploy` gives it to the
+service, and the deploy fails while it is missing. So a project set up before
+3.0.0 runs `make gcp-service-secret` once before its next deploy. A project
+that wants neither batches nor user tokens deploys with `SERVICE_SECRET=`
+(empty).
 
 Generated images and video need a bucket, created once:
 
@@ -1078,6 +1127,13 @@ Another 4xx is `request_failed`, another 5xx `server_error`. A 422 for a
 request body that does not match the schema keeps FastAPI's list of fields in
 `detail`, each with `loc`, `msg` and `type`. The OpenAI-compatible routes put
 the same code in OpenAI's `error.code`.
+
+A provider's error message can quote part of the key a call used, and that key
+is the service's. So no error message shows a key (3.0.0). The service
+describes a refused key or an empty account in its own words. In any other
+message, the provider keys the service holds, and anything shaped like a key,
+become `[redacted]`. This covers error bodies, stream errors, video job errors,
+transcription attempts and batch item errors.
 
 ### OpenAI-compatible endpoints
 
@@ -1428,6 +1484,12 @@ The chain sits behind whatever engine a request names, and a pair naming the
 requested model itself is skipped. The service refuses to start if the chain
 names an engine or a reason that does not exist, so a typo surfaces at deploy
 time rather than during an outage.
+
+Some calls never fall back (3.0.0). A turn made with a
+[run grant](#run-grants) key stays on the grant's model, so the spend limit
+counts every turn. A call made with a
+[user token](#user-tokens-one-user-from-a-browser) that has a `models` list
+stays on the model the list allowed. Either one gets the error instead.
 
 | Reason | Fails over by default | Typical causes |
 |---|---|---|
@@ -1997,7 +2059,7 @@ conversation again with that turn's `conversation_token` as the last
 assistant message, no new user message, and the same `builtin_tools`. A turn
 that ran code keeps its sandbox, and its files, for later turns. Every caller
 shares the provider key, so each sandbox id in a `conversation_token` is
-sealed for the caller it was issued to (HMAC under `HTTP_USER_TOKEN_SECRETS`)
+sealed for the caller it was issued to (stamped with [the service's secret](#the-services-secret))
 and works only for that caller: the Claude assistant message's
 `container_id`, and on OpenAI the `container_id` of a `code_interpreter_call`,
 a hosted `shell_call`'s environment and a cited container file. Any other
@@ -2240,11 +2302,20 @@ curl -X POST "$BASE/v1/batches" -H "Authorization: Bearer $KEY" \
     "engine": "claude",
     "requests": [{"custom_id": "row-1", "prompt": "Classify: ..."}]
   }'
-# -> {"batch_id": "batch_abc", "status": "in_progress", ...}
+# -> {"batch_id": "claude:msgbatch_01ab~Qm9v...", "status": "in_progress", ...}
 
-curl "$BASE/v1/batches/batch_abc?engine=claude"          -H "Authorization: Bearer $KEY"
-curl "$BASE/v1/batches/batch_abc/results?engine=claude"  -H "Authorization: Bearer $KEY"
+curl "$BASE/v1/batches/$BATCH_ID?engine=claude"          -H "Authorization: Bearer $KEY"
+curl "$BASE/v1/batches/$BATCH_ID/results?engine=claude"  -H "Authorization: Bearer $KEY"
 ```
+
+A batch id works only for the app that submitted the batch (3.0.0). Every
+app's batches go to the same provider account, on the service's keys. So the
+`batch_id` you get is the provider's id plus a stamp made for your app with
+[the service's secret](#the-services-secret). Status, results and cancel take
+only an id stamped for the app asking, with the same `engine`. Any other id
+gets a 404, as if the batch did not exist. Without the secret, every batch
+endpoint answers 503. An id from before 3.0.0 has no stamp and gets a 404, so
+collect earlier batches before you upgrade.
 
 `engine` travels with the id on every call. A batch lives inside one provider's
 account, so the id alone does not say which client can ask about it.

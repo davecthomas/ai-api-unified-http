@@ -87,6 +87,7 @@ from .routes_v1 import (
     _turn_token,
     _usd_cost,
     _vector_from,
+    may_fall_back,
 )
 from .run_grants import (
     RunGrant,
@@ -976,7 +977,7 @@ async def chat_completions(
         await _check_grant_spend(grant, store)
 
     scope: ProfileScope | None = await _profile_scope(http_request, engine, model=model)
-    client: Any = _client_for(scope, engine, model, True)
+    client: Any = _client_for(scope, engine, model, may_fall_back(http_request, True))
     max_tokens: int | None = request.max_completion_tokens or request.max_tokens
     include_usage: bool = bool((request.stream_options or {}).get("include_usage"))
 

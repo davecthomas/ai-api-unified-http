@@ -214,7 +214,10 @@ FALLBACK_DESCRIPTION: Final[str] = (
     "overloaded, rate limited past its backoff, or out of quota. Set false "
     "when only the requested model will do. Has no effect on a deployment "
     "with no chain. A candidate that failed recently is resting, and a "
-    "request during its rest starts on the next candidate without asking it."
+    "request during its rest starts on the next candidate without asking it. "
+    "Ignored, and treated as false, on a call made with a run grant key or "
+    "with a user token that has a models list: such a call stays on the "
+    "model it was checked against."
 )
 
 RETRY_POLICY_DESCRIPTION: Final[str] = (
@@ -1384,7 +1387,9 @@ class BatchJobResponse(BaseModel):
     `batch_id` has to be presented with the same `engine` and `model` on every
     later call. A batch lives inside one provider's account, and the client
     that can ask about it is the one built for that engine, so the id alone
-    does not identify it.
+    does not identify it. It is the library's id with a stamp for the caller
+    that submitted it (`<library id>~<stamp>`), and it works only for that
+    caller (3.0.0).
 
     Counts are optional because providers report different subsets, and the
     library passes through what it was given rather than inventing zeros that

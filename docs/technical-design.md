@@ -170,6 +170,17 @@ client for the fallback's engine and model. Cost events need nothing: each
 engine emits its own, so the sink already records the fallback's engine and
 model.
 
+**Calls that never fall back.** `may_fall_back` in routes_v1.py turns the
+chain off for two credentials (3.0.0), on `/v1/completions`, `/v1/structured`,
+conversation turns and `/openai/v1/chat/completions`, which always asked for
+it before. A run grant pins a priced model, and its spend limit counts only
+turns the service can price, so a fallback onto an unpriced model would add
+nothing to the run's total. A user token's `models` list is checked against
+the model the request names, so a fallback would serve a model the list never
+allowed. Filtering the chain per token was the alternative; it would need a
+pooled client per model list, for a feature whose point is to hold the user to
+the list.
+
 **Startup check.** The library validates fallback engine tokens when it builds
 a client, which here is the first request per pool key. A typo would
 therefore surface as failed requests during the first outage.
@@ -462,6 +473,28 @@ Not built yet: the router's band. A request with a `route` hint on a grant
 would switch that call from the pinned model to a tier band capped at the
 pinned model's tier (meta-harness technical design, section 6). The service
 does not expose the router yet, so a grant only pins.
+
+## Batch ids
+
+Implemented in `batch_ids.py`. Every caller's batches go to the service's one
+provider account, so the provider's id alone used to let any API key read,
+collect or cancel any other key's batch. From 3.0.0 the submit response
+returns the library's id with a stamp after it, `<library id>~<stamp>`. The
+stamp is an HMAC-SHA256 of the caller's label, the engine and the id, under
+the first key in `HTTP_USER_TOKEN_SECRETS`, with its own domain prefix so it
+cannot be confused with a user token or a sandbox seal. Status, results and
+cancel recompute it for the caller asking against every listed key, so
+rotation works as it does for user tokens. A missing or wrong stamp is a 404,
+the same answer as a batch that does not exist, and no provider call is made.
+
+A stamp needs no storage. That matters here: the service scales to zero,
+production has no Redis, and the artifact bucket deletes files after a day,
+while a batch runs for up to a day and its results stay for weeks. Without a
+key the service can neither stamp nor check, so submit answers 503 before
+anything is sent, and the other routes answer 503 too.
+
+Grant keys and user tokens cannot reach the batch routes, so the caller is
+always an API key's label.
 
 ## Conversation `raw_content` round-trip
 
@@ -813,6 +846,19 @@ construction, where the engine is still known, into
 `ProviderNotConfiguredError` → **503**, with the variable name in the detail.
 The status is 503 and not a 4xx because the caller did nothing wrong, and
 retrying will not help until an operator acts.
+
+**Provider text.** A provider's message can quote the key a call used
+(OpenAI's 401 does, starred in the middle), and that key is shared by every
+caller. `credential_failure_detail` answers a refused key or an exhausted
+account in the service's words. From 3.0.0, `scrub_secrets` also runs on every
+detail `_error_response` builds, which covers every HTTP and WebSocket error
+body. It masks the provider keys in the process environment by value, and
+text shaped like an OpenAI, Anthropic, Google, AWS or xAI key or a bearer
+token. Text that leaves by another path is cleaned where it is made: a video
+job's stored error (`public_error_text`), each transcription attempt and the
+all-engines-failed 502 (`public_attempt_message`, which uses the fixed
+sentence when the attempt's reason is a refused key or no quota), each batch
+item's `error_message`, and a stream's error event.
 
 **Everything else.** `ErrorEnvelopeMiddleware` converts any unhandled
 exception into the same JSON error shape with a 500. It runs inside CORS and

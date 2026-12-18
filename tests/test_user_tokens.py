@@ -361,3 +361,69 @@ def test_artifacts_belong_to_the_user() -> None:
         expires_at=1,
     )
     assert _caller_of(request) == "webapp:user-1"
+
+
+class TestFallbackStaysOnTheCheckedModel:
+    """A token's model list is checked against the model the request names.
+
+    A fallback would serve the call on a model the list never saw, so a call
+    made with a token that has a list never falls back (3.0.0).
+    """
+
+    def _fallback_flags(self, getter: MagicMock) -> set[Any]:
+        return {
+            call.kwargs["fallback"] for call in getter.call_args_list if call.kwargs
+        }
+
+    def test_a_token_with_a_model_list_does_not_fall_back(
+        self, app: FastAPI, pooled: MagicMock
+    ) -> None:
+        token: str = _mint(app, models=["claude:claude-sonnet-5-5"])
+        response = _as(app, token).post(
+            "/v1/completions",
+            json={
+                "engine": "claude",
+                "model": "claude-sonnet-5-5",
+                "prompt": "hi",
+                "fallback": True,
+            },
+        )
+        assert response.status_code == 200, response.text
+        assert self._fallback_flags(pooled) == {False}
+
+    def test_a_token_without_a_model_list_keeps_the_requests_choice(
+        self, app: FastAPI, pooled: MagicMock
+    ) -> None:
+        token: str = _mint(app)
+        response = _as(app, token).post(
+            "/v1/completions",
+            json={"engine": "claude", "prompt": "hi", "fallback": True},
+        )
+        assert response.status_code == 200, response.text
+        assert self._fallback_flags(pooled) == {True}
+
+    def test_an_api_key_keeps_the_requests_choice(
+        self, app: FastAPI, pooled: MagicMock
+    ) -> None:
+        response = _as(app, APP_KEY).post(
+            "/v1/completions",
+            json={"engine": "claude", "prompt": "hi", "fallback": True},
+        )
+        assert response.status_code == 200, response.text
+        assert self._fallback_flags(pooled) == {True}
+
+    def test_the_openai_route_does_not_fall_back_for_a_token_with_a_list(
+        self, app: FastAPI, pooled: MagicMock
+    ) -> None:
+        # This route always fell back before 3.0.0. Only how the client is
+        # built matters here; the fake cannot answer this route's call.
+        token: str = _mint(app, models=["claude"])
+        TestClient(
+            app,
+            headers={"Authorization": f"Bearer {token}"},
+            raise_server_exceptions=False,
+        ).post(
+            "/openai/v1/chat/completions",
+            json={"model": "claude", "messages": [{"role": "user", "content": "hi"}]},
+        )
+        assert self._fallback_flags(pooled) == {False}

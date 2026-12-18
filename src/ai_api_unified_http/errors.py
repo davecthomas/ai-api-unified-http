@@ -20,6 +20,7 @@ classification reads it directly instead of matching on message text.
 
 import json
 import logging
+import os
 import re
 import uuid
 from collections.abc import Awaitable, Callable
@@ -209,10 +210,15 @@ def _error_response(
     builtin_tool: str | None = None,
     denial_reason: str | None = None,
 ) -> JSONResponse:
-    """Build the uniform error body shared by every failure path."""
+    """Build the uniform error body shared by every failure path.
+
+    Every detail passes through `scrub_secrets`: a provider message can
+    quote the service's key, and this is the one place every HTTP and
+    WebSocket error body is built.
+    """
     body = ErrorResponse(
         error=error_code,
-        detail=detail,
+        detail=scrub_secrets(detail),
         engine=engine,
         tag=tag,
         provider_status=provider_status,
@@ -291,6 +297,16 @@ _CREDENTIAL_REASONS: Final[dict[AiFallbackReason, str]] = {
 _FAILED_DEPENDENCY: Final[int] = 424
 
 
+# The service's words for a refused key and an exhausted account, keyed by
+# the library's AiFallbackReason value.
+_CREDENTIAL_SENTENCES: Final[dict[str, str]] = {
+    AiFallbackReason.AUTH_REJECTED.value: "The provider refused the credentials.",
+    AiFallbackReason.QUOTA_EXHAUSTED.value: (
+        "The provider reported no quota or credit left on the account."
+    ),
+}
+
+
 def credential_failure_detail(exc: AiProviderRequestError) -> str | None:
     """The detail for a refused key or an exhausted account, else None.
 
@@ -299,13 +315,104 @@ def credential_failure_detail(exc: AiProviderRequestError) -> str | None:
     its error code and fallback_reason still say which it was.
     """
     if exc.fallback_reason is AiFallbackReason.QUOTA_EXHAUSTED:
-        return "The provider reported no quota or credit left on the account."
+        return _CREDENTIAL_SENTENCES[AiFallbackReason.QUOTA_EXHAUSTED.value]
     if (
         exc.fallback_reason is AiFallbackReason.AUTH_REJECTED
         or exc.status_code in _PROVIDER_AUTH_STATUSES
     ):
-        return "The provider refused the credentials."
+        return _CREDENTIAL_SENTENCES[AiFallbackReason.AUTH_REJECTED.value]
     return None
+
+
+# Text shaped like a provider key or token, wherever it came from. OpenAI's
+# 401 quotes the key with its middle starred out, so `*` counts as key text.
+_SECRET_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
+    re.compile(r"\bsk-[A-Za-z0-9_*\-]{8,}"),  # OpenAI, Anthropic
+    re.compile(r"\bAIza[0-9A-Za-z_\-]{20,}"),  # Google API keys
+    re.compile(r"\bya29\.[0-9A-Za-z_.\-]+"),  # Google OAuth access tokens
+    re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),  # AWS access key ids
+    re.compile(r"\bxai-[A-Za-z0-9]{20,}"),  # xAI
+    re.compile(r"(?i)(?<=bearer )[A-Za-z0-9._~+/\-]{8,}=*"),
+)
+# Environment variables holding provider keys, by name. Their values are
+# masked exactly, which catches a key whose shape no pattern above knows.
+_SECRET_NAME_SUFFIXES: Final[tuple[str, ...]] = (
+    "_API_KEY",
+    "_SECRET_ACCESS_KEY",
+    "_ACCESS_KEY_ID",
+    "_SESSION_TOKEN",
+    "_SUBSCRIPTION_KEY",
+    "_SERVICES_KEY",
+)
+_MIN_SECRET_LENGTH: Final[int] = 8
+REDACTED: Final[str] = "[redacted]"
+
+
+def _configured_secrets() -> list[str]:
+    """The provider keys this process holds, longest first."""
+    values: set[str] = {
+        value.strip()
+        for name, value in os.environ.items()
+        if name.endswith(_SECRET_NAME_SUFFIXES)
+        and len(value.strip()) >= _MIN_SECRET_LENGTH
+    }
+    return sorted(values, key=len, reverse=True)
+
+
+def scrub_secrets(text: str) -> str:
+    """Mask provider keys and key-shaped text in a message bound for a caller.
+
+    Provider messages can quote the key a call used, and that key is the
+    service's, shared by every caller. Masked are the provider keys in this
+    process's environment, by value, and any text shaped like a key or a
+    bearer token.
+
+    Args:
+        text: A message about to leave the process.
+
+    Returns:
+        str: The message with each secret replaced by "[redacted]".
+    """
+    if not text:
+        return text
+    for secret in _configured_secrets():
+        text = text.replace(secret, REDACTED)
+    for pattern in _SECRET_PATTERNS:
+        text = pattern.sub(REDACTED, text)
+    return text
+
+
+def public_error_text(error: BaseException) -> str:
+    """The message a caller may see for a failure: never a key.
+
+    A refused key or an exhausted account anywhere in the error's chain is
+    described in the service's words, as completions errors are; any other
+    message has its secrets masked.
+
+    Args:
+        error: The failure.
+    """
+    current: BaseException | None = error
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, AiProviderRequestError):
+            detail: str | None = credential_failure_detail(current)
+            if detail is not None:
+                return detail
+        current = current.__cause__ or current.__context__
+    return scrub_secrets(str(error))
+
+
+def public_attempt_message(message: str, fallback_reason: str | None) -> str:
+    """One failed attempt's message, as a caller may see it.
+
+    Args:
+        message: The library's message for the attempt.
+        fallback_reason: The library's AiFallbackReason value for it, if any.
+    """
+    sentence: str | None = _CREDENTIAL_SENTENCES.get(fallback_reason or "")
+    return sentence if sentence is not None else scrub_secrets(message)
 
 
 def _profile_credential_failure(
