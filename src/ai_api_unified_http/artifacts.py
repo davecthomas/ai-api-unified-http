@@ -82,6 +82,37 @@ def artifact_root() -> Path:
     return Path(os.environ.get(ARTIFACT_DIR_ENV, DEFAULT_ARTIFACT_DIR))
 
 
+# Cloud Run sets this in every instance.
+CLOUD_RUN_SERVICE_ENV: Final[str] = "K_SERVICE"
+
+
+def warn_on_artifacts_in_memory() -> bool:
+    """Warn when Cloud Run would keep generated files in the instance's memory.
+
+    Cloud Run's own filesystem is held in memory, and nothing deletes an
+    expired artifact: the bucket's lifecycle rule does that. Without a bucket
+    or volume mounted at the artifact directory, every generated file stays
+    in memory until the instance stops. `make gcp-deploy` mounts one; a deploy
+    from the Cloud Run button does not.
+
+    Returns:
+        bool: Whether the warning was logged.
+    """
+    if not os.environ.get(CLOUD_RUN_SERVICE_ENV):
+        return False
+    root: Path = artifact_root().resolve()
+    if os.path.ismount(root):
+        return False
+    logger.warning(
+        "%s (%s) is not a mounted volume, so generated images, video and "
+        "speech are kept in this instance's memory and never deleted. Mount "
+        "a Cloud Storage bucket there, as `make gcp-deploy` does.",
+        ARTIFACT_DIR_ENV,
+        root,
+    )
+    return True
+
+
 def artifact_ttl_seconds() -> int:
     """Return how long an artifact is considered readable."""
     raw: str = os.environ.get(

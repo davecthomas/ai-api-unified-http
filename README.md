@@ -1,4 +1,4 @@
-# ai-api-unified-http 3.0.1
+# ai-api-unified-http 3.1.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -706,8 +706,14 @@ The service adds two behaviors:
     their bytes. Tool call arguments come back as the provider returned
     them, because your own tool runs on them.
 
-`HTTP_COST_LOG_PATH` sets the sink, defaulting to `cost-events.jsonl`. On Cloud
-Run, events go to stdout and land in Cloud Logging.
+`HTTP_COST_LOG_PATH` sets where cost events go. It defaults to the file
+`cost-events.jsonl`, one JSON object per line. Set it to `-` (3.1.0) to write
+each event as one JSON line to standard output instead. The image sets `-`,
+so on Cloud Run each event lands in Cloud Logging with its fields, such as
+`jsonPayload.usd_cost`, which you can filter and sum. The plain log line for
+each event stays too, so OpenTelemetry log export still receives it. Filter
+on `jsonPayload.event` to count each event once. Startup refuses to run when
+the file cannot be written (3.1.0).
 
 Two kinds of event land there. `ai_api_call_cost` is one provider call, as
 before. `ai_api_request_cost` (library 3.3.0) is one request: its `calls`
@@ -908,6 +914,13 @@ completions, the model catalog, and a malformed-body 422.
 
 Deploys to Google Cloud Run, into your own project with your own provider
 keys. The image is a plain container, so any container host will run it.
+From 3.1.0 it runs as a user that can write `/artifacts`, and it sets
+`HTTP_ARTIFACT_DIR=/artifacts` and `HTTP_COST_LOG_PATH=-`. Generated files
+then work with no setup, but they stay inside that one container and are
+never deleted. Mount a volume or bucket at `/artifacts`, as `make gcp-deploy`
+does. On Cloud Run this matters more: the container's files are held in
+memory, so startup logs a warning when `/artifacts` is not a mounted volume.
+A deploy from the Cloud Run button has no bucket, so it gets that warning.
 
 Scales to zero, wakes in seconds, and the always-free tier covers 2M requests
 and 180k vCPU-seconds a month. A billing account is required even inside the
@@ -2223,7 +2236,11 @@ one rejects its key, is rate limited, is out of quota, or is down. Under a
 model profile, each engine uses the profile's key for its provider, and an
 engine the profile has no key for is skipped. With a Gemini API key the
 `google` engine transcribes through a Gemini model, so Cloud Speech-to-Text
-does not need to be enabled. Browser recordings go as they are:
+does not need to be enabled. With `GOOGLE_AUTH_METHOD=service_account` and no
+key, `google` uses Cloud Speech-to-Text instead, which needs `ffprobe` to
+read the audio first. The image does not include `ffprobe`, so on the image
+that engine fails and the call moves on to the next engine, if there is
+one. Use a Gemini API key for `google` in the image. Browser recordings go as they are:
 `audio/webm;codecs=opus` from Chrome and Firefox, `audio/mp4` from Safari.
 
 ```bash

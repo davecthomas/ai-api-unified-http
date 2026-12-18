@@ -264,3 +264,96 @@ def test_a_failing_sink_does_not_raise_into_the_caller(
         logging.getLogger(cost.cost_topic()).info("ai_api_call_cost")
     finally:
         logging.raiseExceptions = True
+
+
+class TestStandardOutputSink:
+    """`HTTP_COST_LOG_PATH=-` writes each event to standard output (3.1.0).
+
+    The image sets it: on Cloud Run each line lands in Cloud Logging with its
+    fields, and no file grows in the container's in-memory filesystem.
+    """
+
+    def test_an_event_is_one_json_line_on_stdout(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        capfd: pytest.CaptureFixture[str],
+    ) -> None:
+        monkeypatch.setenv(cost.COST_LOG_PATH_ENV, cost.STDOUT_COST_SINK)
+        cost.attach_cost_handler()
+        logging.getLogger(cost.cost_topic()).info(
+            "%s %s", "ai_api_call_cost", {"model": "m", "usd_cost": "0.0123"}
+        )
+        out: str = capfd.readouterr().out
+        lines: list[str] = [line for line in out.splitlines() if line.startswith("{")]
+        assert len(lines) == 1
+        event = json.loads(lines[0])
+        assert event["event"] == "ai_api_call_cost"
+        assert event["usd_cost"] == "0.0123"
+        assert not (tmp_path / "cost-events.jsonl").exists()
+
+    def test_the_topic_still_propagates_for_opentelemetry(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # OpenTelemetry's log exporter is a handler on the root logger.
+        monkeypatch.setenv(cost.COST_LOG_PATH_ENV, cost.STDOUT_COST_SINK)
+        cost.attach_cost_handler()
+        with caplog.at_level(logging.INFO):
+            logging.getLogger(cost.cost_topic()).info(
+                "%s %s", "ai_api_call_cost", {"usd_cost": "0.0123"}
+            )
+        assert logging.getLogger(cost.cost_topic()).propagate is True
+        assert "ai_api_call_cost" in caplog.text
+
+    def test_an_event_is_one_write_call(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        calls: list[bytes] = []
+
+        class _Stdout:
+            def fileno(self) -> int:
+                return 1
+
+            def flush(self) -> None:
+                pass
+
+        def _write(fd: int, data: memoryview) -> int:
+            calls.append(bytes(data))
+            return len(data)
+
+        monkeypatch.setattr(cost.sys, "stdout", _Stdout())
+        monkeypatch.setattr(cost.os, "write", _write)
+        big: str = json.dumps({"calls": ["x" * 100] * 60}) + "\n"
+        cost._write_stdout(big)
+        assert calls == [big.encode("utf-8")]
+
+    def test_startup_passes_with_stdout(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv(cost.COST_LOG_PATH_ENV, cost.STDOUT_COST_SINK)
+        cost.attach_cost_handler()
+        cost.verify_cost_capture()
+
+
+class TestUnwritableSink:
+    """A cost file the process cannot write stops startup (3.1.0).
+
+    The handler was attached, so the listener check passed, while every
+    event's amounts were lost to a permission error.
+    """
+
+    def test_startup_refuses_a_file_it_cannot_append_to(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        locked: Path = tmp_path / "locked"
+        locked.mkdir()
+        monkeypatch.setenv(cost.COST_LOG_PATH_ENV, str(locked / "cost-events.jsonl"))
+        cost.attach_cost_handler()
+        locked.chmod(0o555)
+        try:
+            if os.access(locked, os.W_OK):
+                pytest.skip("running as a user that can write any directory")
+            with pytest.raises(cost.CostEventNotCapturedError) as caught:
+                cost.verify_cost_capture()
+        finally:
+            locked.chmod(0o755)
+        message: str = str(caught.value)
+        assert "cannot be written" in message
+        assert cost.COST_LOG_PATH_ENV in message
+        assert repr(cost.STDOUT_COST_SINK) in message
