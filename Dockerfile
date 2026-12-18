@@ -41,14 +41,17 @@ FROM python:3.13-slim AS runtime
 
 # Non-root. Cloud Run does not require it, but a container that never needs
 # root should not run as root.
-RUN useradd --create-home --uid 10001 service
+RUN useradd --create-home --uid 10001 service \
+    && mkdir /artifacts && chown service:service /artifacts
 
 COPY --from=builder /venv /venv
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PATH="/venv/bin:${PATH}" \
-    PYTHONPATH="/app/src"
+    PYTHONPATH="/app/src" \
+    HTTP_ARTIFACT_DIR=/artifacts \
+    HTTP_COST_LOG_PATH=-
 
 WORKDIR /app
 COPY --chown=service:service src/ ./src/

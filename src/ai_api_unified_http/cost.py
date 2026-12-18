@@ -22,6 +22,7 @@ requirement 3).
 import json
 import logging
 import os
+import sys
 from pathlib import Path
 from typing import Any, Final
 
@@ -55,6 +56,10 @@ MIDDLEWARE_CONFIG_PATH_ENV: Final[str] = "AI_MIDDLEWARE_CONFIG_PATH"
 # swap rather than a change to how capture works.
 DEFAULT_COST_LOG_PATH: Final[str] = "cost-events.jsonl"
 COST_LOG_PATH_ENV: Final[str] = "HTTP_COST_LOG_PATH"
+# The sink value that writes each event to standard output instead of a file.
+# A container sets it: Cloud Run keeps stdout in Cloud Logging, and a file in
+# its in-memory filesystem would grow with every call until the instance ends.
+STDOUT_COST_SINK: Final[str] = "-"
 
 _HANDLER_MARKER: Final[str] = "ai_api_unified_http_cost_sink"
 
@@ -164,21 +169,24 @@ def _structured_fields(record: logging.LogRecord) -> dict[str, Any]:
 
 
 class JsonLinesCostHandler(logging.Handler):
-    """Write each cost event to a JSON Lines file.
+    """Write each cost event as one JSON object per line.
 
-    One JSON object per line, so the file is appendable, greppable, and
-    loadable by the metrics pipeline expected to replace it.
+    To a file, so it is appendable, greppable, and loadable by the metrics
+    pipeline expected to replace it; or to standard output, where a log
+    service such as Cloud Logging stores each line with its fields.
     """
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path | None) -> None:
         """Open the sink.
 
         Args:
-            path: Destination file. Parent directories are created.
+            path: Destination file, whose parent directories are created, or
+                None for standard output.
         """
         super().__init__()
-        self.path: Path = path
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path: Path | None = path
+        if self.path is not None:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
         # Marks this handler as ours so repeat attachment stays idempotent.
         self.name = _HANDLER_MARKER
 
@@ -195,8 +203,13 @@ class JsonLinesCostHandler(logging.Handler):
                 "logger": record.name,
             }
             payload.update(_structured_fields(record))
-            with self.path.open("a", encoding="utf-8") as sink:
-                sink.write(json.dumps(payload, default=str) + "\n")
+            line: str = json.dumps(payload, default=str) + "\n"
+            if self.path is None:
+                sys.stdout.write(line)
+                sys.stdout.flush()
+            else:
+                with self.path.open("a", encoding="utf-8") as sink:
+                    sink.write(line)
         except Exception:  # noqa: BLE001 - logging must never raise into callers
             self.handleError(record)
 
@@ -228,13 +241,22 @@ def attach_cost_handler() -> logging.Handler | None:
         if getattr(existing, "name", None) == _HANDLER_MARKER:
             return existing
 
-    path: Path = Path(os.environ.get(COST_LOG_PATH_ENV, DEFAULT_COST_LOG_PATH))
+    raw: str = os.environ.get(COST_LOG_PATH_ENV, DEFAULT_COST_LOG_PATH).strip()
+    path: Path | None = None if raw == STDOUT_COST_SINK else Path(raw)
     handler: JsonLinesCostHandler = JsonLinesCostHandler(path)
     topic_logger.addHandler(handler)
     # Cost events are records the service must not drop, so the topic opts out
     # of whatever level the root logger is set to.
     topic_logger.setLevel(logging.INFO)
-    logger.info("cost events -> %s (topic %s)", path, cost_topic())
+    if path is None:
+        # The root handler also writes to standard output, as plain text, so
+        # each event would appear twice: once as text, once as JSON.
+        topic_logger.propagate = False
+    logger.info(
+        "cost events -> %s (topic %s)",
+        "standard output" if path is None else path,
+        cost_topic(),
+    )
     return handler
 
 
@@ -272,10 +294,37 @@ def verify_cost_capture() -> None:
 
     topic: str = cost_topic()
     topic_logger: logging.Logger = logging.getLogger(topic)
-    if topic_logger.handlers:
-        return
-    raise CostEventNotCapturedError(
-        f"No handler is attached to the cost topic {topic!r}, so every cost "
-        f"event this service produces would be dropped. Set {COST_LOG_PATH_ENV} "
-        f"to a writable path."
-    )
+    if not topic_logger.handlers:
+        raise CostEventNotCapturedError(
+            f"No handler is attached to the cost topic {topic!r}, so every cost "
+            f"event this service produces would be dropped. Set "
+            f"{COST_LOG_PATH_ENV} to a writable path."
+        )
+    _verify_sink_writable(topic_logger)
+
+
+def _verify_sink_writable(topic_logger: logging.Logger) -> None:
+    """Fail when this service's cost file cannot be appended to.
+
+    A handler that cannot write still counts as listening, so the check
+    above passed while every event's amounts were lost: the image ran as a
+    user that could not write its working directory, where the default file
+    lives. Opening the file for append, as each event does, catches that.
+
+    Raises:
+        CostEventNotCapturedError: When the file cannot be opened for append.
+    """
+    for handler in topic_logger.handlers:
+        path: Path | None = getattr(handler, "path", None)
+        if getattr(handler, "name", None) != _HANDLER_MARKER or path is None:
+            continue
+        try:
+            with path.open("a", encoding="utf-8"):
+                pass
+        except OSError as error:
+            raise CostEventNotCapturedError(
+                f"The cost log {str(path)!r} cannot be written ({error}), so "
+                f"every cost event's amounts would be lost. Set "
+                f"{COST_LOG_PATH_ENV} to a file this process can write, or to "
+                f"{STDOUT_COST_SINK!r} to write each event to standard output."
+            ) from error

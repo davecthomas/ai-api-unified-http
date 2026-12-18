@@ -118,6 +118,8 @@ LOG_LEVEL=INFO
 # topic at startup and fails loudly if nothing is listening, because a dropped
 # event is spend with no record of who incurred it.
 # Sink file for cost events, one JSON object per line. Parent dirs are created.
+# "-" writes each event as one JSON line to standard output instead; the image
+# sets it. Startup refuses to run when the file cannot be written.
 # HTTP_COST_LOG_PATH=cost-events.jsonl
 # Logger the library emits cost events on. Set this only if the library's
 # emit_cost_topic was retuned; otherwise capture attaches to a silent topic.
