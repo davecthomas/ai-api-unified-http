@@ -11,6 +11,7 @@ rest of the suite; these tests call the real one.
 import asyncio
 import json
 import logging
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,7 +21,10 @@ import pytest
 from ai_api_unified import AiProviderRequestError
 from ai_api_unified.ai_provider_exceptions import AiProviderConfigurationValueError
 from ai_api_unified.routing.router_config import load_router_config
-from ai_api_unified.util.ai_model_checker import AiModelCheckStatus
+from ai_api_unified.util.ai_model_checker import (
+    AI_MODEL_CHECK_KEY,
+    AiModelCheckStatus,
+)
 from fastapi.testclient import TestClient
 
 from ai_api_unified_http import app as app_module
@@ -115,8 +119,9 @@ class Builds:
     """Records the default client builds and fails the ones told to."""
 
     def __init__(self) -> None:
-        self.built: list[str] = []
+        self.built: set[str] = set()
         self.errors: dict[str, BaseException] = {}
+        self.delays: dict[str, float] = {}
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(
@@ -132,9 +137,11 @@ class Builds:
         )
 
     def _build(self, capability: str) -> object:
+        # The three builds run at once, so the recorder keeps a set.
+        time.sleep(self.delays.get(capability, 0))
         if capability in self.errors:
             raise self.errors[capability]
-        self.built.append(capability)
+        self.built.add(capability)
         return object()
 
 
@@ -154,13 +161,19 @@ def _verify() -> None:
     asyncio.run(clients.verify_default_models())
 
 
+async def _verify_and_time(started: float) -> None:
+    # Startup moves on at the time limit, before the slow build ends.
+    await clients.verify_default_models()
+    assert time.monotonic() - started < 0.25
+
+
 class TestDefaultModels:
     def test_every_default_is_built(
         self, builds: Builds, caplog: pytest.LogCaptureFixture
     ) -> None:
         with caplog.at_level(logging.INFO, logger=clients.__name__):
             _verify()
-        assert builds.built == ["completions", "images", "videos"]
+        assert builds.built == {"completions", "images", "videos"}
         assert "default videos client: built" in caplog.text
 
     def test_a_missing_key_logs_and_startup_goes_on(
@@ -173,7 +186,7 @@ class TestDefaultModels:
             missing_variable="GOOGLE_GEMINI_API_KEY",
         )
         _verify()
-        assert builds.built == ["completions", "videos"]
+        assert builds.built == {"completions", "videos"}
         assert "default images client not built at startup" in caplog.text
 
     def test_the_librarys_missing_key_error_is_not_read_as_a_bad_model(
@@ -190,7 +203,7 @@ class TestDefaultModels:
         error.__cause__ = cause
         builds.errors["images"] = error
         _verify()
-        assert builds.built == ["completions", "videos"]
+        assert builds.built == {"completions", "videos"}
 
     def test_a_retired_default_is_refused_before_it_is_built(
         self, builds: Builds, settings: dict[str, str]
@@ -198,7 +211,7 @@ class TestDefaultModels:
         settings["IMAGE_MODEL_NAME"] = RETIRED_MODEL
         with pytest.raises(clients.DefaultModelError, match="is retired"):
             _verify()
-        assert builds.built == ["completions"]
+        assert "images" not in builds.built
 
     def test_the_providers_404_for_the_default_is_refused(self, builds: Builds) -> None:
         builds.errors["videos"] = AiProviderRequestError(
@@ -234,7 +247,69 @@ class TestDefaultModels:
         )
         builds.errors["completions"] = TimeoutError("probe timed out")
         _verify()
-        assert builds.built == ["images", "videos"]
+        assert builds.built == {"images", "videos"}
+
+    def test_under_strict_a_missing_fallback_is_refused(
+        self,
+        builds: Builds,
+        monkeypatch: pytest.MonkeyPatch,
+        settings: dict[str, str],
+    ) -> None:
+        # "strict" fails the build on any missing model, so every `auto` call
+        # would fail.
+        settings[AI_MODEL_CHECK_KEY] = "strict"
+        monkeypatch.setattr(
+            clients.AIFactory,
+            "last_model_check_report",
+            lambda: [
+                _check(AiModelCheckStatus.AVAILABLE),
+                _check(AiModelCheckStatus.MISSING),
+            ],
+        )
+        builds.errors["completions"] = ValueError("model_check.mode=strict: ...")
+        with pytest.raises(clients.DefaultModelError, match="completions"):
+            _verify()
+
+    def test_under_strict_an_unreachable_fallback_only_warns(
+        self,
+        builds: Builds,
+        monkeypatch: pytest.MonkeyPatch,
+        settings: dict[str, str],
+    ) -> None:
+        # Unreachable is a missing key; keys only ever warn.
+        settings[AI_MODEL_CHECK_KEY] = "strict"
+        monkeypatch.setattr(
+            clients.AIFactory,
+            "last_model_check_report",
+            lambda: [
+                _check(AiModelCheckStatus.AVAILABLE),
+                _check(AiModelCheckStatus.UNREACHABLE),
+            ],
+        )
+        builds.errors["completions"] = ValueError("model_check.mode=strict: ...")
+        _verify()
+        assert builds.built == {"images", "videos"}
+
+    def test_a_build_that_hangs_only_warns(
+        self,
+        builds: Builds,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        monkeypatch.setattr(clients, "DEFAULT_BUILD_SECONDS", 0.05)
+        builds.delays["images"] = 0.3
+        started: float = time.monotonic()
+        with caplog.at_level(logging.WARNING, logger=clients.__name__):
+            asyncio.run(_verify_and_time(started))
+        assert "default images client not built at startup: no answer" in (caplog.text)
+        assert {"completions", "videos"} <= builds.built
+
+    def test_the_builds_run_at_once(self, builds: Builds) -> None:
+        for capability in ("completions", "images", "videos"):
+            builds.delays[capability] = 0.2
+        started: float = time.monotonic()
+        _verify()
+        assert time.monotonic() - started < 0.5
 
     def test_startup_refuses_a_bad_default(
         self, builds: Builds, monkeypatch: pytest.MonkeyPatch

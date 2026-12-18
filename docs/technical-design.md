@@ -77,11 +77,16 @@ The library's own answer for a shared client is a per-turn floor
 `POST /v1/route` builds a router per request and is not checked.
 
 At startup `verify_default_models` builds the default completions (`auto`,
-with its fallback chain), image and video clients on worker threads. A
-default the catalog lists as retired, a provider 404 for it, or the library's
-model check finding the completions default missing stops startup. A missing
-key, a timeout or an outage logs a warning, because a deployment may hold no
-key for a capability it never uses. The library raises
+with its fallback chain), image and video clients at once on worker threads,
+each for at most `DEFAULT_BUILD_SECONDS` (30). A build that runs over logs a
+warning and finishes in the background. Only completions builds write the
+library's model check report, so the parallel builds cannot read each
+other's. A default the catalog lists as retired, a provider 404 for it, or the
+library's model check finding the completions default missing stops startup.
+Under `model_check.mode: "strict"` any missing model in the chain stops it
+too, because strict fails the build and so every `auto` call. A missing key,
+a timeout or an outage logs a warning, because a deployment may hold no key
+for a capability it never uses. The library raises
 `AiProviderConfigurationValueError` both for a retired model and for a
 missing Google key, so retirement is read from the catalog before the build,
 not from the error.

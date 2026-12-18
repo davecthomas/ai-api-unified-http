@@ -58,7 +58,12 @@ from ai_api_unified.pricing.pricing_registry import (
     ModelLifecycleStatus,
     get_model_info,
 )
-from ai_api_unified.util.ai_model_checker import AiModelCheckStatus
+from ai_api_unified.util.ai_model_checker import (
+    AI_MODEL_CHECK_KEY,
+    MODEL_CHECK_MODE_STRICT,
+    AiModelCheckStatus,
+    resolve_model_check_mode,
+)
 from ai_api_unified.util.env_settings import EnvSettings
 
 from .errors import ModelRetiredError, ProviderNotConfiguredError, missing_variable_from
@@ -253,6 +258,13 @@ class DefaultModelError(RuntimeError):
     """Raised at startup when a configured default model cannot be used."""
 
 
+# How long startup waits for one default client. A build can call the
+# provider (a Gemini model lookup, `model_check` probes of up to
+# `model_check.timeout_seconds` each), and a provider that hangs must not
+# keep the service from coming up.
+DEFAULT_BUILD_SECONDS: Final[float] = 30.0
+
+
 def _causes(error: BaseException) -> list[BaseException]:
     """The error and every error it was raised from, outermost first."""
     chain: list[BaseException] = []
@@ -273,11 +285,15 @@ def _bad_default_model(error: BaseException, *, model_checked: bool) -> bool:
     error for a missing key as for a retired model, so retirement is checked
     before the build, from the catalog (`_check_default`).
 
+    Under the library's default `model_check.mode`, "prune", a missing
+    fallback, tier or classifier model is dropped with a warning and the
+    build goes on, so only a missing default fails it. Under "strict" any
+    missing model fails the build, and so every `auto` call.
+
     Args:
         error: Why the build failed.
         model_checked: Whether the build ran the library's model check, as a
-            completions build does. Its report lists the default model
-            first; a missing fallback after it is pruned, not fatal.
+            completions build does. Its report lists the default model first.
     """
     for cause in _causes(error):
         if isinstance(cause, AiProviderRequestError) and cause.status_code == 404:
@@ -285,7 +301,24 @@ def _bad_default_model(error: BaseException, *, model_checked: bool) -> bool:
     if not model_checked:
         return False
     report: list[Any] = AIFactory.last_model_check_report()
-    return bool(report) and report[0].status is AiModelCheckStatus.MISSING
+    if not report:
+        return False
+    if report[0].status is AiModelCheckStatus.MISSING:
+        return True
+    return _strict_model_check() and any(
+        result.status is AiModelCheckStatus.MISSING for result in report
+    )
+
+
+def _strict_model_check() -> bool:
+    """Whether models.json sets `model_check.mode` to "strict"."""
+    try:
+        mode: str = resolve_model_check_mode(
+            EnvSettings().get_setting(AI_MODEL_CHECK_KEY, "")
+        )
+    except ValueError:
+        return False
+    return mode == MODEL_CHECK_MODE_STRICT
 
 
 def _check_default(
@@ -335,14 +368,53 @@ def _check_default(
     logger.info("default %s client: built", capability)
 
 
+async def _check_default_in_time(
+    capability: str,
+    model_setting: str,
+    build: Callable[[], Any],
+    *,
+    model_checked: bool = False,
+) -> None:
+    """Run `_check_default` on a worker thread, for DEFAULT_BUILD_SECONDS.
+
+    A build that takes longer logs a warning and startup goes on. Its
+    thread cannot be stopped, so it runs to the end in the background, and
+    a client it finishes lands in the pool as usual.
+
+    Raises:
+        DefaultModelError: The configured default model is retired or
+            missing.
+    """
+    try:
+        await asyncio.wait_for(
+            asyncio.to_thread(
+                _check_default,
+                capability,
+                model_setting,
+                build,
+                model_checked=model_checked,
+            ),
+            timeout=DEFAULT_BUILD_SECONDS,
+        )
+    except TimeoutError:
+        logger.warning(
+            "default %s client not built at startup: no answer in %s seconds; "
+            "it is built on the first request that uses it",
+            capability,
+            DEFAULT_BUILD_SECONDS,
+        )
+
+
 async def verify_default_models() -> None:
     """Build the default completions, image and video clients at startup.
 
     Without this a retired or missing default model surfaced on the first
     request that used it, after the deploy had passed. The builds are the
-    pooled clients requests use, so they are also warmed. They run on worker
-    threads, since a build can probe the provider (`model_check` in
-    models.json).
+    pooled clients requests use, so they are also warmed. They run at once
+    on worker threads, each for at most DEFAULT_BUILD_SECONDS, since a build
+    can call the provider (`model_check` in models.json). Only a completions
+    build writes the library's model check report, so the three cannot mix
+    up each other's results.
 
     Completions is the `auto` client with its fallback chain: the default
     model, its fallbacks, and a router's tiers and classifier when one is
@@ -351,18 +423,19 @@ async def verify_default_models() -> None:
     Raises:
         DefaultModelError: A default model is retired or missing.
     """
-    await asyncio.to_thread(
-        _check_default,
-        "completions",
-        "COMPLETIONS_MODEL_NAME",
-        lambda: get_completions_client(AUTO_ENGINE, fallback=True),
-        model_checked=True,
-    )
-    await asyncio.to_thread(
-        _check_default, "images", "IMAGE_MODEL_NAME", lambda: get_images_client()
-    )
-    await asyncio.to_thread(
-        _check_default, "videos", "VIDEO_MODEL_NAME", lambda: get_video_client()
+    await asyncio.gather(
+        _check_default_in_time(
+            "completions",
+            "COMPLETIONS_MODEL_NAME",
+            lambda: get_completions_client(AUTO_ENGINE, fallback=True),
+            model_checked=True,
+        ),
+        _check_default_in_time(
+            "images", "IMAGE_MODEL_NAME", lambda: get_images_client()
+        ),
+        _check_default_in_time(
+            "videos", "VIDEO_MODEL_NAME", lambda: get_video_client()
+        ),
     )
 
 

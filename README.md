@@ -118,12 +118,16 @@ stops the deploy rather than failing calls later. It refuses to start when:
 - **The router's `followup` is `"ratchet"`** (2.5.0). See
   [Difficulty routing](#difficulty-routing).
 - **A default model is retired or missing** (2.5.0). Startup builds the
-  default completions, image and video clients. It refuses a default the
-  library's catalog lists as retired, one the provider answers 404 for, and a
-  completions default the library's model check finds missing. A missing
-  provider key, a timeout or an outage only logs a warning: a deployment may
-  never use images, and an outage passes. The builds also warm the clients the
-  first requests use.
+  default completions, image and video clients, all at once, waiting at most
+  30 seconds for each. It refuses a default the library's catalog lists as
+  retired, one the provider answers 404 for, and a completions default the
+  library's model check finds missing. With `model_check.mode` set to
+  `"strict"`, a missing fallback, tier or classifier model is refused too,
+  since strict mode fails every `auto` call over it; under the default,
+  `"prune"`, the library drops it with a warning. A missing provider key, a
+  timeout or an outage only logs a warning: a deployment may never use images,
+  and an outage passes. The builds also warm the clients the first requests
+  use.
 
 ### Authentication
 
