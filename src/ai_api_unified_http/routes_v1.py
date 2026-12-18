@@ -69,6 +69,13 @@ from .artifacts import (
     store_artifact,
     write_job,
 )
+from .batch_ids import (
+    BatchIdsNotConfiguredError,
+    BatchNotFoundError,
+    batch_ids_on,
+    open_batch_id,
+    stamp_batch_id,
+)
 from .builtin_tools import (
     KIND_FILE_SEARCH,
     KIND_MCP,
@@ -99,7 +106,11 @@ from .conversation_token import (
     replay_messages,
 )
 from .delivery import artifact_response, not_found
-from .errors import has_own_handler
+from .errors import (
+    has_own_handler,
+    public_attempt_message,
+    scrub_secrets,
+)
 from .fallback import (
     ServedRoute,
     outcome_fields,
@@ -916,6 +927,29 @@ def _pricing_client(
     return get_completions_client(route.engine, route.model)
 
 
+def may_fall_back(http_request: Request, requested: bool) -> bool:
+    """Whether a call may move to the fallback chain when its model fails.
+
+    Two credentials limit the model a call runs on, and both are checked
+    against the model the call names: a run grant pins a priced model, so
+    its spend limit can count every turn, and a user token's `models` list
+    names what the user may run. A fallback would serve the call on a model
+    neither check saw, so a call made with either stays on its model and
+    fails instead. A user token with no `models` list allows any model, and
+    keeps the request's choice.
+
+    Args:
+        http_request: The request, carrying its grant or user token.
+        requested: The request's own `fallback` choice.
+    """
+    if not requested:
+        return False
+    if getattr(http_request.state, "run_grant", None) is not None:
+        return False
+    token: UserToken | None = getattr(http_request.state, "user_token", None)
+    return token is None or token.models is None
+
+
 def _client_for(
     scope: ProfileScope | None, engine: str, model: str | None, fallback: bool
 ) -> Any:
@@ -1301,7 +1335,7 @@ async def completions(
         scope,
         request.engine,
         request.model,
-        request.fallback
+        may_fall_back(http_request, request.fallback)
         and not pins_first_model(request.builtin_tools, profile=scope is not None),
     )
     # Checked against the model's specs before any provider call, so a tool
@@ -1451,7 +1485,12 @@ async def structured(
     scope: ProfileScope | None = await _profile_scope(
         http_request, request.engine, model=request.model
     )
-    client = _client_for(scope, request.engine, request.model, request.fallback)
+    client = _client_for(
+        scope,
+        request.engine,
+        request.model,
+        may_fall_back(http_request, request.fallback),
+    )
     try:
         # The library reads a sandbox id off an assistant message here too.
         messages: list[dict[str, Any]] | None = (
@@ -1568,7 +1607,7 @@ async def conversation_turn(
         scope,
         engine,
         model,
-        request.fallback
+        may_fall_back(http_request, request.fallback)
         and not pins_first_model(request.builtin_tools, profile=scope is not None),
     )
     builtin_tools: tuple[AIBuiltinTool, ...] | None = requested_builtin_tools(
@@ -1832,9 +1871,10 @@ async def _record_run_spend(
 ) -> RunGrantSpend:
     """Add a turn's cost to its run and report the run's new total.
 
-    The grant pins a priced model, but a fallback can serve a turn on one the
-    service cannot price. That turn adds nothing it could count, and the log
-    says so, since the run's total is then lower than what it spent.
+    The grant pins a priced model and its turns never fall back
+    (`may_fall_back`), so every turn has a price. A turn without one would
+    add nothing the service could count, so the log says so, since the run's
+    total would then be lower than what it spent.
     """
     if usd_cost is None:
         logger.warning(
@@ -2009,12 +2049,44 @@ async def models(engine: str, model: str | None = None) -> ModelsResponse:
 # Every batch call needs a constructed client, and a batch lives inside one
 # provider's account, so `engine` travels with the id on every request. The id
 # alone does not say which provider holds it.
+#
+# Every caller's batches sit in that one account, so the id a caller gets is
+# stamped for it (batch_ids.py), and status, results and cancel take only an
+# id stamped for the caller asking.
 
 
-def _batch_job(job: Any, engine: str, model: str | None) -> BatchJobResponse:
-    """Convert the library's job handle into the response model."""
+def _opened_batch_id(caller: str, engine: str, batch_id: str) -> str:
+    """The library's id inside a batch id this caller was issued.
+
+    Raises:
+        HTTPException: 503 when the service has no secret to check stamps
+            with; 404 when the id was not issued to this caller for this
+            engine, which is also the answer for a batch that does not exist.
+    """
+    try:
+        return open_batch_id(caller, engine, batch_id)
+    except BatchIdsNotConfiguredError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except BatchNotFoundError as error:
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                f"No batch {batch_id!r} for this caller on engine {engine!r}. "
+                "Use the batch_id the submit call returned, with the same "
+                "engine."
+            ),
+        ) from error
+
+
+def _batch_job(
+    job: Any, caller: str, engine: str, model: str | None
+) -> BatchJobResponse:
+    """Convert the library's job handle into the response model.
+
+    The `batch_id` returned is the library's id stamped for this caller.
+    """
     return BatchJobResponse(
-        batch_id=job.batch_id,
+        batch_id=stamp_batch_id(caller, engine, job.batch_id),
         provider_batch_id=job.provider_batch_id,
         status=job.status.value,
         request_count=job.request_count,
@@ -2038,23 +2110,32 @@ def _batch_job(job: Any, engine: str, model: str | None) -> BatchJobResponse:
         400: {"model": ErrorResponse},
         401: {"model": ErrorResponse},
         502: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
     },
     summary="Submit a batch of prompts",
 )
-async def submit_batch(request: BatchSubmitRequest) -> BatchJobResponse:
+async def submit_batch(
+    http_request: Request, request: BatchSubmitRequest
+) -> BatchJobResponse:
     """Submit many prompts as one job and return its handle.
 
     Args:
+        http_request: The request, for the caller the batch belongs to.
         request: Engine selection and the prompts to run.
 
     Returns:
         BatchJobResponse: The job handle. Poll it with GET /v1/batches/{id}.
+            Its `batch_id` works only for this caller.
 
     Raises:
         HTTPException: 400 when the batch is empty or custom_ids collide, both
-            of which the caller can fix without a provider round trip.
+            of which the caller can fix without a provider round trip. 503
+            when the service has no secret to stamp the batch id with, checked
+            before anything is submitted.
     """
     apply_request_tags(request.tags)
+    if not batch_ids_on():
+        raise HTTPException(status_code=503, detail=str(BatchIdsNotConfiguredError()))
     if not request.requests:
         raise HTTPException(status_code=400, detail="requests must not be empty.")
 
@@ -2083,7 +2164,7 @@ async def submit_batch(request: BatchSubmitRequest) -> BatchJobResponse:
         for item in request.requests
     ]
     job = await run_in_threadpool(client.submit_batch, items)
-    return _batch_job(job, request.engine, request.model)
+    return _batch_job(job, _caller_of(http_request), request.engine, request.model)
 
 
 @router.get(
@@ -2091,16 +2172,19 @@ async def submit_batch(request: BatchSubmitRequest) -> BatchJobResponse:
     responses={
         400: {"model": ErrorResponse},
         401: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
         502: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
     },
     summary="Status of a submitted batch",
 )
 async def get_batch(
-    batch_id: str, engine: str, model: str | None = None
+    http_request: Request, batch_id: str, engine: str, model: str | None = None
 ) -> BatchJobResponse:
     """Report a batch's current status and counts.
 
     Args:
+        http_request: The request, for the caller asking.
         batch_id: Handle returned by the submit call.
         engine: Engine that holds the batch. Required, because the id alone
             does not identify which provider account it lives in.
@@ -2109,9 +2193,11 @@ async def get_batch(
     Returns:
         BatchJobResponse: Refreshed status and counts.
     """
+    caller: str = _caller_of(http_request)
+    library_id: str = _opened_batch_id(caller, engine, batch_id)
     client = get_completions_client(engine, model)
-    job = await run_in_threadpool(client.get_batch, batch_id)
-    return _batch_job(job, engine, model)
+    job = await run_in_threadpool(client.get_batch, library_id)
+    return _batch_job(job, caller, engine, model)
 
 
 @router.get(
@@ -2119,12 +2205,14 @@ async def get_batch(
     responses={
         400: {"model": ErrorResponse},
         401: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
         502: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
     },
     summary="Results of an ended batch",
 )
 async def get_batch_results(
-    batch_id: str, engine: str, model: str | None = None
+    http_request: Request, batch_id: str, engine: str, model: str | None = None
 ) -> BatchResultsResponse:
     """Return every result for a batch that has ended.
 
@@ -2132,6 +2220,7 @@ async def get_batch_results(
     their own order.
 
     Args:
+        http_request: The request, for the caller asking.
         batch_id: Handle returned by the submit call.
         engine: Engine that holds the batch.
         model: Model the batch was submitted against, when it was not default.
@@ -2139,8 +2228,9 @@ async def get_batch_results(
     Returns:
         BatchResultsResponse: One entry per request, in provider order.
     """
+    library_id: str = _opened_batch_id(_caller_of(http_request), engine, batch_id)
     client = get_completions_client(engine, model)
-    items = await run_in_threadpool(client.get_batch_results, batch_id)
+    items = await run_in_threadpool(client.get_batch_results, library_id)
     return BatchResultsResponse(
         batch_id=batch_id,
         results=[
@@ -2148,7 +2238,9 @@ async def get_batch_results(
                 custom_id=item.custom_id,
                 status=item.status.value,
                 text=item.text,
-                error_message=item.error_message,
+                error_message=(
+                    scrub_secrets(item.error_message) if item.error_message else None
+                ),
                 usage=TokenUsage(
                     input_tokens=item.provider_prompt_tokens,
                     output_tokens=item.provider_completion_tokens,
@@ -2181,12 +2273,14 @@ async def get_batch_results(
     responses={
         400: {"model": ErrorResponse},
         401: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
         502: {"model": ErrorResponse},
+        503: {"model": ErrorResponse},
     },
     summary="Cancel an in-progress batch",
 )
 async def cancel_batch(
-    batch_id: str, engine: str, model: str | None = None
+    http_request: Request, batch_id: str, engine: str, model: str | None = None
 ) -> BatchJobResponse:
     """Ask the provider to cancel a batch.
 
@@ -2194,6 +2288,7 @@ async def cancel_batch(
     processed and stay billed, which is why the response carries the counts.
 
     Args:
+        http_request: The request, for the caller asking.
         batch_id: Handle returned by the submit call.
         engine: Engine that holds the batch.
         model: Model the batch was submitted against, when it was not default.
@@ -2201,9 +2296,11 @@ async def cancel_batch(
     Returns:
         BatchJobResponse: The job in its canceling or canceled state.
     """
+    caller: str = _caller_of(http_request)
+    library_id: str = _opened_batch_id(caller, engine, batch_id)
     client = get_completions_client(engine, model)
-    job = await run_in_threadpool(client.cancel_batch, batch_id)
-    return _batch_job(job, engine, model)
+    job = await run_in_threadpool(client.cancel_batch, library_id)
+    return _batch_job(job, caller, engine, model)
 
 
 # --- Generated media ---------------------------------------------------------
@@ -2254,7 +2351,7 @@ def _job_response(record: JobRecord, refs: list[ArtifactRef]) -> JobResponse:
         percent=record.percent,
         estimated=record.estimated,
         artifacts=refs,
-        error=record.error,
+        error=scrub_secrets(record.error) if record.error else None,
         engine=record.engine,
         model=record.model,
     )
@@ -3054,6 +3151,34 @@ async def transcription_engines(
     )
 
 
+def _public_attempt(attempt: Any) -> TranscriptionAttempt:
+    """One transcription attempt as a caller may see it: never a key.
+
+    The attempts come back on success too, when an earlier engine failed, and
+    the provider's message for a refused key can quote it.
+    """
+    fields: dict[str, Any] = attempt.model_dump()
+    fields["message"] = public_attempt_message(
+        str(fields.get("message") or ""),
+        fields.get("fallback_reason"),
+        fields.get("status_code"),
+    )
+    return TranscriptionAttempt(**fields)
+
+
+def _transcription_failure(error: Any) -> str:
+    """The 502 detail when every engine failed, built from clean attempts."""
+    attempts: list[TranscriptionAttempt] = [
+        _public_attempt(attempt) for attempt in getattr(error, "attempts", [])
+    ]
+    if not attempts:
+        return scrub_secrets(str(error))
+    return "Speech-to-text failed on every engine. " + "; ".join(
+        f"{attempt.engine}/{attempt.model}: {attempt.error_type}: {attempt.message}"
+        for attempt in attempts
+    )
+
+
 @router.post(
     "/transcriptions",
     responses={
@@ -3113,7 +3238,9 @@ async def transcriptions(
     except AiSpeechToTextInputError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     except AiSpeechToTextFallbackError as error:
-        raise HTTPException(status_code=502, detail=str(error)) from error
+        raise HTTPException(
+            status_code=502, detail=_transcription_failure(error)
+        ) from error
     return TranscriptionResponse(
         text=result.text,
         engine=result.engine,
@@ -3122,7 +3249,5 @@ async def transcriptions(
         audio_input_tokens=result.audio_input_tokens,
         input_tokens=result.input_tokens,
         output_tokens=result.output_tokens,
-        attempts=[
-            TranscriptionAttempt(**attempt.model_dump()) for attempt in result.attempts
-        ],
+        attempts=[_public_attempt(attempt) for attempt in result.attempts],
     )

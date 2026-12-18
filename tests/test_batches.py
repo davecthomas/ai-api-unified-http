@@ -23,9 +23,19 @@ from fastapi.testclient import TestClient
 from ai_api_unified_http import rate_limit
 from ai_api_unified_http.app import create_app
 from ai_api_unified_http.auth import AUTH_DISABLED_ENV
+from ai_api_unified_http.batch_ids import stamp_batch_id
 from ai_api_unified_http.schemas import MAX_BATCH_REQUESTS
+from ai_api_unified_http.user_tokens import USER_TOKEN_SECRETS_ENV
 
 SUBMITTED = datetime(2026, 8, 10, 12, 0, tzinfo=UTC)
+SECRET: str = "batch-test-secret-0123456789abcdef0123"
+# With authentication off every request is the "anonymous" caller.
+CALLER: str = "anonymous"
+
+
+def _stamped(batch_id: str = "batch_abc123", engine: str = "claude") -> str:
+    """The batch id the submit call would have returned to this caller."""
+    return stamp_batch_id(CALLER, engine, batch_id)
 
 
 @pytest.fixture(autouse=True)
@@ -38,6 +48,7 @@ def clean_counter() -> None:
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setenv(AUTH_DISABLED_ENV, "1")
+    monkeypatch.setenv(USER_TOKEN_SECRETS_ENV, SECRET)
     return TestClient(create_app())
 
 
@@ -84,7 +95,8 @@ class TestSubmit:
 
         body = response.json()
         assert response.status_code == 200
-        assert body["batch_id"] == "batch_abc123"
+        assert body["batch_id"] == _stamped()
+        assert body["batch_id"].startswith("batch_abc123~")
         assert body["status"] == "in_progress"
         assert body["request_count"] == 2
 
@@ -196,10 +208,11 @@ class TestPollAndCollect:
         fake = MagicMock()
         fake.get_batch = MagicMock(return_value=_job(status="ended", ended=SUBMITTED))
         with _pooled(fake):
-            body = client.get("/v1/batches/batch_abc123?engine=claude").json()
+            body = client.get(f"/v1/batches/{_stamped()}?engine=claude").json()
         assert body["status"] == "ended"
         assert body["ended_at_utc"] == "2026-08-10T12:00:00+00:00"
         fake.get_batch.assert_called_once_with("batch_abc123")
+        assert body["batch_id"] == _stamped()
 
     def test_results_are_keyed_by_custom_id(self, client: TestClient) -> None:
         fake = MagicMock()
@@ -226,7 +239,7 @@ class TestPollAndCollect:
             ]
         )
         with _pooled(fake):
-            body = client.get("/v1/batches/batch_abc123/results?engine=claude").json()
+            body = client.get(f"/v1/batches/{_stamped()}/results?engine=claude").json()
 
         # Provider order, not request order — the ids are what correlate.
         assert [r["custom_id"] for r in body["results"]] == ["b", "a"]
@@ -255,9 +268,9 @@ class TestPollAndCollect:
             ]
         )
         with _pooled(fake):
-            usage = client.get("/v1/batches/batch_abc123/results?engine=claude").json()[
-                "results"
-            ][0]["usage"]
+            usage = client.get(
+                f"/v1/batches/{_stamped()}/results?engine=claude"
+            ).json()["results"][0]["usage"]
         assert usage["cached_input_tokens"] == 1000
         assert usage["cache_write_5m_tokens"] == 0
         assert usage["cache_write_1h_tokens"] == 180
@@ -281,7 +294,7 @@ class TestPollAndCollect:
             ]
         )
         with _pooled(fake):
-            item = client.get("/v1/batches/batch_abc123/results?engine=claude").json()[
+            item = client.get(f"/v1/batches/{_stamped()}/results?engine=claude").json()[
                 "results"
             ][0]
         assert item["status"] == "errored"
@@ -294,7 +307,7 @@ class TestCancel:
         fake = MagicMock()
         fake.cancel_batch = MagicMock(return_value=_job(status="canceling"))
         with _pooled(fake):
-            body = client.post("/v1/batches/batch_abc123/cancel?engine=claude").json()
+            body = client.post(f"/v1/batches/{_stamped()}/cancel?engine=claude").json()
         assert body["status"] == "canceling"
         fake.cancel_batch.assert_called_once_with("batch_abc123")
 
@@ -326,3 +339,163 @@ class TestSurface:
         keyed = TestClient(create_app())
         assert keyed.post("/v1/batches", json=BODY).status_code == 401
         assert keyed.get("/v1/batches/x?engine=claude").status_code == 401
+
+
+class TestOwnership:
+    """A batch id works only for the caller that submitted the batch.
+
+    Every caller's batches sit in the service's one provider account, so the
+    provider's id alone would let any caller read or cancel any other's.
+    """
+
+    @pytest.fixture
+    def two_callers(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> tuple[TestClient, TestClient]:
+        monkeypatch.delenv(AUTH_DISABLED_ENV, raising=False)
+        monkeypatch.setenv("HTTP_API_KEYS", "alice:alice-key,bob:bob-key")
+        monkeypatch.setenv(USER_TOKEN_SECRETS_ENV, SECRET)
+        app = create_app()
+        return (
+            TestClient(app, headers={"Authorization": "Bearer alice-key"}),
+            TestClient(app, headers={"Authorization": "Bearer bob-key"}),
+        )
+
+    def _submitted(self, alice: TestClient) -> str:
+        fake = MagicMock()
+        fake.submit_batch = MagicMock(return_value=_job())
+        with _pooled(fake):
+            return alice.post("/v1/batches", json=BODY).json()["batch_id"]
+
+    def test_the_submitter_can_poll_collect_and_cancel(
+        self, two_callers: tuple[TestClient, TestClient]
+    ) -> None:
+        alice, _ = two_callers
+        batch_id: str = self._submitted(alice)
+        fake = MagicMock()
+        fake.get_batch = MagicMock(return_value=_job())
+        fake.get_batch_results = MagicMock(return_value=[])
+        fake.cancel_batch = MagicMock(return_value=_job(status="canceling"))
+        with _pooled(fake):
+            assert alice.get(f"/v1/batches/{batch_id}?engine=claude").status_code == 200
+            assert (
+                alice.get(f"/v1/batches/{batch_id}/results?engine=claude").status_code
+                == 200
+            )
+            assert (
+                alice.post(f"/v1/batches/{batch_id}/cancel?engine=claude").status_code
+                == 200
+            )
+        fake.cancel_batch.assert_called_once_with("batch_abc123")
+
+    @pytest.mark.parametrize(
+        ("method", "suffix"), [("GET", ""), ("GET", "/results"), ("POST", "/cancel")]
+    )
+    def test_another_caller_gets_404_and_reaches_no_provider(
+        self, two_callers: tuple[TestClient, TestClient], method: str, suffix: str
+    ) -> None:
+        alice, bob = two_callers
+        batch_id: str = self._submitted(alice)
+        fake = MagicMock()
+        with _pooled(fake):
+            response = bob.request(
+                method, f"/v1/batches/{batch_id}{suffix}?engine=claude"
+            )
+        assert response.status_code == 404
+        assert response.json()["error"] == "not_found"
+        assert not fake.method_calls
+
+    @pytest.mark.parametrize(
+        "presented",
+        [
+            "batch_abc123",  # the library's bare id, as issued before 3.0.0
+            "msgbatch_xyz",  # the provider's id
+            "batch_abc123~forged",
+            "~",
+        ],
+    )
+    def test_an_id_without_this_callers_stamp_is_404(
+        self, two_callers: tuple[TestClient, TestClient], presented: str
+    ) -> None:
+        alice, _ = two_callers
+        fake = MagicMock()
+        with _pooled(fake):
+            response = alice.get(f"/v1/batches/{presented}?engine=claude")
+        assert response.status_code == 404
+        assert not fake.method_calls
+
+    def test_the_stamp_names_the_engine(
+        self, two_callers: tuple[TestClient, TestClient]
+    ) -> None:
+        alice, _ = two_callers
+        batch_id: str = self._submitted(alice)
+        with _pooled(MagicMock()):
+            assert alice.get(f"/v1/batches/{batch_id}?engine=openai").status_code == 404
+
+    def test_an_id_stamped_under_a_retired_key_still_works(
+        self,
+        two_callers: tuple[TestClient, TestClient],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # Rotation puts the new secret first and keeps the old one after it.
+        alice, _ = two_callers
+        batch_id: str = self._submitted(alice)
+        monkeypatch.setenv(
+            USER_TOKEN_SECRETS_ENV, f"new-secret-0123456789abcdef0123456789,{SECRET}"
+        )
+        fake = MagicMock()
+        fake.get_batch = MagicMock(return_value=_job())
+        with _pooled(fake):
+            response = alice.get(f"/v1/batches/{batch_id}?engine=claude")
+        assert response.status_code == 200
+        # Re-issued under the new key.
+        assert response.json()["batch_id"] != batch_id
+
+
+class TestWithoutTheSecret:
+    """Without the secret the service cannot stamp or check, so batches are off."""
+
+    @pytest.fixture
+    def unstamped(self, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+        monkeypatch.setenv(AUTH_DISABLED_ENV, "1")
+        monkeypatch.delenv(USER_TOKEN_SECRETS_ENV, raising=False)
+        return TestClient(create_app())
+
+    def test_submit_is_503_before_anything_is_submitted(
+        self, unstamped: TestClient
+    ) -> None:
+        fake = MagicMock()
+        with _pooled(fake):
+            response = unstamped.post("/v1/batches", json=BODY)
+        assert response.status_code == 503
+        assert USER_TOKEN_SECRETS_ENV in response.json()["detail"]
+        assert "openssl rand -hex 32" in response.json()["detail"]
+        assert not fake.method_calls
+
+    def test_status_is_503(self, unstamped: TestClient) -> None:
+        with _pooled(MagicMock()):
+            response = unstamped.get("/v1/batches/batch_abc123~x?engine=claude")
+        assert response.status_code == 503
+
+
+def test_a_failed_items_message_never_carries_a_key(client: TestClient) -> None:
+    fake = MagicMock()
+    fake.get_batch_results = MagicMock(
+        return_value=[
+            SimpleNamespace(
+                custom_id="a",
+                status=SimpleNamespace(value="errored"),
+                text=None,
+                error_message="Incorrect API key provided: sk-proj-****abcd1234",
+                provider_prompt_tokens=None,
+                provider_completion_tokens=None,
+                provider_metadata={},
+            )
+        ]
+    )
+    with _pooled(fake):
+        item = client.get(f"/v1/batches/{_stamped()}/results?engine=claude").json()[
+            "results"
+        ][0]
+    assert "sk-proj" not in item["error_message"]
+    assert "[redacted]" in item["error_message"]

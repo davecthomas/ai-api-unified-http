@@ -16,7 +16,7 @@ DEV_ENV = HTTP_API_KEYS="local:$(DEV_API_KEY)" HTTP_ADMIN_KEYS="local:$(DEV_ADMI
 # Sibling checkouts to copy a working .env from, in preference order.
 ENV_SOURCES = ../ai_api_unified/.env ../sample_ai_api_unified/.env
 
-.PHONY: help install lint test test-cache serve smoke smoke-cache env gcp-project gcp-secrets gcp-deploy gcp-url gcp-logs gcp-cicd gcp-artifacts client
+.PHONY: help install lint test test-cache serve smoke smoke-cache env gcp-project gcp-secrets gcp-service-secret gcp-deploy gcp-url gcp-logs gcp-cicd gcp-artifacts client
 
 help:
 	@echo "env          copy a working .env from a sibling ai_api_unified checkout"
@@ -34,6 +34,7 @@ help:
 	@echo "  Google Cloud Run (all take PROJECT=<project-id>)"
 	@echo "gcp-project  create the project, link BILLING=<account-id>, enable APIs"
 	@echo "gcp-secrets  push provider keys from .env into Secret Manager"
+	@echo "gcp-service-secret  make the service's own secret, if missing (once)"
 	@echo "gcp-artifacts create the artifact bucket and its expiry rule (once)"
 	@echo "gcp-deploy   build with Cloud Build and deploy"
 	@echo "gcp-url      print the deployed service URL"
@@ -147,6 +148,13 @@ space := $(empty) $(empty)
 comma := ,
 AWS_SET_SECRETS = $(subst $(space),$(comma),$(foreach name,$(AWS_SECRETS),$(name)=$(name):latest))
 
+# The service's own secret: a random value only the service knows. It stamps
+# batch ids so only the app that submitted a batch can read or cancel it, and
+# signs user tokens. gcp-service-secret makes it once; gcp-deploy mounts it.
+# Without it batches and user tokens are off; deploy without it with
+# SERVICE_SECRET= (empty).
+SERVICE_SECRET ?= HTTP_USER_TOKEN_SECRETS
+
 define require_project
 	@test -n "$(PROJECT)" || (echo "set PROJECT=<project-id>" && exit 1)
 endef
@@ -188,6 +196,25 @@ gcp-secrets:
 	done; \
 	echo "secrets ready in $(PROJECT)"
 
+# Makes the service's own secret in Secret Manager from 32 random bytes, and
+# lets the service read it. It never replaces one that exists: every batch id
+# and user token stamped with the old value would stop working. To rotate,
+# add a version holding "new,old" by hand, then drop the old one later.
+gcp-service-secret:
+	$(call require_project)
+	@test -n "$(SERVICE_SECRET)" || (echo "set SERVICE_SECRET=<secret name>" && exit 1)
+	@if gcloud secrets describe $(SERVICE_SECRET) --project=$(PROJECT) >/dev/null 2>&1; then \
+		echo "  $(SERVICE_SECRET) exists; left as it is"; \
+	else \
+		openssl rand -hex 32 | tr -d '\n' | gcloud secrets create $(SERVICE_SECRET) --data-file=- \
+			--replication-policy=automatic --project=$(PROJECT) >/dev/null && echo "  created $(SERVICE_SECRET)"; \
+	fi; \
+	num=$$(gcloud projects describe $(PROJECT) --format="value(projectNumber)"); \
+	gcloud secrets add-iam-policy-binding $(SERVICE_SECRET) --project=$(PROJECT) \
+		--member="serviceAccount:$$num-compute@developer.gserviceaccount.com" \
+		--role="roles/secretmanager.secretAccessor" >/dev/null 2>&1 || true; \
+	echo "service secret ready in $(PROJECT)"
+
 # Sized for a development deployment, which is what most people running this
 # will have: cheap by default, with each knob overridable for production. The
 # README explains what each one costs and when to raise it.
@@ -218,8 +245,12 @@ gcp-deploy:
 		--add-volume-mount=volume=artifacts,mount-path=/artifacts \
 		$(if $(CPU_ALWAYS_ON),--no-cpu-throttling,) \
 		--set-env-vars "^|^HTTP_RATE_LIMIT=60|LOG_LEVEL=INFO|WEB_CONCURRENCY=1|HTTP_CLIENT_IP_FROM_XFF=1|HTTP_ARTIFACT_DIR=/artifacts|HTTP_CORS_ORIGINS=$(CORS_ORIGINS)$(if $(FALLBACKS),|COMPLETIONS_FALLBACKS=$(FALLBACKS),)$(if $(AWS_SECRETS),|AWS_REGION=$(AWS_REGION),)" \
-		--set-secrets "HTTP_API_KEYS=HTTP_API_KEYS:latest,ANTHROPIC_API_KEY=ANTHROPIC_API_KEY:latest,OPENAI_API_KEY=OPENAI_API_KEY:latest,GOOGLE_GEMINI_API_KEY=GOOGLE_GEMINI_API_KEY:latest$(if $(AWS_SECRETS),$(comma)$(AWS_SET_SECRETS),)" \
-		--quiet
+		--set-secrets "HTTP_API_KEYS=HTTP_API_KEYS:latest,ANTHROPIC_API_KEY=ANTHROPIC_API_KEY:latest,OPENAI_API_KEY=OPENAI_API_KEY:latest,GOOGLE_GEMINI_API_KEY=GOOGLE_GEMINI_API_KEY:latest$(if $(AWS_SECRETS),$(comma)$(AWS_SET_SECRETS),)$(if $(SERVICE_SECRET),$(comma)HTTP_USER_TOKEN_SECRETS=$(SERVICE_SECRET):latest,)" \
+		--quiet || { \
+		echo "Deploy failed. If the error names $(SERVICE_SECRET), the service's secret does not exist yet:" >&2; \
+		echo "run 'make gcp-service-secret PROJECT=$(PROJECT)' once, then deploy again." >&2; \
+		echo "The version already live keeps serving." >&2; \
+		exit 1; }
 	@$(MAKE) --no-print-directory gcp-url PROJECT=$(PROJECT)
 
 CORS_ORIGINS ?= http://localhost:3000

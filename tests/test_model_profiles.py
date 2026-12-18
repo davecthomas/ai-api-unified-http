@@ -522,9 +522,12 @@ class TestTurnUnderAGrant:
         _put(issuer)
         return _http(app, _grant(issuer, profile_id="user-42").json()["grant_key"])
 
-    def test_the_turn_is_served_with_the_profiles_key_and_chain(
+    def test_the_turn_is_served_with_the_profiles_key_on_the_granted_model(
         self, app: FastAPI, issuer: TestClient, factory: MagicMock
     ) -> None:
+        # The profile names a chain, and the turn asks for it, but a grant's
+        # turn stays on the model the grant pins and prices (3.0.0): a
+        # fallback could serve it on a model the spend limit cannot count.
         sandbox = self._run(app, issuer)
         factory.reset_mock()
         clients.reset_pools()
@@ -532,10 +535,7 @@ class TestTurnUnderAGrant:
         assert response.status_code == 200, response.text
         kwargs = factory.call_args.kwargs
         assert kwargs["api_keys"] == {"anthropic": USER_ANTHROPIC_KEY}
-        assert [(c.engine, c.model) for c in kwargs["fallbacks"]] == [
-            ("claude", "claude-haiku-5-5"),
-            ("openai", "gpt-6-luna"),
-        ]
+        assert kwargs["fallbacks"] == []
         assert kwargs["config"].router is None
         _assert_no_secret(response.text)
 
@@ -599,14 +599,14 @@ class TestTurnUnderAGrant:
         self, app: FastAPI, issuer: TestClient, factory: MagicMock
     ) -> None:
         sandbox = self._run(app, issuer)
-        # Issuing built the plain client that prices the pinned model; the
-        # first turn builds the one that carries the chain.
+        # Issuing built the plain client that prices the pinned model, and a
+        # grant's turns never fall back, so every turn reuses it.
         sandbox.post(TURN, json=TURN_BODY)
         builds_after_first_turn: int = factory.call_count
         sandbox.post(TURN, json=TURN_BODY)
         sandbox.post(TURN, json=TURN_BODY)
         assert factory.call_count == builds_after_first_turn
-        assert clients.profile_pool_size() == 2
+        assert clients.profile_pool_size() == 1
         # The service's own pool is untouched by profile calls.
         assert clients.pool_sizes()["completions"] == 0
 
@@ -619,8 +619,9 @@ class TestTurnUnderAGrant:
         factory.reset_mock()
         sandbox.post(TURN, json={**TURN_BODY, "fallback": True})
         kwargs = factory.call_args.kwargs
+        # The run keeps the version it was issued with.
         assert kwargs["config"].deny == ["claude:claude-opus-*"]
-        assert len(kwargs["fallbacks"]) == 2
+        assert len(kwargs["config"].completions.fallbacks) == 2
 
     def test_a_deleted_profile_does_not_stop_a_live_run(
         self, app: FastAPI, issuer: TestClient, factory: MagicMock
@@ -699,7 +700,7 @@ class TestTurnUnderAGrant:
         ):
             sandbox = _http(app, _grant(issuer).json()["grant_key"])
             assert sandbox.post(TURN, json=TURN_BODY).status_code == 200
-        getter.assert_called_once_with("claude", "claude-sonnet-5-5", fallback=True)
+        getter.assert_called_once_with("claude", "claude-sonnet-5-5", fallback=False)
         assert not factory.called
 
     @pytest.mark.parametrize(

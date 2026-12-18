@@ -43,7 +43,7 @@ from ai_api_unified import (
 from ai_api_unified.ai_provider_exceptions import AiProviderError
 from starlette.concurrency import run_in_threadpool
 
-from .errors import credential_failure_detail, guardrail_block_detail
+from .errors import credential_failure_detail, guardrail_block_detail, scrub_secrets
 from .fallback import ServedRoute, report_outcome_fields
 
 logger: Final[logging.Logger] = logging.getLogger(__name__)
@@ -146,7 +146,7 @@ def stream_error_detail(error: BaseException, what: str) -> str:
         if credential is not None:
             return credential
     if isinstance(error, AiProviderError):
-        return str(error)
+        return scrub_secrets(str(error))
     return f"{what} failed: {type(error).__name__}."
 
 
@@ -308,7 +308,8 @@ async def sse_job_progress(caller: str, job_id: str) -> AsyncIterator[str]:
         if job_is_finished(record):
             if record.status == "failed":
                 yield _frame(
-                    EVENT_ERROR, {"error": record.error or "generation failed"}
+                    EVENT_ERROR,
+                    {"error": scrub_secrets(record.error or "generation failed")},
                 )
             else:
                 yield _frame(

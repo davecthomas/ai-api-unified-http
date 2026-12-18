@@ -303,7 +303,9 @@ class TestKeepaliveAndDisconnect:
         self, client: TestClient, pooled: None, fake_client: MagicMock
     ) -> None:
         async def _slow(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
-            await asyncio.sleep(0.05)
+            # Silent for 50 heartbeats, so a slow CI runner that takes a
+            # while to start the stream still sees a keepalive first.
+            await asyncio.sleep(0.5)
             yield AIConversationStreamEvent(turn=TURN)
 
         fake_client.asend_conversation_streaming = _slow

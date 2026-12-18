@@ -171,9 +171,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Refuses a user token signing key too short to sign with.
     if verify_user_token_config():
         logging.getLogger(__name__).info("user tokens: on")
+        logging.getLogger(__name__).info("batches: on")
     else:
         logging.getLogger(__name__).info(
             "user tokens: off (set %s to enable)", USER_TOKEN_SECRETS_ENV
+        )
+        # Batch ids are stamped with the same secret (batch_ids.py), so the
+        # batch routes answer 503 until it is set.
+        logging.getLogger(__name__).info(
+            "batches: off (set %s to enable)", USER_TOKEN_SECRETS_ENV
         )
 
     limit: int = rate_limit()

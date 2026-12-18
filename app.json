@@ -14,6 +14,10 @@
       "description": "Optional. A Redis every instance can reach (Memorystore on Google Cloud). Turns on /v1/run-grants; unset leaves those endpoints answering 503.",
       "required": false
     },
+    "HTTP_USER_TOKEN_SECRETS": {
+      "description": "Optional, but needed for batches and user tokens. A long random value only this service knows; make one with: openssl rand -hex 32. The service stamps each batch id with it, so only the app that submitted a batch can read or cancel it, and signs user tokens with it. Unset leaves /v1/batches and /v1/user-tokens answering 503.",
+      "required": false
+    },
     "ANTHROPIC_API_KEY": {
       "description": "Anthropic key, for the 'claude' engine. Leave blank if unused.",
       "required": false

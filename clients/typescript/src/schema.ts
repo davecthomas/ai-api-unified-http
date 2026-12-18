@@ -231,14 +231,18 @@ export interface paths {
          * @description Submit many prompts as one job and return its handle.
          *
          *     Args:
+         *         http_request: The request, for the caller the batch belongs to.
          *         request: Engine selection and the prompts to run.
          *
          *     Returns:
          *         BatchJobResponse: The job handle. Poll it with GET /v1/batches/{id}.
+         *             Its `batch_id` works only for this caller.
          *
          *     Raises:
          *         HTTPException: 400 when the batch is empty or custom_ids collide, both
-         *             of which the caller can fix without a provider round trip.
+         *             of which the caller can fix without a provider round trip. 503
+         *             when the service has no secret to stamp the batch id with, checked
+         *             before anything is submitted.
          */
         post: operations["submit_batch_v1_batches_post"];
         delete?: never;
@@ -259,6 +263,7 @@ export interface paths {
          * @description Report a batch's current status and counts.
          *
          *     Args:
+         *         http_request: The request, for the caller asking.
          *         batch_id: Handle returned by the submit call.
          *         engine: Engine that holds the batch. Required, because the id alone
          *             does not identify which provider account it lives in.
@@ -293,6 +298,7 @@ export interface paths {
          *     processed and stay billed, which is why the response carries the counts.
          *
          *     Args:
+         *         http_request: The request, for the caller asking.
          *         batch_id: Handle returned by the submit call.
          *         engine: Engine that holds the batch.
          *         model: Model the batch was submitted against, when it was not default.
@@ -322,6 +328,7 @@ export interface paths {
          *     their own order.
          *
          *     Args:
+         *         http_request: The request, for the caller asking.
          *         batch_id: Handle returned by the submit call.
          *         engine: Engine that holds the batch.
          *         model: Model the batch was submitted against, when it was not default.
@@ -1057,7 +1064,9 @@ export interface components {
          *     `batch_id` has to be presented with the same `engine` and `model` on every
          *     later call. A batch lives inside one provider's account, and the client
          *     that can ask about it is the one built for that engine, so the id alone
-         *     does not identify it.
+         *     does not identify it. It is the library's id with a stamp for the caller
+         *     that submitted it (`<library id>~<stamp>`), and it works only for that
+         *     caller (3.0.0).
          *
          *     Counts are optional because providers report different subsets, and the
          *     library passes through what it was given rather than inventing zeros that
@@ -1563,7 +1572,7 @@ export interface components {
             engine: string;
             /**
              * Fallback
-             * @description Whether the request may be retried on the deployment's fallback chain (completions.fallbacks in models.json) when the requested model is overloaded, rate limited past its backoff, or out of quota. Set false when only the requested model will do. Has no effect on a deployment with no chain. A candidate that failed recently is resting, and a request during its rest starts on the next candidate without asking it.
+             * @description Whether the request may be retried on the deployment's fallback chain (completions.fallbacks in models.json) when the requested model is overloaded, rate limited past its backoff, or out of quota. Set false when only the requested model will do. Has no effect on a deployment with no chain. A candidate that failed recently is resting, and a request during its rest starts on the next candidate without asking it. Ignored, and treated as false, on a call made with a run grant key or with a user token that has a models list: such a call stays on the model it was checked against.
              * @default true
              */
             fallback: boolean;
@@ -1720,7 +1729,7 @@ export interface components {
             engine?: string | null;
             /**
              * Fallback
-             * @description Whether the request may be retried on the deployment's fallback chain (completions.fallbacks in models.json) when the requested model is overloaded, rate limited past its backoff, or out of quota. Set false when only the requested model will do. Has no effect on a deployment with no chain. A candidate that failed recently is resting, and a request during its rest starts on the next candidate without asking it.
+             * @description Whether the request may be retried on the deployment's fallback chain (completions.fallbacks in models.json) when the requested model is overloaded, rate limited past its backoff, or out of quota. Set false when only the requested model will do. Has no effect on a deployment with no chain. A candidate that failed recently is resting, and a request during its rest starts on the next candidate without asking it. Ignored, and treated as false, on a call made with a run grant key or with a user token that has a models list: such a call stays on the model it was checked against.
              * @default true
              */
             fallback: boolean;
@@ -2955,7 +2964,7 @@ export interface components {
             engine: string;
             /**
              * Fallback
-             * @description Whether the request may be retried on the deployment's fallback chain (completions.fallbacks in models.json) when the requested model is overloaded, rate limited past its backoff, or out of quota. Set false when only the requested model will do. Has no effect on a deployment with no chain. A candidate that failed recently is resting, and a request during its rest starts on the next candidate without asking it.
+             * @description Whether the request may be retried on the deployment's fallback chain (completions.fallbacks in models.json) when the requested model is overloaded, rate limited past its backoff, or out of quota. Set false when only the requested model will do. Has no effect on a deployment with no chain. A candidate that failed recently is resting, and a request during its rest starts on the next candidate without asking it. Ignored, and treated as false, on a call made with a run grant key or with a user token that has a models list: such a call stays on the model it was checked against.
              * @default true
              */
             fallback: boolean;
@@ -4016,6 +4025,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     get_batch_v1_batches__batch_id__get: {
@@ -4059,6 +4077,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -4070,6 +4097,15 @@ export interface operations {
             };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4120,6 +4156,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -4131,6 +4176,15 @@ export interface operations {
             };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4181,6 +4235,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -4192,6 +4255,15 @@ export interface operations {
             };
             /** @description Bad Gateway */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
