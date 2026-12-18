@@ -251,3 +251,29 @@ class TestStartupGate:
         monkeypatch.delenv(auth.AUTH_DISABLED_ENV, raising=False)
         with pytest.raises(auth.AuthNotConfiguredError), TestClient(create_app()):
             pass
+
+
+class TestUnnamedKeys:
+    """Keys with no label share one caller name, so startup warns (3.0.0)."""
+
+    @pytest.mark.parametrize(
+        ("keys", "warned"),
+        [
+            ("key-one-abcdefgh,key-two-abcdefgh", True),
+            ("key-one-abcdefgh", False),
+            ("web:key-one-abcdefgh,batch:key-two-abcdefgh", False),
+            ("web:key-one-abcdefgh,key-two-abcdefgh", False),
+        ],
+    )
+    def test_two_unnamed_keys_warn(
+        self,
+        keys: str,
+        warned: bool,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        monkeypatch.delenv(auth.AUTH_DISABLED_ENV, raising=False)
+        monkeypatch.setenv(auth.API_KEYS_ENV, keys)
+        with caplog.at_level("WARNING", logger=auth.__name__):
+            auth.verify_auth_configured()
+        assert ("have no label" in caplog.text) is warned

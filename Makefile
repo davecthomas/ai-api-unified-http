@@ -246,7 +246,11 @@ gcp-deploy:
 		$(if $(CPU_ALWAYS_ON),--no-cpu-throttling,) \
 		--set-env-vars "^|^HTTP_RATE_LIMIT=60|LOG_LEVEL=INFO|WEB_CONCURRENCY=1|HTTP_CLIENT_IP_FROM_XFF=1|HTTP_ARTIFACT_DIR=/artifacts|HTTP_CORS_ORIGINS=$(CORS_ORIGINS)$(if $(FALLBACKS),|COMPLETIONS_FALLBACKS=$(FALLBACKS),)$(if $(AWS_SECRETS),|AWS_REGION=$(AWS_REGION),)" \
 		--set-secrets "HTTP_API_KEYS=HTTP_API_KEYS:latest,ANTHROPIC_API_KEY=ANTHROPIC_API_KEY:latest,OPENAI_API_KEY=OPENAI_API_KEY:latest,GOOGLE_GEMINI_API_KEY=GOOGLE_GEMINI_API_KEY:latest$(if $(AWS_SECRETS),$(comma)$(AWS_SET_SECRETS),)$(if $(SERVICE_SECRET),$(comma)HTTP_USER_TOKEN_SECRETS=$(SERVICE_SECRET):latest,)" \
-		--quiet
+		--quiet || { \
+		echo "Deploy failed. If the error names $(SERVICE_SECRET), the service's secret does not exist yet:" >&2; \
+		echo "run 'make gcp-service-secret PROJECT=$(PROJECT)' once, then deploy again." >&2; \
+		echo "The version already live keeps serving." >&2; \
+		exit 1; }
 	@$(MAKE) --no-print-directory gcp-url PROJECT=$(PROJECT)
 
 CORS_ORIGINS ?= http://localhost:3000

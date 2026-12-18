@@ -129,6 +129,9 @@ def load_admin_keys() -> dict[str, str]:
     return _parse_keys(os.environ.get(ADMIN_KEYS_ENV, ""))
 
 
+UNNAMED_LABEL: Final[str] = "unnamed"
+
+
 def _parse_keys(raw: str) -> dict[str, str]:
     """Parse a comma-separated `label:key` list into secret-to-label."""
     keys: dict[str, str] = {}
@@ -141,9 +144,9 @@ def _parse_keys(raw: str) -> dict[str, str]:
             label = label.strip()
             secret = secret.strip()
         else:
-            label, secret = "unnamed", cleaned
+            label, secret = UNNAMED_LABEL, cleaned
         if secret:
-            keys[secret] = label or "unnamed"
+            keys[secret] = label or UNNAMED_LABEL
     return keys
 
 
@@ -165,7 +168,9 @@ def verify_auth_configured() -> None:
             AUTH_DISABLED_ENV,
         )
         return
-    if load_api_keys():
+    keys: dict[str, str] = load_api_keys()
+    if keys:
+        _warn_on_shared_unnamed(keys)
         return
     raise AuthNotConfiguredError(
         f"No API keys are configured, so every v1 endpoint would accept "
@@ -174,6 +179,25 @@ def verify_auth_configured() -> None:
         f'(for example "webapp:$(openssl rand -hex 32)"), or set '
         f"{AUTH_DISABLED_ENV}=1 to run without authentication on purpose."
     )
+
+
+def _warn_on_shared_unnamed(keys: dict[str, str]) -> None:
+    """Warn when two or more client keys have no label.
+
+    The label is how the service tells callers apart: their artifacts, video
+    jobs, batches, profiles and cost lines are kept by label. Keys with no
+    label all get "unnamed", so the apps holding them share all of that.
+    """
+    unnamed: int = sum(1 for label in keys.values() if label == UNNAMED_LABEL)
+    if unnamed > 1:
+        logger.warning(
+            "%d keys in %s have no label, so the apps holding them share one "
+            "caller name (%s) and can read each other's artifacts, jobs and "
+            "batches. Give each app's key its own label: label:key.",
+            unnamed,
+            API_KEYS_ENV,
+            UNNAMED_LABEL,
+        )
 
 
 def _match_key(presented: str, keys: dict[str, str]) -> str | None:

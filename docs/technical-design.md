@@ -494,7 +494,15 @@ key the service can neither stamp nor check, so submit answers 503 before
 anything is sent, and the other routes answer 503 too.
 
 Grant keys and user tokens cannot reach the batch routes, so the caller is
-always an API key's label.
+always an API key's label. The label is the caller's identity here as it is
+for artifacts, video jobs and profiles, so every key with no label shares one,
+`unnamed`. Startup warns when two or more keys have no label.
+
+`make gcp-deploy` mounts the secret by default, and a project without it fails
+to deploy until `make gcp-service-secret` has run once; the live revision
+keeps serving meanwhile. Mounting it only when it exists was the alternative,
+but the deploy account has no Secret Manager access to check, so every CI
+deploy would have dropped the secret and turned batches off without a word.
 
 ## Conversation `raw_content` round-trip
 
@@ -852,13 +860,17 @@ retrying will not help until an operator acts.
 caller. `credential_failure_detail` answers a refused key or an exhausted
 account in the service's words. From 3.0.0, `scrub_secrets` also runs on every
 detail `_error_response` builds, which covers every HTTP and WebSocket error
-body. It masks the provider keys in the process environment by value, and
+body. It masks, by value, every setting in the process environment whose name
+ends in `_KEY`, `_KEYS`, `_KEY_ID`, `_SECRET`, `_SECRETS` or `_TOKEN`, each
+comma-separated part on its own and without a `label:` prefix, and
 text shaped like an OpenAI, Anthropic, Google, AWS or xAI key or a bearer
 token. Text that leaves by another path is cleaned where it is made: a video
 job's stored error (`public_error_text`), each transcription attempt and the
 all-engines-failed 502 (`public_attempt_message`, which uses the fixed
-sentence when the attempt's reason is a refused key or no quota), each batch
-item's `error_message`, and a stream's error event.
+sentence when the attempt's reason is a refused key or no quota, or its status
+is 401 or 403), each batch item's `error_message`, and a stream's error event.
+A video job's error is cleaned again when it is served, on poll and on the
+events stream, so a record stored before 3.0.0 is covered too.
 
 **Everything else.** `ErrorEnvelopeMiddleware` converts any unhandled
 exception into the same JSON error shape with a 500. It runs inside CORS and

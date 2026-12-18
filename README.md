@@ -2313,8 +2313,10 @@ app's batches go to the same provider account, on the service's keys. So the
 `batch_id` you get is the provider's id plus a stamp made for your app with
 [the service's secret](#the-services-secret). Status, results and cancel take
 only an id stamped for the app asking, with the same `engine`. Any other id
-gets a 404, as if the batch did not exist. Without the secret, every batch
-endpoint answers 503. An id from before 3.0.0 has no stamp and gets a 404, so
+gets a 404, as if the batch did not exist. The service tells apps apart by
+the label on their key in `HTTP_API_KEYS`. Keys with no label all count as one
+app, `unnamed`, so give each app's key its own label. Without the secret,
+every batch endpoint answers 503. An id from before 3.0.0 has no stamp and gets a 404, so
 collect earlier batches before you upgrade.
 
 `engine` travels with the id on every call. A batch lives inside one provider's

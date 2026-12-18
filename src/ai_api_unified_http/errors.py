@@ -336,25 +336,47 @@ _SECRET_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
 )
 # Environment variables holding provider keys, by name. Their values are
 # masked exactly, which catches a key whose shape no pattern above knows.
+# Settings whose values are keys or secrets: every provider's `*_API_KEY`,
+# Azure's `*_KEY`, AWS's pair and session token, and the service's own
+# `HTTP_API_KEYS`, `HTTP_ADMIN_KEYS` and `HTTP_USER_TOKEN_SECRETS`.
 _SECRET_NAME_SUFFIXES: Final[tuple[str, ...]] = (
-    "_API_KEY",
-    "_SECRET_ACCESS_KEY",
-    "_ACCESS_KEY_ID",
-    "_SESSION_TOKEN",
-    "_SUBSCRIPTION_KEY",
-    "_SERVICES_KEY",
+    "_KEY",
+    "_KEYS",
+    "_KEY_ID",
+    "_SECRET",
+    "_SECRETS",
+    "_TOKEN",
 )
 _MIN_SECRET_LENGTH: Final[int] = 8
 REDACTED: Final[str] = "[redacted]"
 
 
+def _secret_parts(value: str) -> list[str]:
+    """The secrets in one setting's value.
+
+    A list setting holds several, comma-separated, and an entry of
+    `HTTP_API_KEYS` or `HTTP_ADMIN_KEYS` may carry a `label:` in front of its
+    key. The label is not secret, so only the key is masked.
+    """
+    parts: list[str] = []
+    for entry in value.split(","):
+        cleaned: str = entry.strip()
+        _, colon, after = cleaned.partition(":")
+        key: str = after.strip() if colon else cleaned
+        if len(key) >= _MIN_SECRET_LENGTH:
+            parts.append(key)
+        if len(cleaned) >= _MIN_SECRET_LENGTH:
+            parts.append(cleaned)
+    return parts
+
+
 def _configured_secrets() -> list[str]:
-    """The provider keys this process holds, longest first."""
+    """The keys and secrets this process holds, longest first."""
     values: set[str] = {
-        value.strip()
+        part
         for name, value in os.environ.items()
         if name.endswith(_SECRET_NAME_SUFFIXES)
-        and len(value.strip()) >= _MIN_SECRET_LENGTH
+        for part in _secret_parts(value)
     }
     return sorted(values, key=len, reverse=True)
 
@@ -404,14 +426,24 @@ def public_error_text(error: BaseException) -> str:
     return scrub_secrets(str(error))
 
 
-def public_attempt_message(message: str, fallback_reason: str | None) -> str:
+def public_attempt_message(
+    message: str, fallback_reason: str | None, status_code: int | None = None
+) -> str:
     """One failed attempt's message, as a caller may see it.
+
+    A refused key or an exhausted account gets the fixed sentence. A 401 or
+    403 counts as a refused key even when the library set no reason, as it
+    does for a completion. Any other message is scrubbed.
 
     Args:
         message: The library's message for the attempt.
         fallback_reason: The library's AiFallbackReason value for it, if any.
+        status_code: The provider's HTTP status for it, if any.
     """
-    sentence: str | None = _CREDENTIAL_SENTENCES.get(fallback_reason or "")
+    reason: str = fallback_reason or ""
+    if not reason and status_code in _PROVIDER_AUTH_STATUSES:
+        reason = AiFallbackReason.AUTH_REJECTED.value
+    sentence: str | None = _CREDENTIAL_SENTENCES.get(reason)
     return sentence if sentence is not None else scrub_secrets(message)
 
 

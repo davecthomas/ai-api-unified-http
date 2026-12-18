@@ -2351,7 +2351,7 @@ def _job_response(record: JobRecord, refs: list[ArtifactRef]) -> JobResponse:
         percent=record.percent,
         estimated=record.estimated,
         artifacts=refs,
-        error=record.error,
+        error=scrub_secrets(record.error) if record.error else None,
         engine=record.engine,
         model=record.model,
     )
@@ -3159,7 +3159,9 @@ def _public_attempt(attempt: Any) -> TranscriptionAttempt:
     """
     fields: dict[str, Any] = attempt.model_dump()
     fields["message"] = public_attempt_message(
-        str(fields.get("message") or ""), fields.get("fallback_reason")
+        str(fields.get("message") or ""),
+        fields.get("fallback_reason"),
+        fields.get("status_code"),
     )
     return TranscriptionAttempt(**fields)
 

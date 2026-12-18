@@ -308,7 +308,8 @@ async def sse_job_progress(caller: str, job_id: str) -> AsyncIterator[str]:
         if job_is_finished(record):
             if record.status == "failed":
                 yield _frame(
-                    EVENT_ERROR, {"error": record.error or "generation failed"}
+                    EVENT_ERROR,
+                    {"error": scrub_secrets(record.error or "generation failed")},
                 )
             else:
                 yield _frame(

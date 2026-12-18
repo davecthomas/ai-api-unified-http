@@ -117,6 +117,48 @@ class TestScrub:
         )
         assert public_attempt_message("overloaded", "server_error") == "overloaded"
 
+    @pytest.mark.parametrize("status", [401, 403])
+    def test_an_auth_status_with_no_reason_gets_the_fixed_sentence(
+        self, status: int
+    ) -> None:
+        assert public_attempt_message(OPENAI_401, None, status) == REFUSED
+
+    def test_a_non_auth_status_with_no_reason_is_scrubbed(self) -> None:
+        cleaned: str = public_attempt_message(f"503 for {ENV_KEY}", None, 503)
+        assert cleaned.startswith("503 for")
+        _assert_clean(cleaned)
+
+
+class TestEverySecretSetting:
+    """Every key or secret setting is masked by value, not only `*_API_KEY`."""
+
+    def test_an_azure_key_is_masked(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        azure: str = "0123456789abcdef0123456789abcdef"
+        monkeypatch.setenv("AZURE_CONTENT_SAFETY_KEY", azure)
+        assert azure not in scrub_secrets(f"401 for key {azure}")
+
+    def test_the_services_own_keys_are_masked_and_labels_kept(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(
+            API_KEYS_ENV, "webapp:client-key-one-1234,client-key-two-5678"
+        )
+        monkeypatch.setenv(
+            "HTTP_USER_TOKEN_SECRETS", "new-secret-abcdefgh,old-secret-ijklmnop"
+        )
+        cleaned: str = scrub_secrets(
+            "webapp sent client-key-one-1234 and client-key-two-5678; "
+            "secrets new-secret-abcdefgh old-secret-ijklmnop"
+        )
+        for secret in (
+            "client-key-one-1234",
+            "client-key-two-5678",
+            "new-secret-abcdefgh",
+            "old-secret-ijklmnop",
+        ):
+            assert secret not in cleaned
+        assert cleaned.startswith("webapp sent")
+
 
 def test_every_error_body_is_cleaned() -> None:
     app: FastAPI = create_app()
@@ -172,6 +214,24 @@ class TestVideoJob:
         _assert_clean(final.error)
         assert "veo rejected" in (final.error or "")
 
+    def test_an_error_stored_before_the_upgrade_is_cleaned_on_the_way_out(
+        self, store: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(API_KEYS_ENV, f"first:{CALLER_KEY}")
+        record = artifacts.JobRecord(
+            job_id=artifacts.new_id(), status="failed", error=f"veo said {ENV_KEY}"
+        )
+        artifacts.write_job("first", record)
+        http = TestClient(
+            create_app(), headers={"Authorization": f"Bearer {CALLER_KEY}"}
+        )
+        polled = http.get(f"/v1/videos/{record.job_id}")
+        assert polled.status_code == 200, polled.text
+        _assert_clean(polled.json()["error"])
+        streamed = http.get(f"/v1/videos/{record.job_id}/events")
+        assert "veo said" in streamed.text
+        _assert_clean(streamed.text)
+
     def test_a_failure_the_provider_reports_is_stored_cleaned(self, store: Any) -> None:
         job = SimpleNamespace(
             status=SimpleNamespace(value="failed"), error_message=OPENAI_401
@@ -205,7 +265,7 @@ class TestTranscription:
                 error_type="AiProviderRequestError",
                 message=OPENAI_401,
                 status_code=401,
-                fallback_reason="auth_rejected",
+                fallback_reason=None,
             ),
             AISpeechToTextAttempt(
                 engine="google",
