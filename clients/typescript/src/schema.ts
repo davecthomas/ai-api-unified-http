@@ -2157,6 +2157,11 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+            /**
+             * Error
+             * @description Machine-readable error code: invalid_request.
+             */
+            error: string;
         };
         /** HealthResponse */
         HealthResponse: {

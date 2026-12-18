@@ -67,6 +67,7 @@ from ai_api_unified.completions.ai_fallback_completions import (
 from pydantic import ValidationError
 from redis.asyncio import Redis
 
+from .router_guard import shared_ratchet_problem
 from .run_grants import MAX_TTL_SECONDS, RunGrantStore, _store_call, run_grant_store
 from .secret_store import (
     ResolvedSecret,
@@ -232,7 +233,9 @@ def canonical_profile(document: dict[str, Any]) -> ProfileDocument:
 
     Raises:
         InvalidProfileError: The document is not a models document, is too
-            large, or names a `credential_ref` that cannot name a secret.
+            large, names a `credential_ref` that cannot name a secret, or has
+            a router whose follow-up mode a pooled client cannot keep apart
+            per conversation (router_guard.py).
     """
     try:
         config: AIModelsConfig = parse_models_document(document)
@@ -240,6 +243,9 @@ def canonical_profile(document: dict[str, Any]) -> ProfileDocument:
         raise InvalidProfileError(
             f"The profile is not a valid models document: {_validation_detail(error)}"
         ) from None
+    ratchet: str | None = shared_ratchet_problem(config.router)
+    if ratchet is not None:
+        raise InvalidProfileError(f"router: {ratchet}")
     for provider, credential_ref in config.providers.credential_refs().items():
         try:
             validate_credential_ref(credential_ref)

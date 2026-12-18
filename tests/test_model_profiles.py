@@ -308,6 +308,29 @@ class TestRegister:
         assert response.status_code == 400
         assert response.json()["error"] == "invalid_model_profile"
 
+    @pytest.mark.parametrize(("followup", "status"), [("ratchet", 400), (None, 200)])
+    def test_a_router_that_ratchets_is_refused(
+        self, issuer: TestClient, followup: str | None, status: int
+    ) -> None:
+        # The profile's routed client is pooled, so the library's ratchet
+        # would carry one conversation's tier into the next (router_guard.py).
+        router: dict[str, Any] = {
+            "tiers": [
+                {
+                    "name": "easy",
+                    "candidates": [{"engine": "claude", "model": "claude-haiku-5-5"}],
+                }
+            ]
+        }
+        if followup is not None:
+            router["followup"] = followup
+        response = _put(issuer, router=router)
+        assert response.status_code == status, response.text
+        if status == 400:
+            assert response.json()["error"] == "invalid_model_profile"
+            assert "reclassify" in response.json()["detail"]
+            assert issuer.get(f"{PROFILES}/user-42").status_code == 404
+
     def test_a_key_pasted_into_the_document_is_refused_and_not_echoed(
         self, issuer: TestClient, caplog: pytest.LogCaptureFixture
     ) -> None:

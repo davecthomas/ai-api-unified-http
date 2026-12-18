@@ -20,6 +20,7 @@ every cold start behind one Gemini network call, and a duplicate build is
 harmless because clients carry no state worth preserving.
 """
 
+import asyncio
 import logging
 import os
 import threading
@@ -57,14 +58,12 @@ from ai_api_unified.pricing.pricing_registry import (
     ModelLifecycleStatus,
     get_model_info,
 )
+from ai_api_unified.util.ai_model_checker import AiModelCheckStatus
 from ai_api_unified.util.env_settings import EnvSettings
 
 from .errors import ModelRetiredError, ProviderNotConfiguredError, missing_variable_from
 from .fallback import AUTO_ENGINE, configured_fallbacks
-
-# The library setting that holds the router, filled from models.json's
-# `router` section.
-ROUTER_SETTING: Final[str] = "COMPLETIONS_ROUTER_CONFIG"
+from .router_guard import ROUTER_SETTING, shared_ratchet_problem
 
 
 def is_auto(engine: str | None) -> bool:
@@ -223,7 +222,18 @@ def _get_profile_routed_client(
     Built from the profile's whole document, router included, so its tiers,
     classifier, and default route all run on the profile's keys. A profile
     with no router gets its configured default model.
+
+    Raises:
+        InvalidProfileError: The profile's router uses the "ratchet"
+            follow-up, which a pooled client would share across the
+            caller's conversations. Saving one is refused; this catches a
+            profile saved before that check.
     """
+    problem: str | None = shared_ratchet_problem(scope.config.router)
+    if problem is not None:
+        from .profiles import InvalidProfileError
+
+        raise InvalidProfileError(f"router: {problem}")
     return _get_profile_client(
         scope,
         "completions",
@@ -236,6 +246,123 @@ def _get_profile_routed_client(
             credential_id=scope.credential_id,
         ),
         fallback=fallback,
+    )
+
+
+class DefaultModelError(RuntimeError):
+    """Raised at startup when a configured default model cannot be used."""
+
+
+def _causes(error: BaseException) -> list[BaseException]:
+    """The error and every error it was raised from, outermost first."""
+    chain: list[BaseException] = []
+    current: BaseException | None = error
+    while current is not None and current not in chain:
+        chain.append(current)
+        current = current.__cause__ or current.__context__
+    return chain
+
+
+def _bad_default_model(error: BaseException, *, model_checked: bool) -> bool:
+    """Whether a failed build shows the default model does not exist.
+
+    The provider's 404 for the model, or the library's model check finding
+    it missing, are settled answers. A missing key, a timeout or an outage
+    are not: a deployment that never uses a capability may hold no key for
+    it, and an outage passes. The library raises the same configuration
+    error for a missing key as for a retired model, so retirement is checked
+    before the build, from the catalog (`_check_default`).
+
+    Args:
+        error: Why the build failed.
+        model_checked: Whether the build ran the library's model check, as a
+            completions build does. Its report lists the default model
+            first; a missing fallback after it is pruned, not fatal.
+    """
+    for cause in _causes(error):
+        if isinstance(cause, AiProviderRequestError) and cause.status_code == 404:
+            return True
+    if not model_checked:
+        return False
+    report: list[Any] = AIFactory.last_model_check_report()
+    return bool(report) and report[0].status is AiModelCheckStatus.MISSING
+
+
+def _check_default(
+    capability: str,
+    model_setting: str,
+    build: Callable[[], Any],
+    *,
+    model_checked: bool = False,
+) -> None:
+    """Check one default model, refusing a wrong one and logging the rest.
+
+    Args:
+        capability: "completions", "images" or "videos", for messages.
+        model_setting: The library setting naming the default model, filled
+            from models.json (`completions.model` and the like).
+        build: Builds the pooled default client.
+        model_checked: Whether the build runs the library's model check.
+
+    Raises:
+        DefaultModelError: The configured default model is retired, or the
+            provider does not have it.
+    """
+    model: str = str(EnvSettings().get_setting(model_setting, "") or "").strip()
+    if model and _is_retired(model):
+        raise DefaultModelError(
+            f"The default {capability} model {model} is retired. Name its "
+            "successor in models.json (or the setting that overrides it) and "
+            "deploy again."
+        )
+    try:
+        build()
+    except Exception as error:
+        if _bad_default_model(error, model_checked=model_checked):
+            raise DefaultModelError(
+                f"The default {capability} model cannot be used: {error} Fix it "
+                "in models.json (or the setting that overrides it) and deploy "
+                "again."
+            ) from error
+        logger.warning(
+            "default %s client not built at startup (%s: %s); requests that "
+            "use it fail until this is fixed",
+            capability,
+            type(error).__name__,
+            error,
+        )
+        return
+    logger.info("default %s client: built", capability)
+
+
+async def verify_default_models() -> None:
+    """Build the default completions, image and video clients at startup.
+
+    Without this a retired or missing default model surfaced on the first
+    request that used it, after the deploy had passed. The builds are the
+    pooled clients requests use, so they are also warmed. They run on worker
+    threads, since a build can probe the provider (`model_check` in
+    models.json).
+
+    Completions is the `auto` client with its fallback chain: the default
+    model, its fallbacks, and a router's tiers and classifier when one is
+    configured.
+
+    Raises:
+        DefaultModelError: A default model is retired or missing.
+    """
+    await asyncio.to_thread(
+        _check_default,
+        "completions",
+        "COMPLETIONS_MODEL_NAME",
+        lambda: get_completions_client(AUTO_ENGINE, fallback=True),
+        model_checked=True,
+    )
+    await asyncio.to_thread(
+        _check_default, "images", "IMAGE_MODEL_NAME", lambda: get_images_client()
+    )
+    await asyncio.to_thread(
+        _check_default, "videos", "VIDEO_MODEL_NAME", lambda: get_video_client()
     )
 
 

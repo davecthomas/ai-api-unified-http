@@ -20,6 +20,7 @@ from ai_api_unified import AiCandidateCooldowns, reset_response_cache, set_cache
 from ai_api_unified.ai_models_config import clear_models_config_cache
 from fastapi.testclient import TestClient
 
+from ai_api_unified_http import app as app_module
 from ai_api_unified_http import (
     auth,
     config,
@@ -33,6 +34,10 @@ from ai_api_unified_http.app import create_app
 TEST_API_KEY: str = "test-suite-key"
 
 REPO_ROOT: Path = Path(__file__).resolve().parent.parent
+
+
+async def _no_default_models() -> None:
+    """Stand-in for the startup build of the default clients."""
 
 
 @pytest.fixture(autouse=True)
@@ -95,6 +100,9 @@ def service_env(
     # an earlier test is dropped.
     monkeypatch.setattr(openai_compat, "LISTED_MODEL_ENGINES", ())
     openai_compat.reset_model_list_cache()
+    # Startup builds the default clients, and a build probes the provider when
+    # a developer's keys are exported. Its own tests call it directly.
+    monkeypatch.setattr(app_module, "verify_default_models", _no_default_models)
 
     topic: str = f"test.{request.node.name}"
     monkeypatch.setenv(cost.COST_TOPIC_ENV, topic)

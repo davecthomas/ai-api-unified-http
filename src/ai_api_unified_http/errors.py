@@ -18,11 +18,12 @@ wearing a provider's status code.
 classification reads it directly instead of matching on message text.
 """
 
+import json
 import logging
 import re
 import uuid
 from collections.abc import Awaitable, Callable
-from typing import Final, cast
+from typing import Any, Final, cast
 
 import ai_api_unified
 from ai_api_unified import (
@@ -43,7 +44,10 @@ from ai_api_unified.ai_provider_exceptions import (
     AiProviderError,
 )
 from fastapi import Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.requests import HTTPConnection
 from starlette.responses import Response
@@ -764,9 +768,89 @@ def has_own_handler(error: BaseException) -> bool:
     return any(isinstance(error, kind) for kind, _ in EXCEPTION_HANDLERS)
 
 
+# The error code a route's own HTTPException carries, by status. Routes raise
+# HTTPException with a status and a sentence; the code is what a client
+# branches on, so every one of them gets the same code for the same status.
+HTTP_STATUS_ERROR_CODES: Final[dict[int, str]] = {
+    400: "invalid_request",
+    401: "unauthorized",
+    403: "forbidden",
+    404: "not_found",
+    405: "method_not_allowed",
+    409: "conflict",
+    413: "request_too_large",
+    422: "invalid_request",
+    429: "rate_limited",
+    499: "client_disconnected",
+    502: "provider_error",
+    503: "service_unavailable",
+}
+
+
+def error_code_for_status(status_code: int) -> str:
+    """The error code for an HTTP status that has no more specific one.
+
+    Args:
+        status_code: The response status.
+
+    Returns:
+        str: The code from HTTP_STATUS_ERROR_CODES, else `request_failed`
+            for a 4xx and `server_error` for anything else.
+    """
+    known: str | None = HTTP_STATUS_ERROR_CODES.get(status_code)
+    if known is not None:
+        return known
+    return "request_failed" if 400 <= status_code < 500 else "server_error"
+
+
+async def handle_http_exception(request: Request, exc: Exception) -> Response:
+    """Answer a route's HTTPException in the service's error shape.
+
+    FastAPI's default answers `{"detail": ...}` with no code, which left
+    about sixty refusals the only errors a client could not branch on. The
+    detail is kept as it was, so a client reading it sees no change; the
+    code is added from the status. Headers the exception sets (a 405's
+    `Allow`) are kept. Also covers Starlette's own 404 and 405 for a path or
+    method no route serves.
+    """
+    assert isinstance(exc, StarletteHTTPException)
+    if exc.status_code in {204, 304}:
+        # No body is allowed on these.
+        return Response(status_code=exc.status_code, headers=exc.headers)
+    detail: Any = exc.detail
+    response: JSONResponse = _error_response(
+        status_code=exc.status_code,
+        error_code=error_code_for_status(exc.status_code),
+        detail=detail if isinstance(detail, str) else json.dumps(detail),
+    )
+    if exc.headers:
+        response.headers.update(exc.headers)
+    return response
+
+
+async def handle_request_validation(request: Request, exc: Exception) -> JSONResponse:
+    """Answer a request that fails validation, as FastAPI does, plus a code.
+
+    `detail` stays FastAPI's list of errors (location, message, type), which
+    callers already read; the body gains `error: "invalid_request"`, the code
+    every other caller-fixable refusal carries.
+    """
+    assert isinstance(exc, RequestValidationError)
+    return JSONResponse(
+        status_code=422,
+        content={
+            "error": error_code_for_status(422),
+            "detail": jsonable_encoder(exc.errors()),
+        },
+    )
+
+
 # Ordered most specific first. FastAPI dispatches on exact exception type and
 # walks the MRO, so the subclasses must be registered before their bases.
 EXCEPTION_HANDLERS: Final[list[tuple[type[Exception], object]]] = [
+    # A route's own refusal, and Starlette's 404 and 405. It shares no base
+    # with the exceptions below, so its place does not change which wins.
+    (StarletteHTTPException, handle_http_exception),
     (InvalidTagsError, handle_invalid_tags),
     (ModelRetiredError, handle_model_retired),
     (AiModelDeniedError, handle_model_denied),

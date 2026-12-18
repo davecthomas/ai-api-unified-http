@@ -1,4 +1,4 @@
-# ai-api-unified-http 2.4.1
+# ai-api-unified-http 2.5.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -94,6 +94,36 @@ service refuses to start because no cost events would be emitted.
 and real environment variables always win, so a deployment supplying its own
 configuration is never overridden. Deployments ship no `.env` — see
 [Deploy](#deploy).
+
+### Startup checks
+
+The service checks its configuration before it takes a request, so a mistake
+stops the deploy rather than failing calls later. It refuses to start when:
+
+- **An `HTTP_*` setting has a value of the wrong kind** (2.5.0). Numbers must
+  be whole numbers of 0 or more (`HTTP_SECRET_CACHE_SECONDS` may have a
+  decimal point). On/off settings take `1`, `true`, `yes`, `0`, `false` or
+  `no`. `HTTP_SECRET_BACKEND` takes `gcp` or `file`. `HTTP_MCP_SERVERS` and
+  `HTTP_FILE_SEARCH_STORES` must be JSON objects. Before 2.5.0 a bad number
+  quietly became the default and an unknown on/off value read as off. The
+  error names every bad setting at once; it never repeats the value of one
+  that can hold a secret. An `HTTP_*` name the service does not read gets a
+  warning naming the closest real one, such as `HTTP_RATE_LIMT ... did you
+  mean HTTP_RATE_LIMIT?`.
+- **Cost events would be lost**, or **authentication is not configured** (see
+  [Middleware and cost events](#middleware-and-cost-events) and
+  [Authentication](#authentication)).
+- **The fallback chain names an engine or a reason that does not exist** (see
+  [Model fallback](#model-fallback)).
+- **The router's `followup` is `"ratchet"`** (2.5.0). See
+  [Difficulty routing](#difficulty-routing).
+- **A default model is retired or missing** (2.5.0). Startup builds the
+  default completions, image and video clients. It refuses a default the
+  library's catalog lists as retired, one the provider answers 404 for, and a
+  completions default the library's model check finds missing. A missing
+  provider key, a timeout or an outage only logs a warning: a deployment may
+  never use images, and an outage passes. The builds also warm the clients the
+  first requests use.
 
 ### Authentication
 
@@ -396,7 +426,7 @@ its place. These answer with `profile_id` and, where one key is at fault,
 | 424 | `profile_client_unavailable` | No client could be built with the key: the model is denied, retired, or the key cannot reach it |
 | 404 | `model_profile_not_found` | No such profile under this API key |
 | 409 | `model_profile_unavailable` | The version a grant was issued with is no longer stored; issue a new grant |
-| 400 | `invalid_model_profile` | The document or a `credential_ref` is not valid |
+| 400 | `invalid_model_profile` | The document or a `credential_ref` is not valid, or the `router` sets `followup: "ratchet"` (see [Difficulty routing](#difficulty-routing)) |
 | 503 | `secret_store_not_configured`, `secret_store_unavailable` | No backend is set, or it could not be reached |
 
 A provider rate limit on the user's key stays 429 `provider_rate_limited`.
@@ -1013,6 +1043,38 @@ standard runners on public repositories.
 | POST | `/openai/v1/embeddings` | OpenAI embeddings |
 | GET | `/openai/v1/models` | OpenAI model list |
 
+### Errors
+
+Every error body has a machine-readable `error` code and a `detail` message:
+
+```json
+{"error": "not_found", "detail": "No model profile 'user-42'."}
+```
+
+Many errors carry a more specific code, listed with their endpoint, such as
+`guardrail_blocked` or `credential_rejected`. The rest use a code for their
+status (2.5.0; before it, these bodies had `detail` alone):
+
+| Status | `error` |
+|---|---|
+| 400 | `invalid_request` |
+| 401 | `unauthorized` |
+| 403 | `forbidden` |
+| 404 | `not_found` |
+| 405 | `method_not_allowed` |
+| 409 | `conflict` |
+| 413 | `request_too_large` |
+| 422 | `invalid_request` |
+| 429 | `rate_limited` |
+| 499 | `client_disconnected` |
+| 502 | `provider_error` |
+| 503 | `service_unavailable` |
+
+Another 4xx is `request_failed`, another 5xx `server_error`. A 422 for a
+request body that does not match the schema keeps FastAPI's list of fields in
+`detail`, each with `loc`, `msg` and `type`. The OpenAI-compatible routes put
+the same code in OpenAI's `error.code`.
+
 ### OpenAI-compatible endpoints
 
 From 1.24.0 an OpenAI SDK, or any tool built on one, calls the service with
@@ -1232,6 +1294,15 @@ profile's keys. Without a profile it is the `router` section of the service's
 own `models.json`. With no router configured, `auto` runs on the configured
 default model. A request that names an engine is never routed, even when a
 router is configured.
+
+The router's `followup` must be `"reclassify"`, the default (2.5.0). The
+library's `"ratchet"` never routes a follow-up turn below the tier of the
+client's last call, and keeps that tier on the client. This service shares one
+routing client across conversations, so one conversation's tier would raise
+the next one's. The service refuses to start with `"ratchet"` in its own
+`models.json`, and refuses a model profile that sets it, when the profile is
+registered or used. `POST /v1/route` builds a new router for each request, so
+it takes either.
 
 The response names the model that answered in `engine` and `model`, the tier
 in `route_tier`, and how the tier was chosen in `route_method`. `usd_cost` is

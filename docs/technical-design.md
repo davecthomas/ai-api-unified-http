@@ -66,6 +66,26 @@ see "Model fallback". Reuse is safe: engine instances hold no
 per-conversation state, provider SDK clients are thread-safe, and the
 library's mutable instance attributes are idempotent lazy caches.
 
+One router setting breaks that. The library's `router.followup: "ratchet"`
+keeps the tier of the client's last call on the client and routes the next
+turn no lower. On a pooled client the next turn is often another
+conversation's, or another caller's. `router_guard.py` refuses it: at startup
+for the service's own router, and for a profile when it is registered and when
+its routed client is built, which catches a profile stored before the check.
+The library's own answer for a shared client is a per-turn floor
+(`route_floor`), which the conversation route does not take yet.
+`POST /v1/route` builds a router per request and is not checked.
+
+At startup `verify_default_models` builds the default completions (`auto`,
+with its fallback chain), image and video clients on worker threads. A
+default the catalog lists as retired, a provider 404 for it, or the library's
+model check finding the completions default missing stops startup. A missing
+key, a timeout or an outage logs a warning, because a deployment may hold no
+key for a capability it never uses. The library raises
+`AiProviderConfigurationValueError` both for a retired model and for a
+missing Google key, so retirement is read from the catalog before the build,
+not from the error.
+
 Implemented in `clients.py`.
 
 - **`model=None` is its own pool entry**, separate from any named model, even
@@ -671,6 +691,16 @@ and leaves `os.environ` unchanged. The service reads its own variables
 straight from `os.environ`. Without this load, a `.env` holding
 `HTTP_API_KEYS` leaves the service with no keys configured at all.
 
+`settings.py` lists every `HTTP_*` setting with its kind, and
+`verify_settings` checks them right after the file is loaded, before any
+module reads one. Each module still parses its own settings where it uses
+them. Those parsers replace a malformed number with the default and read an
+unknown on/off value as off, so before 2.5.0 a typo turned a limit off
+without a word. The check refuses a value of the wrong kind, never echoes a
+value that can be a secret, and warns about an unknown `HTTP_*` name with the
+closest real one. `tests/test_settings.py` fails when the source reads an
+`HTTP_*` name the list lacks.
+
 ## Error mapping
 
 Implemented in `errors.py`. The rule is whose fault the failure is: a caller
@@ -730,7 +760,8 @@ base keeps its 400.
 | `AiProviderDependencyUnavailableError` | provider SDK not installed | 503 | `provider_dependency_unavailable` |
 | `StructuredResponseTokenLimitError` | response truncated by budget | 422 | `structured_response_token_limit` |
 | `AiProviderError` | anything else in the hierarchy | 502 | `provider_error` |
-| Request validation | malformed body | 422 | FastAPI default |
+| `RequestValidationError` | body does not match the schema | 422 | `invalid_request`, with FastAPI's field list as `detail` |
+| Starlette `HTTPException` | a route's own refusal; an unknown path (404) or method (405) | its status | by status: `error_code_for_status` |
 
 Every mapped failure returns the same body: `error`, `detail`, `engine`,
 `provider_status`, `fallback_reason` (the library's `AiFallbackReason`
@@ -753,9 +784,18 @@ equals the response status: a provider 500 surfaces as a 502 here.
   reports `minimum_supported_tokens` for the model, so the detail states the
   floor and the caller need not bisect `max_response_tokens`.
 
-Handler registration order matters. Every one of these inherits
+Handler registration order matters. Every library error inherits
 `AiProviderError`, so the app registers the base last. Registering it first
-would collapse the whole table into one 502.
+would collapse the whole table into one 502. `HTTPException` shares no base
+with them and is registered first.
+
+Before 2.5.0 the last two rows answered FastAPI's `{"detail": ...}`, so a
+client had to match on message text for about sixty refusals. The handler
+keeps the status, the message and any headers (a 405's `Allow`), and adds the
+code its status maps to. A structured `detail` becomes a JSON string, since
+`ErrorResponse.detail` is a string. The 422 handler adds `error` to FastAPI's
+body, and `app.py` adds the field to the published `HTTPValidationError`
+schema so the generated client types it.
 
 ### Failures outside the library's hierarchy
 
@@ -783,7 +823,7 @@ and the caller sees no internals.
 | Risk | Mitigation |
 |---|---|
 | SSE ties up one thread per active stream | Size threadpool x workers on purpose; pursue async streaming upstream in the library. |
-| Gemini client construction does a network call | Pool clients; construction failures surface at first use per (engine, model), not per request. |
+| Gemini client construction does a network call | Pool clients; startup builds the default clients, so a retired or missing default stops the deploy. Other construction failures surface at first use per (engine, model), not per request. |
 | Double retries (library + service) amplifying latency | The service adds no retry layer; retries stay library/SDK-owned. |
 | Cost events lost if the handler is misconfigured | Handler attachment is part of app startup; a startup check fails loudly if the topic has no handler. |
 | `raw_content` breaks across library upgrades | Token versions follow the service; conversation turns are short-lived. |
