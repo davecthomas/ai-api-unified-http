@@ -38,7 +38,7 @@ enforcement, and middleware stay in the library.
 | `POST /v1/embeddings` | `agenerate_embeddings` / `agenerate_embeddings_batch` | |
 | `POST /v1/tokens/count` | `count_tokens(...)` | Sync; threadpool. |
 | `GET /v1/models` | `list_model_names` + `capabilities` + pricing registry | Read-only registry data: context windows, rates, lifecycle status, replacements. From library 2.26.1, `list_model_names` on Gemini queries the live catalog and can block and sleep, so the handler runs it in the threadpool. The library caches the answer per client for 15 minutes, so the pool holds one answer per engine, not one per request. From 2.1.0, `capabilities` is one model's, the default or `?model=`: its `builtin_tool_specs` as the library reports them (the policy already applied), less `mcp` without a named server, `file_search` without a named store for the engine, and the options the service owns. |
-| `POST /v1/batches` | `submit_batch(...)` | Sync; threadpool. Empty batches and duplicate `custom_id`s get 400s here. The library raises `ValueError` for both, which would surface as 500s. |
+| `POST /v1/batches` | `submit_batch(...)` | Sync; threadpool. Empty batches and duplicate `custom_id`s get 400s here. The library raises `ValueError` for both, which would surface as 500s. From library 4.20.4 a failed Claude batch call raises `AiProviderRequestError` with the provider's status, as every other Claude call does, so it maps like any provider failure; before, the Anthropic SDK's own error reached the catch-all as a 500. |
 | `GET /v1/batches/{id}` | `get_batch(...)` | Sync; threadpool. Every batch call requires `engine`: a batch lives in one provider's account, so the id alone does not identify it. |
 | `GET /v1/batches/{id}/results` | `get_batch_results(...)` | Sync; threadpool. Correlate by `custom_id`; provider order is not request order. Results include usage, with the cache reads and writes `AIBatchResultItem` reports from 2.30.0. They have no `usd_cost`: the registry's token rates are interactive rates, and batch bills at the provider's batch rate. |
 | `POST /v1/batches/{id}/cancel` | `cancel_batch(...)` | Sync; threadpool. Cancellation is a request; already-processed items stay billed. |
@@ -595,12 +595,18 @@ when redaction covers output.
 Input redaction covers the prompt and system prompt, the caller's user,
 tool, system and developer messages, text files, and the names, titles and
 contexts of media parts. The model's own earlier turns, which a
-conversation token replays, go back unchanged.
+conversation token replays, go back unchanged. From library 4.20.4 (service
+3.0.1) it also covers the text the router's classifier reads, on
+`/v1/route` and on routed calls, and each Claude batch request's system
+prompt; before, the classifier's provider saw what the answering model
+never did.
 
 Under output redaction the library redacts a turn's `text` and
-`thinking_text`, not its `raw_content` or tool calls: raw content has to
-reach the provider as written, and a tool call's arguments are the input
-the caller's tool runs on. A conversation token is built from that raw
+`thinking_text`, and from 4.20.3 what built-in tools returned: each
+source's URL and title, and each built-in call's input, output and file
+names (binary files keep their bytes). It does not redact `raw_content` or
+the caller's tool calls: raw content has to reach the provider as written,
+and a tool call's arguments are the input the caller's tool runs on. A conversation token is built from that raw
 content and decodes with base64, so it would hand the caller the reply that
 `text` redacted. `_turn_token` therefore issues none while output redaction
 is on (`conversation_token.output_redaction_on`), on the native turn route

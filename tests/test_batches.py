@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from ai_api_unified import AiProviderRequestError
 from fastapi.testclient import TestClient
 
 from ai_api_unified_http import rate_limit
@@ -499,3 +500,37 @@ def test_a_failed_items_message_never_carries_a_key(client: TestClient) -> None:
         ][0]
     assert "sk-proj" not in item["error_message"]
     assert "[redacted]" in item["error_message"]
+
+
+class TestProviderFailures:
+    """A Claude batch failure maps like any provider failure (library 4.20.4).
+
+    Before 4.20.4 the Anthropic SDK's own error reached the catch-all as a
+    500. The library now raises AiProviderRequestError with the provider's
+    status, which the service maps.
+    """
+
+    @pytest.mark.parametrize(
+        ("provider_status", "status", "code"),
+        [
+            (401, 502, "provider_auth_failed"),
+            (429, 429, "provider_rate_limited"),
+            (404, 400, "provider_rejected_request"),
+            (500, 502, "provider_error"),
+        ],
+    )
+    def test_a_failed_status_call_maps_the_providers_status(
+        self, client: TestClient, provider_status: int, status: int, code: str
+    ) -> None:
+        fake = MagicMock()
+        fake.get_batch = MagicMock(
+            side_effect=AiProviderRequestError(
+                "anthropic said no",
+                status_code=provider_status,
+                provider_engine="claude",
+            )
+        )
+        with _pooled(fake):
+            response = client.get(f"/v1/batches/{_stamped()}?engine=claude")
+        assert response.status_code == status, response.text
+        assert response.json()["error"] == code
