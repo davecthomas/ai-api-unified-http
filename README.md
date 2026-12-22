@@ -1147,10 +1147,11 @@ the same code in OpenAI's `error.code`.
 From 3.2.0 (library 4.22.0) the `claude` engine offers `claude-opus-5-6` and
 `claude-sonnet-5-6` beside the 5.5 models. Either can give up on a strict tool
 or a response schema. The call is then a 502 with `fallback_reason`
-`invalid_output` and no partial answer. Its tokens still count toward cost
-and a run's spend limit, and sending it again can succeed. `claude-opus-5-6`
-needs 30-day data retention on the provider account; without it, keep
-`claude-opus-5-5`.
+`invalid_output` and no partial answer. A stream that has already sent text
+ends with one `error` event instead, so discard that text. The call still
+counts toward cost and a run's spend limit, and sending it again can succeed.
+`claude-opus-5-6` needs 30-day data retention on the provider account; without
+it, keep `claude-opus-5-5`.
 
 A provider's error message can quote part of the key a call used, and that key
 is the service's. So no error message shows a key (3.0.0). The service
