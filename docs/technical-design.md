@@ -806,6 +806,7 @@ base keeps its 400.
 | `AiProviderRequestError` | other provider 4xx | 400 | `provider_rejected_request` |
 | `AiProviderRequestError` | no status, `fallback_reason` `timeout` (the call's deadline passed) | 504 | `provider_timeout` |
 | `AiProviderRequestError` | no status (connection error) | 502 | `provider_unavailable` |
+| `StructuredOutputValidationError` | the answer did not match its schema or strict tool; `fallback_reason` `invalid_output` | 502 | `provider_unavailable` |
 | `AiModelUnreachableError` (library 4.8.0) | no or rejected credentials, no base URL, missing extra | 503 | `provider_not_configured` |
 | `AiProviderConfigurationError` | retired model, bad config | 400 | `invalid_request` |
 | `AiProviderCapabilityUnsupportedError` | engine cannot do it | 400 | `invalid_request` |

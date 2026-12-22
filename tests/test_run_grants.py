@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import fakeredis
 import pytest
-from ai_api_unified import AIFinishReason, AITokenUsage, AITurnResult
+from ai_api_unified import AIFactory, AIFinishReason, AITokenUsage, AITurnResult
 from ai_api_unified.middleware import get_observability_context
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -757,10 +757,9 @@ class TestARealEngineFailureIsCharged:
     ) -> None:
         # No configured-model probe: it would call Anthropic.
         monkeypatch.setenv("AI_MODEL_CHECK", "off")
+
         # A real Claude engine with a mocked SDK: the provider bills the
         # turn, then the library refuses it as cut off mid tool call.
-        from ai_api_unified import AIFactory
-
         def _block(**fields: Any) -> Any:
             block = MagicMock(spec=list(fields))
             for name, value in fields.items():
@@ -808,3 +807,68 @@ class TestARealEngineFailureIsCharged:
         assert spent > 0
         # Charged turns reach the limit, and the run is then refused.
         assert codes[0] == 502 and 402 in codes
+
+
+class TestClaude56:
+    """The 5.6 models can be granted beside the 5.5 ones (library 4.22.0)."""
+
+    @pytest.fixture(autouse=True)
+    def no_model_probe(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The configured-model probe would call Anthropic.
+        monkeypatch.setenv("AI_MODEL_CHECK", "off")
+
+    @staticmethod
+    def _engine(model: str) -> Any:
+        """A real Claude engine, so its own prices and rules apply."""
+        return AIFactory.get_ai_completions_client(
+            completions_engine="claude",
+            model_name=model,
+            api_keys={"anthropic": "sk-test"},
+            credential_id="t",
+        )
+
+    @pytest.mark.parametrize(
+        "model",
+        [
+            "claude-opus-5-5",
+            "claude-opus-5-6",
+            "claude-sonnet-5-5",
+            "claude-sonnet-5-6",
+        ],
+    )
+    def test_each_model_is_listed_and_can_be_granted(
+        self, issuer: TestClient, pooled: MagicMock, model: str
+    ) -> None:
+        engine: Any = self._engine(model)
+        assert model in engine.list_model_names
+        with patch(
+            "ai_api_unified_http.routes_run_grants.get_completions_client",
+            return_value=engine,
+        ):
+            assert _grant(issuer, model=model)["model"] == model
+
+    def test_an_answer_that_missed_its_schema_is_a_charged_502(
+        self, app: FastAPI, issuer: TestClient, pooled: MagicMock
+    ) -> None:
+        response = MagicMock(
+            content=[MagicMock(spec=["type", "text"], type="text", text="half an ans")],
+            stop_reason="schema_enforcement_failed",
+            usage=MagicMock(
+                input_tokens=40000, output_tokens=12000, cache_read_input_tokens=None
+            ),
+        )
+        engine: Any = self._engine("claude-opus-5-6")
+        sdk = MagicMock()
+        sdk.messages.create = AsyncMock(return_value=response)
+        sdk.with_options.return_value = sdk
+        engine._async_client = sdk
+        pooled.return_value = engine
+        grant = _grant(issuer)
+
+        answer = _client(app, grant["grant_key"]).post(TURN, json=TURN_BODY)
+
+        assert answer.status_code == 502, answer.text
+        assert answer.json()["fallback_reason"] == "invalid_output"
+        assert "half an ans" not in answer.text
+        spent = issuer.get(f"{GRANTS}/{grant['run_id']}").json()["spent_usd"]
+        assert Decimal(spent) > 0
