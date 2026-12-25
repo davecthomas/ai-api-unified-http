@@ -1,6 +1,472 @@
 {
   "components": {
     "schemas": {
+      "AICatalogEngine": {
+        "description": "One engine for one capability.\n\nAttributes:\n    capability: What the engine does.\n    engine: The engine token `models.json` and the factory take.\n    provider: Who serves it: the first half of a pricing registry key,\n        or azure, elevenlabs, or openai-compatible.\n    default_model: The model used when none is configured. None when the\n        engine has no default, or its default cannot do this job, so a\n        model must be named. It can be a retired model: OpenAI video has\n        no other.\n    has_known_models: False when the models depend on the server or\n        resource the engine points at; `models` is then empty.\n    models: The models the engine lists, in the engine's order. It may\n        include a retired model, and leaves out retired and older models\n        the engine no longer lists; AIModelCatalog.models has every one.\n    alias_of: The engine token this one is another name for, else None.",
+        "properties": {
+          "alias_of": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alias Of"
+          },
+          "capability": {
+            "$ref": "#/components/schemas/AIModelCapability"
+          },
+          "default_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Model"
+          },
+          "engine": {
+            "title": "Engine",
+            "type": "string"
+          },
+          "has_known_models": {
+            "default": true,
+            "title": "Has Known Models",
+            "type": "boolean"
+          },
+          "models": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "capability",
+          "engine",
+          "provider"
+        ],
+        "title": "AICatalogEngine",
+        "type": "object"
+      },
+      "AICatalogModel": {
+        "description": "One model of one provider.\n\nAttributes:\n    provider: Who serves it, as on AICatalogEngine.\n    model: Model id, as a request names it.\n    status: active, deprecated, or retired. A model with no lifecycle\n        record is active: no provider notice is recorded for it.\n    sunset_date: The last day the provider serves it, or served it. A\n        deprecated model can have a past date when the provider answers\n        its name with a newer model. On an active model it is the\n        earliest day the provider may withdraw it, not a planned one.\n    recommended_replacement: The model to move to, when one is recorded.\n    uses: What it is used for, with the engines and price of each.",
+        "properties": {
+          "capabilities": {
+            "description": "Each capability once, in the order of `uses`.",
+            "items": {
+              "$ref": "#/components/schemas/AIModelCapability"
+            },
+            "readOnly": true,
+            "title": "Capabilities",
+            "type": "array"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "recommended_replacement": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recommended Replacement"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ModelLifecycleStatus",
+            "default": "active"
+          },
+          "sunset_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sunset Date"
+          },
+          "uses": {
+            "items": {
+              "$ref": "#/components/schemas/AICatalogModelUse"
+            },
+            "title": "Uses",
+            "type": "array"
+          }
+        },
+        "required": [
+          "provider",
+          "model",
+          "uses",
+          "capabilities"
+        ],
+        "title": "AICatalogModel",
+        "type": "object"
+      },
+      "AICatalogModelUse": {
+        "description": "One capability of a model, and what it costs there.\n\nA model has two uses with the same capability when two engines bill it\ndifferently, as OpenAI's Decisions API does.\n\nAttributes:\n    capability: What the model is used for.\n    engines: The engine tokens that run it this way, aliases included.\n    pricing: The full registry price, or None when the registry has none.",
+        "properties": {
+          "capability": {
+            "$ref": "#/components/schemas/AIModelCapability"
+          },
+          "engines": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Engines",
+            "type": "array"
+          },
+          "input_usd_per_1m_tokens": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Base input price; None when unpriced or not billed by the token.\n\nFor text to speech it is the text rate. A Realtime model's base input\nrate is for audio, and speech synthesis sends it text.",
+            "readOnly": true,
+            "title": "Input Usd Per 1M Tokens"
+          },
+          "output_usd_per_1m_tokens": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Base output price; None when unpriced, not billed by the token, or\nwhen the model has no output tokens (embeddings).",
+            "readOnly": true,
+            "title": "Output Usd Per 1M Tokens"
+          },
+          "pricing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AIModelPricing"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "capability",
+          "engines",
+          "input_usd_per_1m_tokens",
+          "output_usd_per_1m_tokens"
+        ],
+        "title": "AICatalogModelUse",
+        "type": "object"
+      },
+      "AIModelCapability": {
+        "description": "What a model is used for.\n\nThe values are the engine registry's capability names, except that its\n`voice` is split in two: one voice engine speaks with one model and\ntranscribes with another.",
+        "enum": [
+          "completions",
+          "embeddings",
+          "classification",
+          "images",
+          "videos",
+          "text_to_speech",
+          "speech_to_text",
+          "speech_to_speech"
+        ],
+        "title": "AIModelCapability",
+        "type": "string"
+      },
+      "AIModelPricing": {
+        "description": "Provenance-stamped pricing for one model in one canonical unit.\n\nExactly one rate shape is populated to match ``unit``: token_rates for\ntoken/character units, or the matching per_* field for image/second/minute.",
+        "properties": {
+          "confidence": {
+            "default": "high",
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ],
+            "title": "Confidence",
+            "type": "string"
+          },
+          "currency": {
+            "default": "USD",
+            "title": "Currency",
+            "type": "string"
+          },
+          "effective_date": {
+            "format": "date",
+            "title": "Effective Date",
+            "type": "string"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notes"
+          },
+          "per_1m_characters_usd": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Per 1M Characters Usd"
+          },
+          "per_image_usd": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Per Image Usd"
+          },
+          "per_minute_usd": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Per Minute Usd"
+          },
+          "per_second_usd": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Per Second Usd"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "tiers": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/AIPricingTier"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tiers"
+          },
+          "token_rates": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AITokenRates"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unit": {
+            "$ref": "#/components/schemas/PricingUnit"
+          }
+        },
+        "required": [
+          "unit",
+          "effective_date",
+          "source"
+        ],
+        "title": "AIModelPricing",
+        "type": "object"
+      },
+      "AIPricingTier": {
+        "description": "A conditional rate (context-length, quality, or resolution tier).",
+        "properties": {
+          "above_input_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Above Input Tokens"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "per_unit_usd": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Per Unit Usd"
+          },
+          "token_rates": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AITokenRates"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "title": "AIPricingTier",
+        "type": "object"
+      },
+      "AITokenRates": {
+        "description": "Per-1M-token rates. output/cached are None where a modality lacks them.\n\nCache writes are billed at a premium over base input and are priced per\ncache lifetime, so the two supported TTLs carry separate rates. A rate of\nzero records that the provider charges nothing to populate a cache (OpenAI\nbefore GPT-5.6; Google's explicit caching bills storage per hour rather\nthan a per-token write). None is reserved for a write that is charged but\nnot yet rated, which bills at the base input rate.\n\nThe 5-minute and 1-hour rates are Anthropic's and Bedrock's lifetimes; the\n30-minute and 12-hour rates are OpenAI's, from GPT-5.6 on.\n\nreasoning_per_1m is set only where thinking has a price of its own; None\nmeans it bills at the output rate, as on every text model.",
+        "properties": {
+          "cache_write_12h_per_1m": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Write 12H Per 1M"
+          },
+          "cache_write_1h_per_1m": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Write 1H Per 1M"
+          },
+          "cache_write_30m_per_1m": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Write 30M Per 1M"
+          },
+          "cache_write_5m_per_1m": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Write 5M Per 1M"
+          },
+          "cached_input_per_1m": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cached Input Per 1M"
+          },
+          "input_per_1m": {
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Input Per 1M",
+            "type": "string"
+          },
+          "output_per_1m": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Per 1M"
+          },
+          "reasoning_per_1m": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning Per 1M"
+          }
+        },
+        "required": [
+          "input_per_1m"
+        ],
+        "title": "AITokenRates",
+        "type": "object"
+      },
       "ArtifactRef": {
         "description": "Where to fetch one generated artifact, and how big it is.\n\nThe bytes are not inlined. They are fetched from `/v1/artifacts/{id}/content`,\nwhich sends `Content-Length` so a client can draw a real progress bar, and\nhonours `Range` so a failed transfer resumes instead of restarting.",
         "properties": {
@@ -1023,6 +1489,42 @@
           "usd_saved"
         ],
         "title": "CacheStats",
+        "type": "object"
+      },
+      "CatalogResponse": {
+        "description": "Every engine and model the pinned library supports, as data.\n\nThis is what the library supports, not what this deployment allows or can\nreach. It ignores the allow and deny lists, the configured models, the\nprovider keys, and which engines' packages are installed.\n\n`models` lists every model, retired ones included, with its lifecycle. An\nengine's own `models` leaves most retired models out. One model can have\ntwo `uses` with the same capability at different prices, so tell uses\napart by their `engines`. Prices are decimal strings.",
+        "properties": {
+          "engines": {
+            "items": {
+              "$ref": "#/components/schemas/AICatalogEngine"
+            },
+            "title": "Engines",
+            "type": "array"
+          },
+          "library_version": {
+            "title": "Library Version",
+            "type": "string"
+          },
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/AICatalogModel"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "service_version": {
+            "description": "The ai-api-unified-http version that served or printed this.",
+            "title": "Service Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "library_version",
+          "engines",
+          "models",
+          "service_version"
+        ],
+        "title": "CatalogResponse",
         "type": "object"
       },
       "ChatCompletionRequest": {
@@ -3059,6 +3561,16 @@
         "title": "ModelInfo",
         "type": "object"
       },
+      "ModelLifecycleStatus": {
+        "description": "Provider lifecycle state for a model this library can target.",
+        "enum": [
+          "active",
+          "deprecated",
+          "retired"
+        ],
+        "title": "ModelLifecycleStatus",
+        "type": "string"
+      },
       "ModelPricing": {
         "properties": {
           "confidence": {
@@ -3235,6 +3747,18 @@
         ],
         "title": "ModelsResponse",
         "type": "object"
+      },
+      "PricingUnit": {
+        "description": "Canonical billing unit per modality; there is no cross-modal unit.",
+        "enum": [
+          "token",
+          "character",
+          "image",
+          "second",
+          "minute"
+        ],
+        "title": "PricingUnit",
+        "type": "string"
       },
       "PromptCache": {
         "description": "A request to cache the stable start of a prompt.\n\nMarks the system prompt and any tool definitions as a prefix the provider\nmay reuse on the next call. Caching changes cost and latency, never the\nanswer, so an engine that has no such control ignores the request rather\nthan refusing it:\n\n- `claude` sets a cache breakpoint on the system prompt. On conversation\n  turns it also caches the growing history.\n- `openai` and `openai-responses` send `key` as the prompt cache key.\n- `google-gemini` caches repeated prefixes on its own and needs no hint.\n\nA hit needs the prefix to be byte-identical, so keep timestamps, request\nids, and other per-call values out of the system prompt. Whether a call\nhit the cache shows in `usage.cached_input_tokens`, and the cost of\nwriting it in the `cache_write_*` counts.",
@@ -6075,7 +6599,7 @@
   "info": {
     "description": "HTTP interface to the ai-api-unified Python library. Breaking API changes bump the URI version (/v1 -> /v2); the service itself follows semantic versioning independently.",
     "title": "ai-api-unified-http",
-    "version": "3.2.0"
+    "version": "3.3.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -6903,6 +7427,45 @@
           }
         },
         "summary": "Results of an ended batch"
+      }
+    },
+    "/v1/catalog": {
+      "get": {
+        "description": "List every engine and model the pinned library supports.\n\nThis is what the library supports, not what this deployment allows. It\nignores the allow and deny lists, the configured models, the provider\nkeys, and which engines' packages are installed. `GET /v1/models` reports\nwhat one engine's provider offers this deployment now.\n\nIt builds no client and calls no provider.\n`python -m ai_api_unified_http.catalog` prints the same document.\n\nReturns:\n    CatalogResponse: The engines, the models with their lifecycle and the\n        price of each use, and the two versions that produced them.",
+        "operationId": "catalog_v1_catalog_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "summary": "Every engine and model the library supports, with lifecycle and prices"
       }
     },
     "/v1/completions": {

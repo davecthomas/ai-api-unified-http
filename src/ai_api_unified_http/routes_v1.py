@@ -89,6 +89,7 @@ from .builtin_tools import (
     tool_engine,
     with_builtin_fee,
 )
+from .catalog import CatalogResponse, catalog_json
 from .clients import (
     get_completions_client,
     get_embeddings_client,
@@ -2033,6 +2034,34 @@ async def models(engine: str, model: str | None = None) -> ModelsResponse:
             ),
         ),
     )
+
+
+@router.get(
+    "/catalog",
+    response_model=CatalogResponse,
+    responses={
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+    },
+    summary="Every engine and model the library supports, with lifecycle and prices",
+)
+async def catalog() -> Response:
+    """List every engine and model the pinned library supports.
+
+    This is what the library supports, not what this deployment allows. It
+    ignores the allow and deny lists, the configured models, the provider
+    keys, and which engines' packages are installed. `GET /v1/models` reports
+    what one engine's provider offers this deployment now.
+
+    It builds no client and calls no provider.
+    `python -m ai_api_unified_http.catalog` prints the same document.
+
+    Returns:
+        CatalogResponse: The engines, the models with their lifecycle and the
+            price of each use, and the two versions that produced them.
+    """
+    # The JSON the command prints, sent as it is.
+    return Response(content=catalog_json(), media_type="application/json")
 
 
 # --- Batch ------------------------------------------------------------------
