@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -176,6 +177,68 @@ class TestLifecycle:
         ]
         assert replaced
         assert [key for key in replaced if key not in models] == []
+
+
+class TestDescriptions:
+    """Library 4.24.0 describes each model; the service serves the text as
+    it is. The wording is the library's to change, so only its shape is held
+    here."""
+
+    def test_every_model_has_a_description_and_says_who_wrote_it(
+        self, body: dict[str, Any]
+    ) -> None:
+        sources: set[str] = set()
+        for model in body["models"]:
+            name: str = model["model"]
+            assert model["description"].strip(), name
+            source: str = model["description_source"]
+            if source == "published":
+                assert model["description_url"].startswith("https://"), name
+            else:
+                assert source == "library", name
+                assert model["description_url"] is None, name
+            sources.add(source)
+        assert sources == {"published", "library"}
+
+    def test_a_library_description_is_the_purpose_of_one_of_its_uses(
+        self, body: dict[str, Any]
+    ) -> None:
+        described: list[dict[str, Any]] = [
+            m for m in body["models"] if m["description_source"] == "library"
+        ]
+        assert described
+        for model in described:
+            purposes: set[str] = {use["purpose"] for use in model["uses"]}
+            assert model["description"] in purposes, model["model"]
+
+    def test_every_use_has_its_capabilitys_purpose(self, body: dict[str, Any]) -> None:
+        by_capability: dict[str, set[str]] = {}
+        for model in body["models"]:
+            for use in model["uses"]:
+                by_capability.setdefault(use["capability"], set()).add(use["purpose"])
+        assert by_capability
+        for capability, purposes in by_capability.items():
+            # One sentence a capability, the same on every model.
+            assert len(purposes) == 1, capability
+            assert next(iter(purposes)).strip(), capability
+
+    def test_it_says_when_the_descriptions_were_checked(
+        self, body: dict[str, Any]
+    ) -> None:
+        checked_on: date = date.fromisoformat(body["descriptions_checked_on"])
+        assert checked_on == get_model_catalog().descriptions_checked_on
+
+    def test_the_schema_documents_the_description_fields(
+        self, client: TestClient
+    ) -> None:
+        schemas: dict[str, Any] = client.get("/openapi.json").json()["components"][
+            "schemas"
+        ]
+        assert "descriptions_checked_on" in schemas["CatalogResponse"]["properties"]
+        assert schemas["AIDescriptionSource"]["enum"] == ["published", "library"]
+        model: dict[str, Any] = schemas["AICatalogModel"]["properties"]
+        assert {"description", "description_source", "description_url"} <= set(model)
+        assert "purpose" in schemas["AICatalogModelUse"]["properties"]
 
 
 class TestPricing:
