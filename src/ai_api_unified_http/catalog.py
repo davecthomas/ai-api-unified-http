@@ -34,6 +34,13 @@ class CatalogResponse(AIModelCatalog):
     engine's own `models` leaves most retired models out. One model can have
     two `uses` with the same capability at different prices, so tell uses
     apart by their `engines`. Prices are decimal strings.
+
+    A model's `description` is text to show a person. With `description_source`
+    `published` it is quoted from the page at `description_url`, usually the
+    provider's. With `library` it is the library's sentence for the model's
+    capability, and `description_url` is null. A use's `purpose` is that
+    sentence for its capability. The wording changes between library versions,
+    so show it and do not match on it.
     """
 
     service_version: str = Field(

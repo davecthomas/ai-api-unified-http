@@ -1,4 +1,4 @@
-# ai-api-unified-http 3.3.0
+# ai-api-unified-http 3.4.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -2430,18 +2430,34 @@ such as Voyage. For what one engine offers this deployment now, use
 
 ```bash
 curl "$BASE/v1/catalog" -H "Authorization: Bearer $KEY"
-# {"library_version": "4.23.1",
+# {"library_version": "4.24.0",
 #  "engines": [{"capability": "completions", "engine": "claude", "provider": "anthropic",
 #               "default_model": "...", "has_known_models": true, "models": ["..."], "alias_of": null}, ...],
 #  "models": [{"provider": "openai", "model": "gpt-6-luna", "status": "active",
 #              "sunset_date": null, "recommended_replacement": null,
+#              "description": "...", "description_source": "published",
+#              "description_url": "https://...",
 #              "uses": [{"capability": "completions", "engines": ["openai", "openai-responses"],
-#                        "pricing": {...}, "input_usd_per_1m_tokens": "0.10",
+#                        "pricing": {...}, "purpose": "...", "input_usd_per_1m_tokens": "0.10",
 #                        "output_usd_per_1m_tokens": "0.50"}, ...],
 #              "capabilities": ["completions", "classification"]}, ...],
-#  "service_version": "3.3.0"}
+#  "descriptions_checked_on": "2026-12-25",
+#  "service_version": "3.4.0"}
 ```
 
+- **Descriptions.** From 3.4.0 (library 4.24.0) each model has a
+  `description` to show in a model picker. When `description_source` is
+  `published`, it is a sentence or two quoted from the page in
+  `description_url`, which is usually the provider's. When it is `library`,
+  nothing usable is published: `description` is the library's sentence for
+  the model's capability, and `description_url` is null. Each use has a
+  `purpose`: the library's sentence for that capability, the same for every
+  model. `descriptions_checked_on` is the day the library last found every
+  quote on its page. A quote is the publisher's own words, so a claim such as
+  "most capable" can be older than the provider's newest model. The wording
+  changes between library versions, so show it and do not match on it.
+  `GET /v1/models` does not carry descriptions; join on `provider` and
+  `model`.
 - **Lifecycle.** Read `status`, `sunset_date` and `recommended_replacement`
   from the top-level `models`, which includes retired models. An engine's own
   `models` leaves most of them out. On an `active` model, `sunset_date` is the
@@ -2467,7 +2483,7 @@ The image prints the same document with no server, no keys and no network, so
 a deployment check can read it before a deploy:
 
 ```bash
-docker run --rm --network none ghcr.io/davecthomas/ai-api-unified-http:3.3.0 \
+docker run --rm --network none ghcr.io/davecthomas/ai-api-unified-http:3.4.0 \
   python -m ai_api_unified_http.catalog > catalog.json
 ```
 

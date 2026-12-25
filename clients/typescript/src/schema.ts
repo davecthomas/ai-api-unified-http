@@ -1065,6 +1065,12 @@ export interface components {
          *             its name with a newer model. On an active model it is the
          *             earliest day the provider may withdraw it, not a planned one.
          *         recommended_replacement: The model to move to, when one is recorded.
+         *         description: What the model is for or how good it is, for a person to
+         *             read. Do not parse it: the wording changes between versions.
+         *         description_source: Whether the description is quoted or this
+         *             library's own.
+         *         description_url: The page a quoted description comes from, else None.
+         *             Usually the provider's. For older Claude models it is AWS's.
          *         uses: What it is used for, with the engines and price of each.
          */
         AICatalogModel: {
@@ -1073,6 +1079,15 @@ export interface components {
              * @description Each capability once, in the order of `uses`.
              */
             readonly capabilities: components["schemas"]["AIModelCapability"][];
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /** @default library */
+            description_source: components["schemas"]["AIDescriptionSource"];
+            /** Description Url */
+            description_url?: string | null;
             /** Model */
             model: string;
             /** Provider */
@@ -1117,7 +1132,22 @@ export interface components {
              */
             readonly output_usd_per_1m_tokens: string | null;
             pricing?: components["schemas"]["AIModelPricing"] | null;
+            /**
+             * Purpose
+             * @description What the capability is for: the same sentence for every model.
+             */
+            readonly purpose: string;
         };
+        /**
+         * AIDescriptionSource
+         * @description Who wrote a model's description.
+         *
+         *     PUBLISHED is quoted from the page in `description_url`. LIBRARY is this
+         *     library's general sentence for the capability, used when nothing usable is
+         *     published.
+         * @enum {string}
+         */
+        AIDescriptionSource: "published" | "library";
         /**
          * AIModelCapability
          * @description What a model is used for.
@@ -1726,8 +1756,17 @@ export interface components {
          *     engine's own `models` leaves most retired models out. One model can have
          *     two `uses` with the same capability at different prices, so tell uses
          *     apart by their `engines`. Prices are decimal strings.
+         *
+         *     A model's `description` is text to show a person. With `description_source`
+         *     `published` it is quoted from the page at `description_url`, usually the
+         *     provider's. With `library` it is the library's sentence for the model's
+         *     capability, and `description_url` is null. A use's `purpose` is that
+         *     sentence for its capability. The wording changes between library versions,
+         *     so show it and do not match on it.
          */
         CatalogResponse: {
+            /** Descriptions Checked On */
+            descriptions_checked_on?: string | null;
             /** Engines */
             engines: components["schemas"]["AICatalogEngine"][];
             /** Library Version */
