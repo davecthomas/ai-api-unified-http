@@ -53,6 +53,7 @@ record: 2026-08-04.
 | `POST /v1/embeddings` | Embedding vectors |
 | `POST /v1/tokens/count` | Provider-side token count |
 | `GET /v1/models` | Model catalog: pricing and lifecycle |
+| `GET /v1/catalog` | Every engine and model the library supports |
 | `POST /v1/batches` | Submit many prompts as one job, at batch pricing |
 | `GET /v1/batches/{id}` | Batch status and counts |
 | `GET /v1/batches/{id}/results` | Per-request results, once ended |

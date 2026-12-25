@@ -1,4 +1,4 @@
-# ai-api-unified-http 3.2.0
+# ai-api-unified-http 3.3.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -1085,6 +1085,7 @@ standard runners on public repositories.
 | POST | `/v1/embeddings` | Embedding vectors |
 | POST | `/v1/tokens/count` | Provider-side token count |
 | GET | `/v1/models?engine=` | Model catalog: lifecycle and pricing |
+| GET | `/v1/catalog` | Every engine and model the library supports |
 | POST | `/v1/route` | Pick a router tier for a request without answering it |
 | POST | `/v1/batches` | Submit many prompts as one job, at batch pricing |
 | GET | `/v1/batches/{id}?engine=` | Batch status and counts |
@@ -1649,6 +1650,12 @@ That split is what buys two things. `Content-Length` on the fetch lets a client
 draw a real progress bar, and `Range` lets a failed transfer resume — which
 matters because generation is the expensive half and has already been paid for
 by the time bytes exist.
+
+Bedrock has no image or video model from 3.3.0 (library 4.23.1): Amazon retired
+Nova Canvas and Nova Reel on 2026-09-30. A request that names one answers 400
+`model_retired`. A deployment that names one as its default in `models.json`
+does not start. One that sets only `"engine": "bedrock"` starts with a warning,
+and its requests that leave `model` out answer 503.
 
 ```bash
 # Images are generated inline; they take seconds.
@@ -2407,6 +2414,64 @@ curl "$BASE/v1/models?engine=claude&model=claude-sonnet-5-5" -H "Authorization: 
 #      "options": [{"name": "max_uses", "type": "integer", "required": false, "description": "..."}, ...]}},
 #   "mcp_servers": [], "file_search_stores": []}}
 ```
+
+### The library's whole catalog
+
+`GET /v1/catalog` (3.3.0, library 4.23.1) returns every engine and model the
+library supports, in one call. It needs an API key, like every `/v1` route; a
+user token or a grant key answers 403. It builds no client and calls no
+provider.
+
+It says what the library supports, not what this deployment allows. It ignores
+the allow and deny lists, the models set in `models.json`, and which provider
+keys are set. It also lists engines whose packages the image does not install,
+such as Voyage. For what one engine offers this deployment now, use
+`GET /v1/models`.
+
+```bash
+curl "$BASE/v1/catalog" -H "Authorization: Bearer $KEY"
+# {"library_version": "4.23.1",
+#  "engines": [{"capability": "completions", "engine": "claude", "provider": "anthropic",
+#               "default_model": "...", "has_known_models": true, "models": ["..."], "alias_of": null}, ...],
+#  "models": [{"provider": "openai", "model": "gpt-6-luna", "status": "active",
+#              "sunset_date": null, "recommended_replacement": null,
+#              "uses": [{"capability": "completions", "engines": ["openai", "openai-responses"],
+#                        "pricing": {...}, "input_usd_per_1m_tokens": "0.10",
+#                        "output_usd_per_1m_tokens": "0.50"}, ...],
+#              "capabilities": ["completions", "classification"]}, ...],
+#  "service_version": "3.3.0"}
+```
+
+- **Lifecycle.** Read `status`, `sunset_date` and `recommended_replacement`
+  from the top-level `models`, which includes retired models. An engine's own
+  `models` leaves most of them out. On an `active` model, `sunset_date` is the
+  earliest day the provider may withdraw it, for planning only. A model the
+  library has no lifecycle record for is reported `active`.
+- **Defaults.** `default_model` is the library's default, not one set in
+  `models.json`. It is null when a request must name a model.
+- **Unknown models.** `has_known_models` is false for `openai-compatible` and
+  `azure-openai`, whose models depend on the server they point at.
+- **Prices.** They are strings, as in `/v1/models`. Each token price is null
+  when the model has none: an embedding model has no output price. For text to
+  speech, the input price is the rate for text. `pricing` holds the full
+  price, including per-image and per-second ones.
+- **Uses.** One model can have two `uses` with the same capability at
+  different prices. `gpt-6-luna` classifies through `openai-decisions` at one
+  price and through `openai` at another. Match a use by its `engines` too.
+- **Voice.** It is split into `text_to_speech` and `speech_to_text`.
+- **Classification.** No endpoint takes a classification request. A
+  [router](#difficulty-routing) or a [guardrail](#guardrails) uses those
+  models.
+
+The image prints the same document with no server, no keys and no network, so
+a deployment check can read it before a deploy:
+
+```bash
+docker run --rm --network none ghcr.io/davecthomas/ai-api-unified-http:3.3.0 \
+  python -m ai_api_unified_http.catalog > catalog.json
+```
+
+From a checkout, run `poetry run python -m ai_api_unified_http.catalog`.
 
 ### Conversations are stateless
 

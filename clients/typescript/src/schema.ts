@@ -345,6 +345,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Every engine and model the library supports, with lifecycle and prices
+         * @description List every engine and model the pinned library supports.
+         *
+         *     This is what the library supports, not what this deployment allows. It
+         *     ignores the allow and deny lists, the configured models, the provider
+         *     keys, and which engines' packages are installed. `GET /v1/models` reports
+         *     what one engine's provider offers this deployment now.
+         *
+         *     It builds no client and calls no provider.
+         *     `python -m ai_api_unified_http.catalog` prints the same document.
+         *
+         *     Returns:
+         *         CatalogResponse: The engines, the models with their lifecycle and the
+         *             price of each use, and the two versions that produced them.
+         */
+        get: operations["catalog_v1_catalog_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/completions": {
         parameters: {
             query?: never;
@@ -979,6 +1011,213 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /**
+         * AICatalogEngine
+         * @description One engine for one capability.
+         *
+         *     Attributes:
+         *         capability: What the engine does.
+         *         engine: The engine token `models.json` and the factory take.
+         *         provider: Who serves it: the first half of a pricing registry key,
+         *             or azure, elevenlabs, or openai-compatible.
+         *         default_model: The model used when none is configured. None when the
+         *             engine has no default, or its default cannot do this job, so a
+         *             model must be named. It can be a retired model: OpenAI video has
+         *             no other.
+         *         has_known_models: False when the models depend on the server or
+         *             resource the engine points at; `models` is then empty.
+         *         models: The models the engine lists, in the engine's order. It may
+         *             include a retired model, and leaves out retired and older models
+         *             the engine no longer lists; AIModelCatalog.models has every one.
+         *         alias_of: The engine token this one is another name for, else None.
+         */
+        AICatalogEngine: {
+            /** Alias Of */
+            alias_of?: string | null;
+            capability: components["schemas"]["AIModelCapability"];
+            /** Default Model */
+            default_model?: string | null;
+            /** Engine */
+            engine: string;
+            /**
+             * Has Known Models
+             * @default true
+             */
+            has_known_models: boolean;
+            /**
+             * Models
+             * @default []
+             */
+            models: string[];
+            /** Provider */
+            provider: string;
+        };
+        /**
+         * AICatalogModel
+         * @description One model of one provider.
+         *
+         *     Attributes:
+         *         provider: Who serves it, as on AICatalogEngine.
+         *         model: Model id, as a request names it.
+         *         status: active, deprecated, or retired. A model with no lifecycle
+         *             record is active: no provider notice is recorded for it.
+         *         sunset_date: The last day the provider serves it, or served it. A
+         *             deprecated model can have a past date when the provider answers
+         *             its name with a newer model. On an active model it is the
+         *             earliest day the provider may withdraw it, not a planned one.
+         *         recommended_replacement: The model to move to, when one is recorded.
+         *         uses: What it is used for, with the engines and price of each.
+         */
+        AICatalogModel: {
+            /**
+             * Capabilities
+             * @description Each capability once, in the order of `uses`.
+             */
+            readonly capabilities: components["schemas"]["AIModelCapability"][];
+            /** Model */
+            model: string;
+            /** Provider */
+            provider: string;
+            /** Recommended Replacement */
+            recommended_replacement?: string | null;
+            /** @default active */
+            status: components["schemas"]["ModelLifecycleStatus"];
+            /** Sunset Date */
+            sunset_date?: string | null;
+            /** Uses */
+            uses: components["schemas"]["AICatalogModelUse"][];
+        };
+        /**
+         * AICatalogModelUse
+         * @description One capability of a model, and what it costs there.
+         *
+         *     A model has two uses with the same capability when two engines bill it
+         *     differently, as OpenAI's Decisions API does.
+         *
+         *     Attributes:
+         *         capability: What the model is used for.
+         *         engines: The engine tokens that run it this way, aliases included.
+         *         pricing: The full registry price, or None when the registry has none.
+         */
+        AICatalogModelUse: {
+            capability: components["schemas"]["AIModelCapability"];
+            /** Engines */
+            engines: string[];
+            /**
+             * Input Usd Per 1M Tokens
+             * @description Base input price; None when unpriced or not billed by the token.
+             *
+             *     For text to speech it is the text rate. A Realtime model's base input
+             *     rate is for audio, and speech synthesis sends it text.
+             */
+            readonly input_usd_per_1m_tokens: string | null;
+            /**
+             * Output Usd Per 1M Tokens
+             * @description Base output price; None when unpriced, not billed by the token, or
+             *     when the model has no output tokens (embeddings).
+             */
+            readonly output_usd_per_1m_tokens: string | null;
+            pricing?: components["schemas"]["AIModelPricing"] | null;
+        };
+        /**
+         * AIModelCapability
+         * @description What a model is used for.
+         *
+         *     The values are the engine registry's capability names, except that its
+         *     `voice` is split in two: one voice engine speaks with one model and
+         *     transcribes with another.
+         * @enum {string}
+         */
+        AIModelCapability: "completions" | "embeddings" | "classification" | "images" | "videos" | "text_to_speech" | "speech_to_text" | "speech_to_speech";
+        /**
+         * AIModelPricing
+         * @description Provenance-stamped pricing for one model in one canonical unit.
+         *
+         *     Exactly one rate shape is populated to match ``unit``: token_rates for
+         *     token/character units, or the matching per_* field for image/second/minute.
+         */
+        AIModelPricing: {
+            /**
+             * Confidence
+             * @default high
+             * @enum {string}
+             */
+            confidence: "high" | "medium" | "low";
+            /**
+             * Currency
+             * @default USD
+             */
+            currency: string;
+            /**
+             * Effective Date
+             * Format: date
+             */
+            effective_date: string;
+            /** Notes */
+            notes?: string | null;
+            /** Per 1M Characters Usd */
+            per_1m_characters_usd?: string | null;
+            /** Per Image Usd */
+            per_image_usd?: string | null;
+            /** Per Minute Usd */
+            per_minute_usd?: string | null;
+            /** Per Second Usd */
+            per_second_usd?: string | null;
+            /** Source */
+            source: string;
+            /** Tiers */
+            tiers?: components["schemas"]["AIPricingTier"][] | null;
+            token_rates?: components["schemas"]["AITokenRates"] | null;
+            unit: components["schemas"]["PricingUnit"];
+        };
+        /**
+         * AIPricingTier
+         * @description A conditional rate (context-length, quality, or resolution tier).
+         */
+        AIPricingTier: {
+            /** Above Input Tokens */
+            above_input_tokens?: number | null;
+            /** Label */
+            label: string;
+            /** Per Unit Usd */
+            per_unit_usd?: string | null;
+            token_rates?: components["schemas"]["AITokenRates"] | null;
+        };
+        /**
+         * AITokenRates
+         * @description Per-1M-token rates. output/cached are None where a modality lacks them.
+         *
+         *     Cache writes are billed at a premium over base input and are priced per
+         *     cache lifetime, so the two supported TTLs carry separate rates. A rate of
+         *     zero records that the provider charges nothing to populate a cache (OpenAI
+         *     before GPT-5.6; Google's explicit caching bills storage per hour rather
+         *     than a per-token write). None is reserved for a write that is charged but
+         *     not yet rated, which bills at the base input rate.
+         *
+         *     The 5-minute and 1-hour rates are Anthropic's and Bedrock's lifetimes; the
+         *     30-minute and 12-hour rates are OpenAI's, from GPT-5.6 on.
+         *
+         *     reasoning_per_1m is set only where thinking has a price of its own; None
+         *     means it bills at the output rate, as on every text model.
+         */
+        AITokenRates: {
+            /** Cache Write 12H Per 1M */
+            cache_write_12h_per_1m?: string | null;
+            /** Cache Write 1H Per 1M */
+            cache_write_1h_per_1m?: string | null;
+            /** Cache Write 30M Per 1M */
+            cache_write_30m_per_1m?: string | null;
+            /** Cache Write 5M Per 1M */
+            cache_write_5m_per_1m?: string | null;
+            /** Cached Input Per 1M */
+            cached_input_per_1m?: string | null;
+            /** Input Per 1M */
+            input_per_1m: string;
+            /** Output Per 1M */
+            output_per_1m?: string | null;
+            /** Reasoning Per 1M */
+            reasoning_per_1m?: string | null;
+        };
+        /**
          * ArtifactRef
          * @description Where to fetch one generated artifact, and how big it is.
          *
@@ -1474,6 +1713,32 @@ export interface components {
              * @description USD every hit saved, as a decimal string.
              */
             usd_saved: string;
+        };
+        /**
+         * CatalogResponse
+         * @description Every engine and model the pinned library supports, as data.
+         *
+         *     This is what the library supports, not what this deployment allows or can
+         *     reach. It ignores the allow and deny lists, the configured models, the
+         *     provider keys, and which engines' packages are installed.
+         *
+         *     `models` lists every model, retired ones included, with its lifecycle. An
+         *     engine's own `models` leaves most retired models out. One model can have
+         *     two `uses` with the same capability at different prices, so tell uses
+         *     apart by their `engines`. Prices are decimal strings.
+         */
+        CatalogResponse: {
+            /** Engines */
+            engines: components["schemas"]["AICatalogEngine"][];
+            /** Library Version */
+            library_version: string;
+            /** Models */
+            models: components["schemas"]["AICatalogModel"][];
+            /**
+             * Service Version
+             * @description The ai-api-unified-http version that served or printed this.
+             */
+            service_version: string;
         };
         /**
          * ChatCompletionRequest
@@ -2332,6 +2597,12 @@ export interface components {
             /** Sunset Date */
             sunset_date?: string | null;
         };
+        /**
+         * ModelLifecycleStatus
+         * @description Provider lifecycle state for a model this library can target.
+         * @enum {string}
+         */
+        ModelLifecycleStatus: "active" | "deprecated" | "retired";
         /** ModelPricing */
         ModelPricing: {
             /** Confidence */
@@ -2427,6 +2698,12 @@ export interface components {
             /** Models */
             models: string[];
         };
+        /**
+         * PricingUnit
+         * @description Canonical billing unit per modality; there is no cross-modal unit.
+         * @enum {string}
+         */
+        PricingUnit: "token" | "character" | "image" | "second" | "minute";
         /**
          * PromptCache
          * @description A request to cache the stable start of a prompt.
@@ -4264,6 +4541,44 @@ export interface operations {
             };
             /** @description Service Unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    catalog_v1_catalog_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
