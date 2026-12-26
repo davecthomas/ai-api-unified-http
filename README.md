@@ -1,4 +1,4 @@
-# ai-api-unified-http 3.4.0
+# ai-api-unified-http 3.5.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -722,6 +722,27 @@ fallback, a classifier), `total_usd` sums them, `wasted_usd` is what was
 billed for answers nobody used, and `served_by` names the call whose answer
 came back. Both carry the caller headers as `caller_id` and `tag_*` fields.
 
+From 3.5.0 (library 4.26.0) each call says which model answered. `model` is
+still the one asked for. Beside it, each item in `calls` and each
+`ai_api_call_cost` event has two more fields:
+
+- `provider_reported_model`: the exact model the provider named in its
+  answer, such as a dated version of an alias.
+- `provider_response_id`: the provider's own id for the answer.
+
+Each is always present, and null when the provider reported none or the call
+failed. `model` is never copied into them, so null means unknown, not "the
+same as `model`". What each engine reports:
+
+| Engine | `provider_reported_model` | `provider_response_id` |
+| --- | --- | --- |
+| `openai`, `openai-responses`, `azure-openai`, `openai-compatible`, `claude`, `google-gemini` | yes | yes |
+| `bedrock` | null: Converse names no model | the AWS request id |
+| OpenAI embeddings | yes | null |
+| Other embeddings, classification, images, video, voice | null | null |
+
+Neither field holds prompt or answer text.
+
 ### OpenTelemetry
 
 From 1.26.0 the service exports traces, metrics, and logs over OTLP (HTTP)
@@ -741,6 +762,9 @@ variables:
   library's `opentelemetry` setting, so each provider call records a GenAI
   span (`chat gpt-6.1-sol`) and the `gen_ai.client.*` metrics. The library
   README lists them. A span never carries a prompt, a response, or a key.
+  From 3.5.0 (library 4.26.0) the span of a call that succeeded carries
+  `gen_ai.response.model` and `gen_ai.response.id` when the provider
+  reported them.
 - **Logs.** Every record at `LOG_LEVEL` or above on the root logger is
   exported, cost events included. Turn on the library's `structured_fields`
   in the observability settings when exporting logs: each library event then
@@ -1433,6 +1457,14 @@ schema to the engine unchanged, except where Claude refuses part of it. From
 description as guidance rather than sent as constraints, so the request
 succeeds. The answer is then not checked against those limits: when the
 engine is Claude, check counts and ranges yourself.
+
+From 3.5.0 (library 4.26.0) `/v1/structured` works on the Claude 5 models on
+the `bedrock` engine: Fable 5.1 and 5.2, Opus 5, 5.5 and 5.6, Sonnet 5, 5.5
+and 5.6, and Haiku 5.5. Before, the library refused them without calling
+AWS. AWS limits a schema to 12 optional fields and 16 fields with more than
+one type. Its first call with a new schema can take about 90 seconds, so the
+library waits up to 150 seconds for these calls unless the request sets
+`request_timeout_seconds`.
 
 ### Prompt caching
 
@@ -2430,7 +2462,7 @@ such as Voyage. For what one engine offers this deployment now, use
 
 ```bash
 curl "$BASE/v1/catalog" -H "Authorization: Bearer $KEY"
-# {"library_version": "4.24.0",
+# {"library_version": "4.26.0",
 #  "engines": [{"capability": "completions", "engine": "claude", "provider": "anthropic",
 #               "default_model": "...", "has_known_models": true, "models": ["..."], "alias_of": null}, ...],
 #  "models": [{"provider": "openai", "model": "gpt-6-luna", "status": "active",
@@ -2442,7 +2474,7 @@ curl "$BASE/v1/catalog" -H "Authorization: Bearer $KEY"
 #                        "output_usd_per_1m_tokens": "0.50"}, ...],
 #              "capabilities": ["completions", "classification"]}, ...],
 #  "descriptions_checked_on": "2026-12-25",
-#  "service_version": "3.4.0"}
+#  "service_version": "3.5.0"}
 ```
 
 - **Descriptions.** From 3.4.0 (library 4.24.0) each model has a
@@ -2483,7 +2515,7 @@ The image prints the same document with no server, no keys and no network, so
 a deployment check can read it before a deploy:
 
 ```bash
-docker run --rm --network none ghcr.io/davecthomas/ai-api-unified-http:3.4.0 \
+docker run --rm --network none ghcr.io/davecthomas/ai-api-unified-http:3.5.0 \
   python -m ai_api_unified_http.catalog > catalog.json
 ```
 

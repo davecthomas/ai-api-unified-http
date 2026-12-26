@@ -10,8 +10,14 @@ import json
 import logging
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
+from ai_api_unified.middleware.request_cost import (
+    OBSERVABILITY_EVENT_REQUEST_COST,
+    AIRequestCostLineItem,
+    request_cost_scope,
+)
 
 from ai_api_unified_http import cost
 
@@ -213,6 +219,82 @@ def test_library_fields_pass_through_without_being_named(tmp_path: Path) -> None
 
     event = json.loads((tmp_path / "cost-events.jsonl").read_text(encoding="utf-8"))
     assert event["a_field_added_later"] == "carried"
+
+
+def test_each_call_says_which_model_answered(tmp_path: Path) -> None:
+    """Library 4.26.0 records the model the provider named and the provider's
+    id for the answer on each call. The library's own request record goes
+    through its own emit to the sink, so both keys reach the cost file as the
+    library set them: null where the provider reported none, and never a
+    copy of the model asked for."""
+    sink: Path = tmp_path / "answered.jsonl"
+    handler: cost.JsonLinesCostHandler = cost.JsonLinesCostHandler(sink)
+    # The library emits on its default topic under the shipped config.
+    topic: logging.Logger = logging.getLogger(cost.DEFAULT_COST_TOPIC)
+    level: int = topic.level
+    topic.setLevel(logging.INFO)
+    topic.addHandler(handler)
+    try:
+        with request_cost_scope("send_prompt") as scope:
+            scope.record(
+                AIRequestCostLineItem(
+                    call_id="call-failed",
+                    provider="openai",
+                    provider_engine="openai",
+                    model="gpt-6-luna",
+                    operation="send_prompt",
+                    outcome="error",
+                    error_type="TimeoutError",
+                )
+            )
+            scope.record(
+                AIRequestCostLineItem(
+                    call_id="call-bedrock",
+                    provider="bedrock",
+                    provider_engine="bedrock",
+                    model="us.anthropic.claude-sonnet-5-6",
+                    operation="send_prompt",
+                    provider_response_id="aws-request-1",
+                )
+            )
+            scope.record(
+                AIRequestCostLineItem(
+                    call_id="call-claude",
+                    provider="anthropic",
+                    provider_engine="claude",
+                    model="claude-sonnet-5-6",
+                    operation="send_prompt",
+                    provider_reported_model="claude-sonnet-5-6-20261101",
+                    provider_response_id="msg_01",
+                    served=True,
+                )
+            )
+    finally:
+        topic.removeHandler(handler)
+        topic.setLevel(level)
+
+    rows: list[dict[str, Any]] = [
+        json.loads(line) for line in sink.read_text(encoding="utf-8").splitlines()
+    ]
+    (event,) = [row for row in rows if row["event"] == OBSERVABILITY_EVENT_REQUEST_COST]
+    assert event["request_id"] == scope.request_id
+    answered: dict[str, tuple[Any, Any, Any]] = {
+        call["call_id"]: (
+            call["model"],
+            call["provider_reported_model"],
+            call["provider_response_id"],
+        )
+        for call in event["calls"]
+    }
+    assert answered == {
+        "call-failed": ("gpt-6-luna", None, None),
+        "call-bedrock": ("us.anthropic.claude-sonnet-5-6", None, "aws-request-1"),
+        "call-claude": (
+            "claude-sonnet-5-6",
+            "claude-sonnet-5-6-20261101",
+            "msg_01",
+        ),
+    }
 
 
 def test_attach_is_idempotent() -> None:
