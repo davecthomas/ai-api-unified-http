@@ -19,7 +19,7 @@ import openai
 import pytest
 from ai_api_unified import AIPromptResult, AIRequestCostReport
 from ai_api_unified.middleware import get_observability_context
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from redis.exceptions import ConnectionError as RedisConnectionError
 
@@ -256,6 +256,62 @@ class TestModels:
         assert response.status_code == status, response.text
         if status == 403:
             pooled.assert_not_called()
+
+
+class TestVoiceEngines:
+    """From 3.6.0 a request names its voice engine, so the list applies to it."""
+
+    @pytest.fixture
+    def voice(self) -> Iterator[MagicMock]:
+        """Stands in for the pool, and stops the route once it is reached."""
+        with patch(
+            "ai_api_unified_http.routes_v1.get_voice_client",
+            side_effect=HTTPException(status_code=418, detail="reached"),
+        ) as getter:
+            yield getter
+
+    @staticmethod
+    def _call(app: FastAPI, token: str, route: str, named: dict[str, str]) -> Any:
+        if route == "/v1/voices":
+            return _as(app, token).get(route, params=named)
+        return _as(app, token).post(route, json={"text": "hi", **named})
+
+    @pytest.mark.parametrize("route", ["/v1/speech", "/v1/voices"])
+    @pytest.mark.parametrize(
+        ("allowed", "named", "opened"),
+        [
+            (["claude"], {"engine": "elevenlabs"}, False),
+            (["claude"], {"engine": "openai", "model": "tts-x"}, False),
+            (["openai:gpt-x"], {"engine": "openai", "model": "tts-x"}, False),
+            # An engine default needs the bare engine.
+            (["openai:tts-x"], {"engine": "openai"}, False),
+            (["openai:tts-x"], {"engine": "openai", "model": "tts-x"}, True),
+            (["elevenlabs"], {"engine": "ElevenLabs"}, True),
+            # No engine named: the deployment's own, as before 3.6.0.
+            (["claude"], {}, True),
+            (["claude"], {"model": "tts-x"}, True),
+            (None, {"engine": "elevenlabs"}, True),
+        ],
+    )
+    def test_a_named_engine_must_be_on_the_list(
+        self,
+        app: FastAPI,
+        voice: MagicMock,
+        route: str,
+        allowed: list[str] | None,
+        named: dict[str, str],
+        opened: bool,
+    ) -> None:
+        token: str = _mint(app, capabilities=["speech"], models=allowed)
+        response = self._call(app, token, route, named)
+        assert response.status_code == (418 if opened else 403), response.text
+        assert voice.called is opened
+
+    @pytest.mark.parametrize("engine", ["openai", "google", "azure", "elevenlabs"])
+    def test_a_list_can_name_every_voice_engine(
+        self, app: FastAPI, engine: str
+    ) -> None:
+        assert _mint(app, capabilities=["speech"], models=[engine])
 
 
 class TestVerification:

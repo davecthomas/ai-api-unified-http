@@ -1316,7 +1316,8 @@ class UserTokenRequest(BaseModel):
             "The completions, embeddings and classification models the token "
             "may call: "
             "'<engine>' for any of an engine's models, '<engine>:<model>' for "
-            "one, 'auto' for difficulty routing. Null allows any."
+            "one, 'auto' for difficulty routing. A speech or voices request "
+            "that names its engine is checked too. Null allows any."
         ),
     )
     profile_id: str | None = Field(

@@ -5931,7 +5931,7 @@ export interface components {
             capabilities?: ("completions" | "embeddings" | "classification" | "images" | "videos" | "speech" | "speech_to_speech")[];
             /**
              * Models
-             * @description The completions, embeddings and classification models the token may call: '<engine>' for any of an engine's models, '<engine>:<model>' for one, 'auto' for difficulty routing. Null allows any.
+             * @description The completions, embeddings and classification models the token may call: '<engine>' for any of an engine's models, '<engine>:<model>' for one, 'auto' for difficulty routing. A speech or voices request that names its engine is checked too. Null allows any.
              */
             models?: string[] | null;
             /**

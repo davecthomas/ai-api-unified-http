@@ -1071,9 +1071,11 @@ async def _profile_scope(
     names where the key is kept; it is never the key.
 
     A completions or embeddings call (no `capability`) made with a user token
-    is checked against the token's model list first. A caller that leaves out
-    `model` is checked as asking for the engine's default, which only a bare
-    engine in the list allows.
+    is checked against the token's model list first, and so is a voice call
+    that names its engine. A caller that leaves out `model` is checked as
+    asking for the engine's default, which only a bare engine in the list
+    allows. A voice call that names no engine is not checked: it can reach
+    only the one the deployment or the profile chose.
 
     Raises:
         HTTPException: 403 when the user token does not allow the model.
@@ -1081,7 +1083,7 @@ async def _profile_scope(
     token: UserToken | None = getattr(http_request.state, "user_token", None)
     if (
         token is not None
-        and capability is None
+        and capability in (None, "voice")
         and engine is not None
         and not token.allows_model(engine, model)
     ):
@@ -3264,7 +3266,9 @@ async def voices(
         VoiceCatalogResponse: Voices, models, formats, capabilities, and
             defaults.
     """
-    scope: ProfileScope | None = await _profile_scope(http_request, engine, "voice")
+    scope: ProfileScope | None = await _profile_scope(
+        http_request, engine, "voice", model=model
+    )
     # A client for an engine not used yet is built here, and building one
     # can call the provider.
     client = await run_in_threadpool(_voice_client, model, scope, engine)
@@ -3410,7 +3414,7 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
             status_code=400, detail="text is blank: there is nothing to speak."
         )
     scope: ProfileScope | None = await _profile_scope(
-        http_request, request.engine, "voice"
+        http_request, request.engine, "voice", model=request.model
     )
     client = await run_in_threadpool(
         _voice_client, request.model, scope, request.engine

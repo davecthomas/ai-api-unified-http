@@ -615,7 +615,9 @@ The service enforces what the token says, whatever the browser sends:
   classification call outside the list answers 403. A request that leaves
   `model` out needs the bare engine. A classification call may leave `engine`
   out, but not with a token that has a list: it answers 403 until the request
-  names its engine. Omit `models` to allow any. A call made with a token that has
+  names its engine. A `/v1/speech` or `/v1/voices` request that names its
+  `engine` (3.6.0) must have it on the list too; one that names none uses the
+  deployment's voice engine. Omit `models` to allow any. A call made with a token that has
   a `models` list never moves to a [fallback model](#model-fallback) (3.0.0):
   the service checked the list against the model the request named.
 - **The profile.** `profile_id` names one of the key's model profiles, which
