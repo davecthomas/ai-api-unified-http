@@ -60,7 +60,7 @@ from .profiles import (
     ProfileScope,
     ProfileVersionGoneError,
 )
-from .request_record import current_request_id
+from .request_record import current_request_id, failed_request_fields
 from .request_tags import InvalidTagsError
 from .run_grants import (
     RunGrantConflictError,
@@ -210,8 +210,13 @@ def _error_response(
     tag: str | None = None,
     builtin_tool: str | None = None,
     denial_reason: str | None = None,
+    failure: BaseException | None = None,
 ) -> JSONResponse:
     """Build the uniform error body shared by every failure path.
+
+    `failure` is the exception being answered. What the request cost before
+    it is read from the request's records, and from the exception where the
+    records did not reach them (a WebSocket frame).
 
     Every detail passes through `scrub_secrets`: a provider message can
     quote the service's key, and this is the one place every HTTP and
@@ -233,6 +238,7 @@ def _error_response(
         guardrail_tool_call_ids=list(guardrail_tool_call_ids or []),
         builtin_tool=builtin_tool,
         denial_reason=denial_reason,
+        **failed_request_fields(failure),
     )
     return JSONResponse(status_code=status_code, content=body.model_dump())
 
@@ -286,6 +292,7 @@ async def handle_guardrail_blocked(request: Request, exc: Exception) -> JSONResp
         guardrail_direction=exc.direction,
         guardrail_source=exc.source,
         guardrail_tool_call_ids=list(exc.tool_call_ids),
+        failure=exc,
     )
 
 
@@ -501,6 +508,7 @@ def _profile_credential_failure(
         account_wide=exc.account_wide if reason else None,
         profile_id=scope.profile_id,
         credential_ref=credential_ref,
+        failure=exc,
     )
 
 
@@ -524,6 +532,7 @@ async def handle_profile_credential_error(
         provider_status=exc.provider_status,
         profile_id=exc.profile_id,
         credential_ref=exc.credential_ref,
+        failure=exc,
     )
 
 
@@ -547,6 +556,7 @@ async def handle_credential_unavailable(
         detail=str(exc),
         profile_id=scope_profile,
         credential_ref=exc.credential_ref,
+        failure=exc,
     )
 
 
@@ -558,6 +568,7 @@ async def handle_profile_not_found(request: Request, exc: Exception) -> JSONResp
         error_code="model_profile_not_found",
         detail=str(exc),
         profile_id=exc.profile_id,
+        failure=exc,
     )
 
 
@@ -569,13 +580,17 @@ async def handle_profile_version_gone(request: Request, exc: Exception) -> JSONR
         error_code="model_profile_unavailable",
         detail=str(exc),
         profile_id=exc.profile_id,
+        failure=exc,
     )
 
 
 async def handle_invalid_profile(request: Request, exc: Exception) -> JSONResponse:
     """Map a document or reference the service will not accept onto 400."""
     return _error_response(
-        status_code=400, error_code="invalid_model_profile", detail=str(exc)
+        status_code=400,
+        error_code="invalid_model_profile",
+        detail=str(exc),
+        failure=exc,
     )
 
 
@@ -584,7 +599,10 @@ async def handle_secret_store_not_configured(
 ) -> JSONResponse:
     """Map a deployment with no secret backend onto 503."""
     return _error_response(
-        status_code=503, error_code="secret_store_not_configured", detail=str(exc)
+        status_code=503,
+        error_code="secret_store_not_configured",
+        detail=str(exc),
+        failure=exc,
     )
 
 
@@ -593,7 +611,10 @@ async def handle_secret_store_unavailable(
 ) -> JSONResponse:
     """Map an unreachable secret backend onto 503. The backend logged the cause."""
     return _error_response(
-        status_code=503, error_code="secret_store_unavailable", detail=str(exc)
+        status_code=503,
+        error_code="secret_store_unavailable",
+        detail=str(exc),
+        failure=exc,
     )
 
 
@@ -633,6 +654,7 @@ async def handle_provider_request_error(
         # Only meaningful alongside a reason; with none it would read as a
         # claim about the account that the library never made.
         account_wide=exc.account_wide if reason else None,
+        failure=exc,
     )
 
 
@@ -641,7 +663,11 @@ async def handle_invalid_tags(request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, InvalidTagsError)
     logger.info("rejecting request tags: %s", exc.detail)
     return _error_response(
-        status_code=400, error_code="invalid_tags", detail=exc.detail, tag=exc.tag
+        status_code=400,
+        error_code="invalid_tags",
+        detail=exc.detail,
+        tag=exc.tag,
+        failure=exc,
     )
 
 
@@ -658,6 +684,7 @@ async def handle_model_denied(request: Request, exc: Exception) -> JSONResponse:
         error_code="model_denied",
         detail=str(exc),
         engine=getattr(exc, "engine", None),
+        failure=exc,
     )
 
 
@@ -676,6 +703,7 @@ async def handle_builtin_tool_denied(request: Request, exc: Exception) -> JSONRe
         engine=getattr(exc, "engine", None),
         builtin_tool=getattr(exc, "kind", None),
         denial_reason=getattr(exc, "reason", None),
+        failure=exc,
     )
 
 
@@ -688,9 +716,7 @@ async def handle_provider_refusal(request: Request, exc: Exception) -> JSONRespo
     """
     logger.info("the model declined a request: %s", exc)
     return _error_response(
-        status_code=422,
-        error_code="provider_refused",
-        detail=str(exc),
+        status_code=422, error_code="provider_refused", detail=str(exc), failure=exc
     )
 
 
@@ -702,9 +728,7 @@ async def handle_turn_paused(request: Request, exc: Exception) -> JSONResponse:
     """
     logger.info("a completion's built-in tool run stayed paused: %s", exc)
     return _error_response(
-        status_code=_BAD_GATEWAY,
-        error_code="turn_paused",
-        detail=str(exc),
+        status_code=_BAD_GATEWAY, error_code="turn_paused", detail=str(exc), failure=exc
     )
 
 
@@ -716,9 +740,7 @@ async def handle_bad_request_error(request: Request, exc: Exception) -> JSONResp
     """
     logger.info("rejecting request: %s: %s", type(exc).__name__, exc)
     return _error_response(
-        status_code=400,
-        error_code="invalid_request",
-        detail=str(exc),
+        status_code=400, error_code="invalid_request", detail=str(exc), failure=exc
     )
 
 
@@ -735,6 +757,7 @@ async def handle_dependency_unavailable(
         status_code=503,
         error_code="provider_dependency_unavailable",
         detail=str(exc),
+        failure=exc,
     )
 
 
@@ -762,6 +785,7 @@ async def handle_structured_token_limit(
             f"this model needs at least {exc.minimum_supported_tokens})"
         ),
         engine=exc.provider_name,
+        failure=exc,
     )
 
 
@@ -800,6 +824,7 @@ async def handle_configuration_error(request: Request, exc: Exception) -> JSONRe
         error_code="provider_not_configured",
         detail=str(exc),
         engine=engine,
+        failure=exc,
     )
 
 
@@ -812,6 +837,7 @@ async def handle_model_retired(request: Request, exc: Exception) -> JSONResponse
         error_code="model_retired",
         detail=str(exc),
         engine=exc.engine,
+        failure=exc,
     )
 
 
@@ -833,6 +859,7 @@ async def handle_provider_not_configured(
         error_code="provider_not_configured",
         detail=f"{exc}{hint}",
         engine=exc.engine,
+        failure=exc,
     )
 
 
@@ -855,6 +882,7 @@ async def handle_provider_configuration_value(
         status_code=503,
         error_code="provider_not_configured",
         detail=str(exc),
+        failure=exc,
     )
 
 
@@ -865,14 +893,17 @@ async def handle_run_grant_spend_limit(
     assert isinstance(exc, RunGrantSpendLimitError)
     logger.warning("run %s refused a turn: %s", exc.run_id, exc)
     return _error_response(
-        status_code=402, error_code="run_grant_spend_limit", detail=str(exc)
+        status_code=402,
+        error_code="run_grant_spend_limit",
+        detail=str(exc),
+        failure=exc,
     )
 
 
 async def handle_run_grant_conflict(request: Request, exc: Exception) -> JSONResponse:
     """Map a second grant request with different terms onto 409."""
     return _error_response(
-        status_code=409, error_code="run_grant_conflict", detail=str(exc)
+        status_code=409, error_code="run_grant_conflict", detail=str(exc), failure=exc
     )
 
 
@@ -881,7 +912,10 @@ async def handle_run_grant_store_unavailable(
 ) -> JSONResponse:
     """Map an unreachable Redis onto 503. The store logged the cause."""
     return _error_response(
-        status_code=503, error_code="run_grant_store_unavailable", detail=str(exc)
+        status_code=503,
+        error_code="run_grant_store_unavailable",
+        detail=str(exc),
+        failure=exc,
     )
 
 
@@ -896,6 +930,7 @@ async def handle_provider_error(request: Request, exc: Exception) -> JSONRespons
         status_code=_BAD_GATEWAY,
         error_code="provider_error",
         detail=str(exc),
+        failure=exc,
     )
 
 
@@ -962,6 +997,7 @@ async def handle_http_exception(request: Request, exc: Exception) -> Response:
         status_code=exc.status_code,
         error_code=error_code_for_status(exc.status_code),
         detail=detail if isinstance(detail, str) else json.dumps(detail),
+        failure=exc,
     )
     if exc.headers:
         response.headers.update(exc.headers)
@@ -1095,6 +1131,7 @@ class ErrorEnvelopeMiddleware(BaseHTTPMiddleware):
                     error_code=error_code,
                     detail=str(error),
                     provider_status=provider_status,
+                    failure=error,
                 )
 
             # The id the response header carries, so the caller's report
@@ -1113,5 +1150,6 @@ class ErrorEnvelopeMiddleware(BaseHTTPMiddleware):
                     f"request_id {request_id} when reporting it."
                 ),
                 request_id=request_id,
+                **failed_request_fields(error),
             )
             return JSONResponse(status_code=500, content=body.model_dump())

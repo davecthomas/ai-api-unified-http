@@ -355,6 +355,10 @@ export interface paths {
          *     Correlate results to requests by `custom_id`; providers return them in
          *     their own order.
          *
+         *     The results carry each request's tokens, so this is where the batch's
+         *     cost is known and recorded. The record is written again on every fetch;
+         *     the cost rollup counts a batch once (cost_rollup.py).
+         *
          *     Args:
          *         http_request: The request, for the caller asking.
          *         batch_id: Handle returned by the submit call.
@@ -362,7 +366,8 @@ export interface paths {
          *         model: Model the batch was submitted against, when it was not default.
          *
          *     Returns:
-         *         BatchResultsResponse: One entry per request, in provider order.
+         *         BatchResultsResponse: One entry per request, in provider order, and
+         *             the batch's cost.
          */
         get: operations["get_batch_results_v1_batches__batch_id__results_get"];
         put?: never;
@@ -1417,8 +1422,14 @@ export interface components {
          *
          *     reasoning_per_1m is set only where thinking has a price of its own; None
          *     means it bills at the output rate, as on every text model.
+         *
+         *     audio_input_per_1m is set only where audio input has a price of its own;
+         *     None means it bills at the input rate. cached_audio_input_per_1m is the
+         *     same for audio read from a cache; None means the cached-input rate.
          */
         AITokenRates: {
+            /** Audio Input Per 1M */
+            audio_input_per_1m?: string | null;
             /** Cache Write 12H Per 1M */
             cache_write_12h_per_1m?: string | null;
             /** Cache Write 1H Per 1M */
@@ -1427,6 +1438,8 @@ export interface components {
             cache_write_30m_per_1m?: string | null;
             /** Cache Write 5M Per 1M */
             cache_write_5m_per_1m?: string | null;
+            /** Cached Audio Input Per 1M */
+            cached_audio_input_per_1m?: string | null;
             /** Cached Input Per 1M */
             cached_input_per_1m?: string | null;
             /** Input Per 1M */
@@ -1647,10 +1660,21 @@ export interface components {
          * BatchResultItem
          * @description One request's outcome.
          *
+         *     Work out an item's own cost from `usage` only when `uncharged` is false,
+         *     and at the provider's batch rate. The whole batch's cost is on the
+         *     answer.
+         *
          *     An item can fail while the batch as a whole ends normally, so `status` is
          *     per item and `text` is null unless it succeeded.
          */
         BatchResultItem: {
+            /**
+             * Builtin Tool Uses
+             * @description How many times each provider-run built-in tool ran on this request, by kind, e.g. {"web_search": 2}.
+             */
+            builtin_tool_uses?: {
+                [key: string]: number;
+            };
             /** Custom Id */
             custom_id: string;
             /** Error Message */
@@ -1663,34 +1687,134 @@ export interface components {
                 [key: string]: unknown;
             };
             /**
+             * Provider Reported Model
+             * @description The exact model the provider says answered this request. Null when it named none.
+             */
+            provider_reported_model?: string | null;
+            /**
              * Status
              * @description One of: succeeded, errored, canceled, expired.
              */
             status: string;
             /** Text */
             text?: string | null;
+            /**
+             * Uncharged
+             * @description True when Claude declined the request and Anthropic does not bill it. `usage` still has the tokens it counted, so leave them out of any cost you work out.
+             * @default false
+             */
+            uncharged: boolean;
             usage: components["schemas"]["TokenUsage"];
         };
         /**
          * BatchResultsResponse
-         * @description Every result for an ended batch.
+         * @description Every result for an ended batch, and what the batch cost.
          *
          *     Correlate by `custom_id`. Provider order is not request order.
+         *
+         *     `usd_cost` and `usd_total` are the whole batch, at the provider's batch
+         *     rate. Fetching the results again returns the same amounts for the same
+         *     batch, not a second charge.
          */
         BatchResultsResponse: {
             /** Batch Id */
             batch_id: string;
+            /**
+             * Billed Calls
+             * @description How many of `calls` the provider charged for, whether or not the library could price them.
+             */
+            billed_calls?: number | null;
+            /**
+             * Calls
+             * @description Every provider call the request made, in order. Empty on a cache hit, which made none.
+             */
+            calls?: components["schemas"]["RequestCall"][];
+            /**
+             * Config Id
+             * @description A hash of the configuration that built the client which answered: its engine, model, fallback chain and router. Two answers with one `config_id` were served under the same setup.
+             */
+            config_id?: string | null;
+            /**
+             * Config Version
+             * @description The `config_version` label of the deployment's models document.
+             */
+            config_version?: string | null;
             /** Engine */
             engine: string;
+            /**
+             * Estimated Calls
+             * @description How many calls were priced from estimated tokens, as a stream closed before the provider reported its usage is.
+             */
+            estimated_calls?: number | null;
+            /**
+             * Failed Calls
+             * @description How many of `calls` ended in an error.
+             */
+            failed_calls?: number | null;
             /** Model */
             model?: string | null;
+            /**
+             * Provider
+             * @description The vendor whose model answered: openai, anthropic, google, ...
+             */
+            provider?: string | null;
+            /**
+             * Provider Reported Model
+             * @description The exact model the provider named in the answer, such as the dated version behind an alias. `model` is the one asked for. Null when the provider named none: Bedrock, and every image, video, voice and classification call. Never a copy of `model`, so null means unknown.
+             */
+            provider_reported_model?: string | null;
+            /**
+             * Provider Response Id
+             * @description The provider's own id for the answer; on Bedrock, the AWS request id. Null when the provider gave none.
+             */
+            provider_response_id?: string | null;
+            /**
+             * Request Elapsed Ms
+             * @description How long the request was open in the library, in milliseconds: every attempt, fallback and classifier call included.
+             */
+            request_elapsed_ms?: number | null;
             /**
              * Request Id
              * @description The request's id, also in the `X-Request-Id` response header. It is `request_id` in the request's `ai_api_request_cost` event in the cost file and `tag_request_id` on each call's `ai_api_call_cost` event, so keep it beside what the call was for. A caller with a service API key chooses it by sending `X-Request-Id`; otherwise the service makes one.
              */
             request_id?: string | null;
+            /**
+             * Request Operation
+             * @description The record's `operation`: the library call that was made, such as `asend_conversation`. Null without a record.
+             */
+            request_operation?: string | null;
+            /**
+             * Request Started At Utc
+             * @description When the library opened the request, ISO 8601 UTC.
+             */
+            request_started_at_utc?: string | null;
             /** Results */
             results: components["schemas"]["BatchResultItem"][];
+            /**
+             * Unpriced Calls
+             * @description How many billed calls have an amount the library could not price: the model has no price on record, or the provider reported no usage. Above zero, the request's totals are null: the cost is unknown, not zero.
+             */
+            unpriced_calls?: number | null;
+            /**
+             * Usd Classifier
+             * @description What the router's classifier calls cost in USD, as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.
+             */
+            usd_classifier?: string | null;
+            /**
+             * Usd Cost
+             * @description What the answering call cost in USD, as a decimal string. "0" for an answer served from the response cache. Null when the model is unpriced or the provider reported nothing to price.
+             */
+            usd_cost?: string | null;
+            /**
+             * Usd Total
+             * @description Everything the request spent in USD, as a decimal string: `usd_cost` plus any attempt that was billed and not used. Null when any call was unpriced.
+             */
+            usd_total?: string | null;
+            /**
+             * Usd Wasted
+             * @description What was billed for answers the request did not return, such as an attempt before a fallback, in USD as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.
+             */
+            usd_wasted?: string | null;
         };
         /**
          * BatchSubmitRequest
@@ -2159,7 +2283,7 @@ export interface components {
         ClassificationResponse: {
             /**
              * Billed Calls
-             * @description How many of `calls` the provider reported usage for.
+             * @description How many of `calls` the provider charged for, whether or not the library could price them.
              */
             billed_calls?: number | null;
             /**
@@ -2294,7 +2418,7 @@ export interface components {
             token_source: string;
             /**
              * Unpriced Calls
-             * @description How many billed calls have an amount the library could not price. Above zero, the request's totals are null.
+             * @description How many billed calls have an amount the library could not price: the model has no price on record, or the provider reported no usage. Above zero, the request's totals are null: the cost is unknown, not zero.
              */
             unpriced_calls?: number | null;
             usage: components["schemas"]["TokenUsage"];
@@ -2642,7 +2766,7 @@ export interface components {
         CompletionResponse: {
             /**
              * Billed Calls
-             * @description How many of `calls` the provider reported usage for.
+             * @description How many of `calls` the provider charged for, whether or not the library could price them.
              */
             billed_calls?: number | null;
             /**
@@ -2788,7 +2912,7 @@ export interface components {
             thinking_resolution?: components["schemas"]["ThinkingResolution"] | null;
             /**
              * Unpriced Calls
-             * @description How many billed calls have an amount the library could not price. Above zero, the request's totals are null.
+             * @description How many billed calls have an amount the library could not price: the model has no price on record, or the provider reported no usage. Above zero, the request's totals are null: the cost is unknown, not zero.
              */
             unpriced_calls?: number | null;
             /** @description Token counts of the call that answered. */
@@ -2957,7 +3081,7 @@ export interface components {
         ConversationTurnResponse: {
             /**
              * Billed Calls
-             * @description How many of `calls` the provider reported usage for.
+             * @description How many of `calls` the provider charged for, whether or not the library could price them.
              */
             billed_calls?: number | null;
             /**
@@ -3120,7 +3244,7 @@ export interface components {
             tool_calls?: components["schemas"]["ToolCall"][];
             /**
              * Unpriced Calls
-             * @description How many billed calls have an amount the library could not price. Above zero, the request's totals are null.
+             * @description How many billed calls have an amount the library could not price: the model has no price on record, or the provider reported no usage. Above zero, the request's totals are null: the cost is unknown, not zero.
              */
             unpriced_calls?: number | null;
             usage: components["schemas"]["TokenUsage"];
@@ -3342,7 +3466,7 @@ export interface components {
         EmbeddingsResponse: {
             /**
              * Billed Calls
-             * @description How many of `calls` the provider reported usage for.
+             * @description How many of `calls` the provider charged for, whether or not the library could price them.
              */
             billed_calls?: number | null;
             /**
@@ -3416,7 +3540,7 @@ export interface components {
             request_started_at_utc?: string | null;
             /**
              * Unpriced Calls
-             * @description How many billed calls have an amount the library could not price. Above zero, the request's totals are null.
+             * @description How many billed calls have an amount the library could not price: the model has no price on record, or the provider reported no usage. Above zero, the request's totals are null: the cost is unknown, not zero.
              */
             unpriced_calls?: number | null;
             /**
@@ -3458,10 +3582,20 @@ export interface components {
              */
             account_wide?: boolean | null;
             /**
+             * Billed Calls
+             * @description How many of `calls` the provider charged for.
+             */
+            billed_calls?: number | null;
+            /**
              * Builtin Tool
              * @description On builtin_tool_denied, the kind the deployment refused; absent otherwise.
              */
             builtin_tool?: string | null;
+            /**
+             * Calls
+             * @description Every provider call the request made before it failed, in order, as an answer's `calls` lists them. The cost fields and this list are absent when no provider call was made.
+             */
+            calls?: components["schemas"]["RequestCall"][];
             /**
              * Credential Ref
              * @description On a failure of a profile's own provider key (missing, unreadable, rejected, or out of quota), the reference that names it. Never the key.
@@ -3487,6 +3621,11 @@ export interface components {
              * @description Machine-readable error code.
              */
             error: string;
+            /**
+             * Failed Calls
+             * @description How many of `calls` ended in an error.
+             */
+            failed_calls?: number | null;
             /**
              * Fallback Reason
              * @description Why the provider failure might be served by another model: unavailable, rate_limited, quota_exhausted, auth_rejected, model_unavailable, or timeout. Null when another model would fail the same way (a validation error, a refusal). On a deployment with a fallback chain, the failure is from the last model tried.
@@ -3532,6 +3671,18 @@ export interface components {
              * @description On invalid_tags, the tag that broke a rule; absent when the tags as a whole did (too many, or not an object).
              */
             tag?: string | null;
+            /**
+             * Unpriced Calls
+             * @description How many billed calls the library could not price.
+             */
+            unpriced_calls?: number | null;
+            /** @description The tokens the provider billed for an answer that could not be returned: one cut off at the token limit, one that is not the JSON asked for, or a refusal the provider bills. Null when it billed none or did not say; `calls` has each call's tokens. */
+            usage?: components["schemas"]["TokenUsage"] | null;
+            /**
+             * Usd Total
+             * @description What the failed request cost in USD, as a decimal string. "0" when the provider charged for none of its calls. Null when it charged for one with no known price (`unpriced_calls` is above zero): unknown, not free.
+             */
+            usd_total?: string | null;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -3632,7 +3783,7 @@ export interface components {
             artifacts: components["schemas"]["ArtifactRef"][];
             /**
              * Billed Calls
-             * @description How many of `calls` the provider reported usage for.
+             * @description How many of `calls` the provider charged for, whether or not the library could price them.
              */
             billed_calls?: number | null;
             /**
@@ -3701,7 +3852,7 @@ export interface components {
             request_started_at_utc?: string | null;
             /**
              * Unpriced Calls
-             * @description How many billed calls have an amount the library could not price. Above zero, the request's totals are null.
+             * @description How many billed calls have an amount the library could not price: the model has no price on record, or the provider reported no usage. Above zero, the request's totals are null: the cost is unknown, not zero.
              */
             unpriced_calls?: number | null;
             /**
@@ -3745,7 +3896,7 @@ export interface components {
             artifacts?: components["schemas"]["ArtifactRef"][];
             /**
              * Billed Calls
-             * @description How many of `calls` the provider reported usage for.
+             * @description How many of `calls` the provider charged for, whether or not the library could price them.
              */
             billed_calls?: number | null;
             /**
@@ -3833,7 +3984,7 @@ export interface components {
             status: string;
             /**
              * Unpriced Calls
-             * @description How many billed calls have an amount the library could not price. Above zero, the request's totals are null.
+             * @description How many billed calls have an amount the library could not price: the model has no price on record, or the provider reported no usage. Above zero, the request's totals are null: the cost is unknown, not zero.
              */
             unpriced_calls?: number | null;
             /**
@@ -4200,10 +4351,20 @@ export interface components {
          *     router's classifier. The fields are the ones in the `calls` list of the
          *     request's `ai_api_request_cost` event, plus what that list leaves out of
          *     the library's record of the call: `provider`, `operation`, `elapsed_ms`,
-         *     `route_method` and `cached_input_tokens`. A field the library adds to
-         *     the event's list is served here too.
+         *     `route_method`, `cached_input_tokens` and `billed`. A field the library
+         *     adds to the event's list is served here too.
          */
         RequestCall: {
+            /**
+             * Batch Id
+             * @description On a fetch of a batch's results, the batch's id, as the submit call returned it. Every fetch lists the batch's full cost, so count one call per `batch_id`.
+             */
+            batch_id?: string | null;
+            /**
+             * Billed
+             * @description Whether the provider charged for the call. True with a null `usd_cost` is a charge of unknown size, not a free call.
+             */
+            billed?: boolean | null;
             /**
              * Cached Input Tokens
              * @description Input tokens the provider read from its prompt cache.
@@ -4290,8 +4451,13 @@ export interface components {
              */
             served: boolean;
             /**
+             * Unpriced Requests
+             * @description On a call made of several requests (a batch, or long audio that failed partway), how many billed ones `usd_cost` leaves out. Null when it leaves out none.
+             */
+            unpriced_requests?: number | null;
+            /**
              * Usd Cost
-             * @description The call's cost in USD as a decimal string. Null when it failed unbilled, the model is unpriced, or no usage was reported.
+             * @description The call's cost in USD as a decimal string. Null when the provider charged nothing (`billed` is false), the model is unpriced, or no usage was reported (`billed` is true).
              */
             usd_cost?: string | null;
         } & {
@@ -4437,7 +4603,7 @@ export interface components {
         RoutePreviewResponse: {
             /**
              * Billed Calls
-             * @description How many of `calls` the provider reported usage for.
+             * @description How many of `calls` the provider charged for, whether or not the library could price them.
              */
             billed_calls?: number | null;
             /**
@@ -4551,7 +4717,7 @@ export interface components {
             tier?: string | null;
             /**
              * Unpriced Calls
-             * @description How many billed calls have an amount the library could not price. Above zero, the request's totals are null.
+             * @description How many billed calls have an amount the library could not price: the model has no price on record, or the provider reported no usage. Above zero, the request's totals are null: the cost is unknown, not zero.
              */
             unpriced_calls?: number | null;
             /**
@@ -4641,7 +4807,7 @@ export interface components {
         RouteResponse: {
             /**
              * Billed Calls
-             * @description How many of `calls` the provider reported usage for.
+             * @description How many of `calls` the provider charged for, whether or not the library could price them.
              */
             billed_calls?: number | null;
             /**
@@ -4733,7 +4899,7 @@ export interface components {
             tier: string | null;
             /**
              * Unpriced Calls
-             * @description How many billed calls have an amount the library could not price. Above zero, the request's totals are null.
+             * @description How many billed calls have an amount the library could not price: the model has no price on record, or the provider reported no usage. Above zero, the request's totals are null: the cost is unknown, not zero.
              */
             unpriced_calls?: number | null;
             /**
@@ -4964,7 +5130,7 @@ export interface components {
             audio_format?: string | null;
             /**
              * Billed Calls
-             * @description How many of `calls` the provider reported usage for.
+             * @description How many of `calls` the provider charged for, whether or not the library could price them.
              */
             billed_calls?: number | null;
             /**
@@ -5041,7 +5207,7 @@ export interface components {
             request_started_at_utc?: string | null;
             /**
              * Unpriced Calls
-             * @description How many billed calls have an amount the library could not price. Above zero, the request's totals are null.
+             * @description How many billed calls have an amount the library could not price: the model has no price on record, or the provider reported no usage. Above zero, the request's totals are null: the cost is unknown, not zero.
              */
             unpriced_calls?: number | null;
             /**
@@ -5319,7 +5485,7 @@ export interface components {
         StructuredResponse: {
             /**
              * Billed Calls
-             * @description How many of `calls` the provider reported usage for.
+             * @description How many of `calls` the provider charged for, whether or not the library could price them.
              */
             billed_calls?: number | null;
             /**
@@ -5451,7 +5617,7 @@ export interface components {
             thinking_resolution?: components["schemas"]["ThinkingResolution"] | null;
             /**
              * Unpriced Calls
-             * @description How many billed calls have an amount the library could not price. Above zero, the request's totals are null.
+             * @description How many billed calls have an amount the library could not price: the model has no price on record, or the provider reported no usage. Above zero, the request's totals are null: the cost is unknown, not zero.
              */
             unpriced_calls?: number | null;
             usage: components["schemas"]["TokenUsage"];
@@ -5595,6 +5761,11 @@ export interface components {
          *     use to compute or display cost.
          */
         TokenRates: {
+            /**
+             * Audio Input Per 1M
+             * @description Audio input, on a model that prices it apart. Null means audio bills at `input_per_1m`.
+             */
+            audio_input_per_1m?: string | null;
             /** Cache Write 12H Per 1M */
             cache_write_12h_per_1m?: string | null;
             /** Cache Write 1H Per 1M */
@@ -5603,6 +5774,11 @@ export interface components {
             cache_write_30m_per_1m?: string | null;
             /** Cache Write 5M Per 1M */
             cache_write_5m_per_1m?: string | null;
+            /**
+             * Cached Audio Input Per 1M
+             * @description Audio read from a cache, on a model that prices it apart. Null means it bills at `cached_input_per_1m`.
+             */
+            cached_audio_input_per_1m?: string | null;
             /** Cached Input Per 1M */
             cached_input_per_1m?: string | null;
             /** Input Per 1M */
@@ -5619,6 +5795,11 @@ export interface components {
          *     zeros that would read as measured values.
          */
         TokenUsage: {
+            /**
+             * Audio Input Tokens
+             * @description The audio share of input_tokens, when the provider reports it apart (Gemini). Some models bill it at its own rate.
+             */
+            audio_input_tokens?: number | null;
             /**
              * Cache Write 12H Tokens
              * @description OpenAI: tokens written to a 12-hour prompt cache, billed further above it. Already counted in input_tokens.
@@ -5639,6 +5820,11 @@ export interface components {
              * @description Tokens written to a five-minute cache, billed above the input rate.
              */
             cache_write_5m_tokens?: number | null;
+            /**
+             * Cached Audio Input Tokens
+             * @description The audio share of cached_input_tokens, reported the same way.
+             */
+            cached_audio_input_tokens?: number | null;
             /**
              * Cached Input Tokens
              * @description Input tokens served from cache, billed at the cached rate.
@@ -5804,9 +5990,11 @@ export interface components {
          * TranscriptionResponse
          * @description The transcript and which engine and model produced it.
          *
-         *     The library does not meter transcription, so `calls`, `usd_cost` and
-         *     `usd_total` are null: the cost is unknown, not zero. `attempts` lists
-         *     the engines that failed first.
+         *     `calls` lists every engine that was reached, failed ones included, and
+         *     `attempts` says why each failed one did. A Gemini model has a price. A
+         *     model with none on record, as OpenAI's transcription models have, counts
+         *     in `unpriced_calls`, and `usd_cost` and `usd_total` are then null: the
+         *     cost is unknown, not zero.
          */
         TranscriptionResponse: {
             /** Attempts */
@@ -5820,7 +6008,7 @@ export interface components {
             audio_seconds?: number | null;
             /**
              * Billed Calls
-             * @description How many of `calls` the provider reported usage for.
+             * @description How many of `calls` the provider charged for, whether or not the library could price them.
              */
             billed_calls?: number | null;
             /**
@@ -5895,7 +6083,7 @@ export interface components {
             text: string;
             /**
              * Unpriced Calls
-             * @description How many billed calls have an amount the library could not price. Above zero, the request's totals are null.
+             * @description How many billed calls have an amount the library could not price: the model has no price on record, or the provider reported no usage. Above zero, the request's totals are null: the cost is unknown, not zero.
              */
             unpriced_calls?: number | null;
             /**

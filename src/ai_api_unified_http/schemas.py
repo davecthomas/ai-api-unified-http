@@ -722,6 +722,17 @@ class TokenUsage(BaseModel):
             "apart. Already counted in output_tokens."
         ),
     )
+    audio_input_tokens: int | None = Field(
+        default=None,
+        description=(
+            "The audio share of input_tokens, when the provider reports it "
+            "apart (Gemini). Some models bill it at its own rate."
+        ),
+    )
+    cached_audio_input_tokens: int | None = Field(
+        default=None,
+        description="The audio share of cached_input_tokens, reported the same way.",
+    )
     total_tokens: int | None = None
 
 
@@ -732,8 +743,8 @@ class RequestCall(BaseModel):
     router's classifier. The fields are the ones in the `calls` list of the
     request's `ai_api_request_cost` event, plus what that list leaves out of
     the library's record of the call: `provider`, `operation`, `elapsed_ms`,
-    `route_method` and `cached_input_tokens`. A field the library adds to
-    the event's list is served here too.
+    `route_method`, `cached_input_tokens` and `billed`. A field the library
+    adds to the event's list is served here too.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -791,8 +802,32 @@ class RequestCall(BaseModel):
     usd_cost: str | None = Field(
         default=None,
         description=(
-            "The call's cost in USD as a decimal string. Null when it failed "
-            "unbilled, the model is unpriced, or no usage was reported."
+            "The call's cost in USD as a decimal string. Null when the "
+            "provider charged nothing (`billed` is false), the model is "
+            "unpriced, or no usage was reported (`billed` is true)."
+        ),
+    )
+    billed: bool | None = Field(
+        default=None,
+        description=(
+            "Whether the provider charged for the call. True with a null "
+            "`usd_cost` is a charge of unknown size, not a free call."
+        ),
+    )
+    unpriced_requests: int | None = Field(
+        default=None,
+        description=(
+            "On a call made of several requests (a batch, or long audio that "
+            "failed partway), how many billed ones `usd_cost` leaves out. "
+            "Null when it leaves out none."
+        ),
+    )
+    batch_id: str | None = Field(
+        default=None,
+        description=(
+            "On a fetch of a batch's results, the batch's id, as the submit "
+            "call returned it. Every fetch lists the batch's full cost, so "
+            "count one call per `batch_id`."
         ),
     )
     pricing_source: str | None = None
@@ -886,7 +921,10 @@ class RequestRecord(BaseModel):
     )
     billed_calls: int | None = Field(
         default=None,
-        description="How many of `calls` the provider reported usage for.",
+        description=(
+            "How many of `calls` the provider charged for, whether or not "
+            "the library could price them."
+        ),
     )
     failed_calls: int | None = Field(
         default=None, description="How many of `calls` ended in an error."
@@ -895,7 +933,9 @@ class RequestRecord(BaseModel):
         default=None,
         description=(
             "How many billed calls have an amount the library could not "
-            "price. Above zero, the request's totals are null."
+            "price: the model has no price on record, or the provider "
+            "reported no usage. Above zero, the request's totals are null: "
+            "the cost is unknown, not zero."
         ),
     )
     estimated_calls: int | None = Field(
@@ -1632,6 +1672,20 @@ class TokenRates(BaseModel):
     cache_write_1h_per_1m: str | None = None
     cache_write_30m_per_1m: str | None = None
     cache_write_12h_per_1m: str | None = None
+    audio_input_per_1m: str | None = Field(
+        default=None,
+        description=(
+            "Audio input, on a model that prices it apart. Null means audio "
+            "bills at `input_per_1m`."
+        ),
+    )
+    cached_audio_input_per_1m: str | None = Field(
+        default=None,
+        description=(
+            "Audio read from a cache, on a model that prices it apart. Null "
+            "means it bills at `cached_input_per_1m`."
+        ),
+    )
 
 
 class ModelPricing(BaseModel):
@@ -1939,6 +1993,10 @@ class BatchJobResponse(BaseModel):
 class BatchResultItem(BaseModel):
     """One request's outcome.
 
+    Work out an item's own cost from `usage` only when `uncharged` is false,
+    and at the provider's batch rate. The whole batch's cost is on the
+    answer.
+
     An item can fail while the batch as a whole ends normally, so `status` is
     per item and `text` is null unless it succeeded.
     """
@@ -1948,6 +2006,28 @@ class BatchResultItem(BaseModel):
     text: str | None = None
     error_message: str | None = None
     usage: TokenUsage
+    uncharged: bool = Field(
+        default=False,
+        description=(
+            "True when Claude declined the request and Anthropic does not "
+            "bill it. `usage` still has the tokens it counted, so leave them "
+            "out of any cost you work out."
+        ),
+    )
+    provider_reported_model: str | None = Field(
+        default=None,
+        description=(
+            "The exact model the provider says answered this request. Null "
+            "when it named none."
+        ),
+    )
+    builtin_tool_uses: dict[str, int] = Field(
+        default_factory=dict,
+        description=(
+            "How many times each provider-run built-in tool ran on this "
+            'request, by kind, e.g. {"web_search": 2}.'
+        ),
+    )
     provider_metadata: dict[str, Any] = Field(
         default_factory=dict,
         description=(
@@ -1957,16 +2037,19 @@ class BatchResultItem(BaseModel):
     )
 
 
-class BatchResultsResponse(BaseModel):
-    """Every result for an ended batch.
+class BatchResultsResponse(MediaOutcome):
+    """Every result for an ended batch, and what the batch cost.
 
     Correlate by `custom_id`. Provider order is not request order.
+
+    `usd_cost` and `usd_total` are the whole batch, at the provider's batch
+    rate. Fetching the results again returns the same amounts for the same
+    batch, not a second charge.
     """
 
     batch_id: str
     results: list[BatchResultItem]
     engine: str
-    request_id: str | None = Field(default=None, description=REQUEST_ID_DESCRIPTION)
     model: str | None = None
 
 
@@ -2410,9 +2493,11 @@ class TranscriptionAttempt(BaseModel):
 class TranscriptionResponse(MediaOutcome):
     """The transcript and which engine and model produced it.
 
-    The library does not meter transcription, so `calls`, `usd_cost` and
-    `usd_total` are null: the cost is unknown, not zero. `attempts` lists
-    the engines that failed first.
+    `calls` lists every engine that was reached, failed ones included, and
+    `attempts` says why each failed one did. A Gemini model has a price. A
+    model with none on record, as OpenAI's transcription models have, counts
+    in `unpriced_calls`, and `usd_cost` and `usd_total` are then null: the
+    cost is unknown, not zero.
     """
 
     text: str
@@ -2911,6 +2996,42 @@ class ErrorResponse(BaseModel):
             "Null when there is no reason."
         ),
     )
+    usage: TokenUsage | None = Field(
+        default=None,
+        description=(
+            "The tokens the provider billed for an answer that could not be "
+            "returned: one cut off at the token limit, one that is not the "
+            "JSON asked for, or a refusal the provider bills. Null when it "
+            "billed none or did not say; `calls` has each call's tokens."
+        ),
+    )
+    usd_total: str | None = Field(
+        default=None,
+        description=(
+            "What the failed request cost in USD, as a decimal string. "
+            '"0" when the provider charged for none of its calls. Null when '
+            "it charged for one with no known price (`unpriced_calls` is "
+            "above zero): unknown, not free."
+        ),
+    )
+    billed_calls: int | None = Field(
+        default=None, description="How many of `calls` the provider charged for."
+    )
+    failed_calls: int | None = Field(
+        default=None, description="How many of `calls` ended in an error."
+    )
+    unpriced_calls: int | None = Field(
+        default=None,
+        description="How many billed calls the library could not price.",
+    )
+    calls: list[RequestCall] = Field(
+        default_factory=list,
+        description=(
+            "Every provider call the request made before it failed, in "
+            "order, as an answer's `calls` lists them. The cost fields and "
+            "this list are absent when no provider call was made."
+        ),
+    )
 
     def model_dump(self, **kwargs: Any) -> dict[str, Any]:
         """Dump the body, leaving out the profile fields when they are unset.
@@ -2918,9 +3039,21 @@ class ErrorResponse(BaseModel):
         They were added after callers began comparing this body's keys, so a
         failure of a call that named no profile keeps the body it always had.
         `tag`, `builtin_tool` and `denial_reason` are left out the same way
-        when unset. Every error response is built from this method's result.
+        when unset, and so are the cost fields when the request made no
+        provider call. Every error response is built from this method's
+        result.
         """
         body: dict[str, Any] = super().model_dump(**kwargs)
+        if not self.calls:
+            for name in (
+                "usage",
+                "usd_total",
+                "billed_calls",
+                "failed_calls",
+                "unpriced_calls",
+                "calls",
+            ):
+                body.pop(name, None)
         for name in (
             "profile_id",
             "credential_ref",

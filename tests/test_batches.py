@@ -14,11 +14,14 @@ expensively.
 """
 
 from datetime import UTC, datetime
+from decimal import Decimal
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 from ai_api_unified import AiProviderRequestError
+from ai_api_unified.completions.ai_anthropic_completions import AiAnthropicCompletions
 from fastapi.testclient import TestClient
 
 from ai_api_unified_http import rate_limit
@@ -534,3 +537,117 @@ class TestProviderFailures:
             response = client.get(f"/v1/batches/{_stamped()}?engine=claude")
         assert response.status_code == status, response.text
         assert response.json()["error"] == code
+
+
+class TestWhatABatchCost:
+    """From 3.7.0 the results say what the batch cost (library 4.28.0).
+
+    The library's own Claude engine reads the results, with only the
+    Anthropic client replaced, so the record is the one it writes.
+    """
+
+    MODEL: str = "claude-haiku-4-5"
+    LIBRARY_ID: str = "claude:msgbatch_1"
+
+    def _row(self, custom_id: str, **message: Any) -> SimpleNamespace:
+        fields: dict[str, Any] = {
+            "id": "msg_1",
+            "model": f"{self.MODEL}-20251001",
+            "stop_reason": "end_turn",
+            "stop_details": None,
+            "content": [SimpleNamespace(type="text", text="hi", citations=None)],
+            "usage": SimpleNamespace(
+                input_tokens=1000,
+                output_tokens=100,
+                cache_read_input_tokens=0,
+                cache_creation_input_tokens=0,
+                cache_creation=None,
+                server_tool_use=None,
+            ),
+            **message,
+        }
+        return SimpleNamespace(
+            custom_id=custom_id,
+            result=SimpleNamespace(type="succeeded", message=SimpleNamespace(**fields)),
+        )
+
+    def _fetch(
+        self,
+        client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+        *rows: SimpleNamespace,
+    ) -> tuple[str, dict[str, Any]]:
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-placeholder-not-a-key")
+        engine = AiAnthropicCompletions(model=self.MODEL)
+        engine.client = MagicMock()
+        engine.client.messages.batches.results.return_value = iter(rows)
+        presented: str = _stamped(self.LIBRARY_ID)
+        with _pooled(engine):
+            response = client.get(
+                f"/v1/batches/{presented}/results",
+                params={"engine": "claude"},
+                headers={"X-Request-Id": "collect-1"},
+            )
+        assert response.status_code == 200, response.text
+        return presented, response.json()
+
+    def _declined(self) -> SimpleNamespace:
+        return self._row(
+            "declined",
+            stop_reason="refusal",
+            stop_details=SimpleNamespace(category="cyber"),
+            content=[],
+        )
+
+    def test_the_answer_has_the_batchs_record_at_half_price(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        presented, body = self._fetch(
+            client, monkeypatch, self._row("a"), self._row("b"), self._declined()
+        )
+        # Two billed requests of 1,000 in and 100 out, at $1 and $5 per
+        # million, halved. The declined one is not billed.
+        assert Decimal(body["usd_cost"]) == Decimal("0.0015")
+        assert Decimal(body["usd_total"]) == Decimal("0.0015")
+        assert body["request_id"] == "collect-1"
+        assert body["request_operation"] == "get_batch_results"
+        [call] = body["calls"]
+        # The id the caller holds, never the library's own.
+        assert call["batch_id"] == body["batch_id"] == presented
+        assert (call["input_tokens"], call["billed"]) == (2000, True)
+        assert call["unpriced_requests"] is None
+
+    def test_each_item_says_which_model_answered_and_whether_it_is_billed(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        searched = self._row("a")
+        searched.result.message.usage.server_tool_use = SimpleNamespace(
+            web_search_requests=2, web_fetch_requests=0
+        )
+        _, body = self._fetch(client, monkeypatch, searched, self._declined())
+        items = {item["custom_id"]: item for item in body["results"]}
+        assert items["a"]["provider_reported_model"] == f"{self.MODEL}-20251001"
+        assert items["a"]["builtin_tool_uses"] == {"web_search": 2}
+        assert items["a"]["uncharged"] is False
+        assert items["declined"]["uncharged"] is True
+        # Still counted by the provider, which is why the flag matters.
+        assert items["declined"]["usage"]["input_tokens"] == 1000
+
+    def test_a_request_with_no_known_price_makes_the_cost_unknown(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _, body = self._fetch(
+            client, monkeypatch, self._row("a"), self._row("b", model="claude-future-9")
+        )
+        [call] = body["calls"]
+        assert call["unpriced_requests"] == 1
+        assert body["unpriced_calls"] == 1
+        assert body["usd_total"] is None
+
+    def test_a_batch_nobody_bills_cost_zero(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _, body = self._fetch(client, monkeypatch, self._declined())
+        assert Decimal(body["usd_cost"]) == 0
+        assert Decimal(body["usd_total"]) == 0
+        assert body["calls"][0]["billed"] is False

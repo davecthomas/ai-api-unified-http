@@ -8,8 +8,10 @@ test_model_profiles.py.
 """
 
 import base64
+from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from ai_api_unified import (
@@ -211,3 +213,109 @@ def test_every_engine_failing_is_a_502_naming_each(client: TestClient) -> None:
 
 def test_the_route_takes_the_media_body_limit() -> None:
     assert "/v1/transcriptions" in MEDIA_PATHS
+
+
+class TestWhatATranscriptionCost:
+    """From 3.7.0 a transcription has a record (library 4.29.0).
+
+    The library's own code runs, with only each provider's SDK client
+    replaced, so the record is the one it writes.
+    """
+
+    GEMINI: str = "gemini-2.5-flash-lite"
+
+    @pytest.fixture(autouse=True)
+    def providers(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-placeholder-not-a-key")
+        monkeypatch.setenv("GOOGLE_GEMINI_API_KEY", "placeholder-not-a-key")
+        self.openai: MagicMock = MagicMock()
+        self.gemini: MagicMock = MagicMock()
+        monkeypatch.setattr("openai.OpenAI", MagicMock(return_value=self.openai))
+        monkeypatch.setattr("google.genai.Client", MagicMock(return_value=self.gemini))
+
+    def _gemini_answers(self) -> None:
+        self.gemini.models.generate_content.return_value = SimpleNamespace(
+            text="open the pull request",
+            model_version=self.GEMINI,
+            response_id="gem-1",
+            usage_metadata=SimpleNamespace(
+                prompt_token_count=1_100,
+                candidates_token_count=10,
+                thoughts_token_count=None,
+                cached_content_token_count=None,
+                prompt_tokens_details=[
+                    SimpleNamespace(modality="AUDIO", token_count=1_000),
+                    SimpleNamespace(modality="TEXT", token_count=100),
+                ],
+                cache_tokens_details=None,
+            ),
+        )
+
+    def _post(self, client: TestClient, *engines: str) -> Any:
+        return client.post(
+            "/v1/transcriptions",
+            json=(
+                _body(engines=list(engines), models={"google": self.GEMINI})
+                if "google" in engines
+                else _body(engines=list(engines))
+            ),
+            headers={"X-Request-Id": "hear-1"},
+        )
+
+    def test_the_record_has_every_engine_reached(self, client: TestClient) -> None:
+        self.openai.audio.transcriptions.create.side_effect = _status_error(503)
+        self._gemini_answers()
+        response = self._post(client, "openai", "google")
+        assert response.status_code == 200, response.text
+        body: dict[str, Any] = response.json()
+        assert body["request_id"] == "hear-1"
+        assert body["request_operation"] == "speech_to_text"
+        # 1,000 audio tokens at $0.30, 100 text at $0.10 and 10 out at $0.40,
+        # per million.
+        assert Decimal(body["usd_cost"]) == Decimal("0.000314")
+        assert Decimal(body["usd_total"]) == Decimal("0.000314")
+        failed, answered = body["calls"]
+        assert (failed["provider_engine"], failed["outcome"]) == ("openai", "error")
+        assert failed["billed"] is False
+        assert (answered["model"], answered["served"]) == (self.GEMINI, True)
+        assert (body["billed_calls"], body["failed_calls"]) == (1, 1)
+
+    def test_an_engine_with_no_price_is_unknown_and_never_zero(
+        self, client: TestClient
+    ) -> None:
+        self.openai.audio.transcriptions.create.return_value = SimpleNamespace(
+            text="hi",
+            usage=SimpleNamespace(type="tokens", input_tokens=10, output_tokens=2),
+        )
+        response = self._post(client, "openai")
+        assert response.status_code == 200, response.text
+        body: dict[str, Any] = response.json()
+        assert body["input_tokens"] == 10
+        assert body["usd_cost"] is None
+        assert body["usd_total"] is None
+        assert (body["billed_calls"], body["unpriced_calls"]) == (1, 1)
+
+    def test_every_engine_failing_still_says_what_it_cost(
+        self, client: TestClient
+    ) -> None:
+        refused = _status_error(401)
+        self.openai.audio.transcriptions.create.side_effect = refused
+        self.gemini.models.generate_content.side_effect = _status_error(503)
+        response = self._post(client, "openai", "google")
+        assert response.status_code == 502, response.text
+        body: dict[str, Any] = response.json()
+        assert [call["provider_engine"] for call in body["calls"]] == [
+            "openai",
+            "google",
+        ]
+        assert (body["failed_calls"], body["billed_calls"]) == (2, 0)
+        assert Decimal(body["usd_total"]) == 0
+
+
+def _status_error(status: int) -> Exception:
+    """A provider SDK failure, as the library recognizes one: by its status."""
+    import httpx
+    import openai
+
+    response = httpx.Response(status, request=httpx.Request("POST", "https://x.test"))
+    return openai.APIStatusError("refused", response=response, body=None)

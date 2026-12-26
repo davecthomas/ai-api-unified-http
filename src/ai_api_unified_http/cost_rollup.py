@@ -21,6 +21,11 @@ Storage, per UTC day: one hash per distinct (key, team, project, user, model)
 combination, holding money in picodollars and counts, plus a set naming the
 day's combinations. A summary reads the days in range and aggregates. Every
 key expires after the retention period.
+
+A batch is counted once. The library learns a batch's cost when its results
+are fetched, and writes the full cost on every fetch. The first fetch that
+succeeds puts a marker for the batch in Redis, which every instance reads,
+and a later one finds it and adds nothing.
 """
 
 import asyncio
@@ -35,7 +40,9 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, Final
 
+from ai_api_unified.middleware.request_cost import FROZENSET_FREE_OPERATIONS
 from redis.asyncio import Redis
+from redis.exceptions import WatchError
 
 from .run_grants import (
     DEFAULT_REDIS_PREFIX,
@@ -61,6 +68,9 @@ _COUNTER_FIELDS: Final[tuple[str, ...]] = (
     "input_tokens",
     "output_tokens",
 )
+# A batch's marker outlives the time its results can be fetched, however short
+# the counters' retention: Anthropic keeps them 29 days.
+_MIN_BATCH_MARKER_SECONDS: Final[int] = 35 * 24 * 60 * 60
 _HANDLER_NAME: Final[str] = "ai_api_unified_http_cost_rollup"
 _REDIS_TIMEOUT_SECONDS: Final[float] = 2.0
 
@@ -83,6 +93,8 @@ class RollupEntry:
     input_tokens: int
     output_tokens: int
     estimated: bool = False
+    # The batch whose results the request fetched, else None.
+    batch_id: str | None = None
 
     def combination(self) -> str:
         """The dimension values, as the member stored in the day's set."""
@@ -128,10 +140,18 @@ def entry_from_fields(fields: dict[str, Any]) -> RollupEntry | None:
     calls: Any = fields.get("calls")
     input_tokens: int = 0
     output_tokens: int = 0
+    batch_id: str | None = None
+    # A token count is a request, and free. Its tokens were measured, not used.
+    if fields.get("operation") in FROZENSET_FREE_OPERATIONS:
+        calls = []
     for call in calls if isinstance(calls, list) else []:
         if isinstance(call, dict):
             input_tokens += _int(call.get("input_tokens"))
             output_tokens += _int(call.get("output_tokens"))
+            # A fetch that failed says nothing of the batch's cost, so it
+            # must not stand for the one that will.
+            if call.get("batch_id") and call.get("outcome") == "ok":
+                batch_id = str(call["batch_id"])
     return RollupEntry(
         day=_day_of(fields),
         key=key or "unauthenticated",
@@ -145,6 +165,7 @@ def entry_from_fields(fields: dict[str, Any]) -> RollupEntry | None:
         input_tokens=input_tokens,
         output_tokens=output_tokens,
         estimated=_int(fields.get("estimated_calls")) > 0,
+        batch_id=batch_id,
     )
 
 
@@ -168,24 +189,75 @@ class CostRollupStore:
         digest: str = hashlib.sha256(combination.encode()).hexdigest()[:32]
         return f"{self._prefix}cost:{day}:{digest}"
 
-    async def add(self, entries: Iterable[RollupEntry]) -> None:
-        """Add entries to their days' counters in one pipeline."""
-        async with self._redis.pipeline(transaction=False) as pipe:
-            for entry in entries:
-                combination: str = entry.combination()
-                hash_key: str = self._hash_key(entry.day, combination)
-                set_key: str = self._set_key(entry.day)
-                pipe.sadd(set_key, combination)
-                pipe.hincrby(hash_key, "usd_pico", entry.usd_pico)
-                pipe.hincrby(hash_key, "requests", 1)
-                pipe.hincrby(hash_key, "failed", int(entry.failed))
-                pipe.hincrby(hash_key, "unpriced_requests", int(entry.unpriced))
-                pipe.hincrby(hash_key, "estimated_requests", int(entry.estimated))
-                pipe.hincrby(hash_key, "input_tokens", entry.input_tokens)
-                pipe.hincrby(hash_key, "output_tokens", entry.output_tokens)
-                pipe.expire(hash_key, self._retention_seconds)
-                pipe.expire(set_key, self._retention_seconds)
-            await pipe.execute()
+    def _batch_key(self, batch_id: str) -> str:
+        digest: str = hashlib.sha256(batch_id.encode()).hexdigest()[:32]
+        return f"{self._prefix}cost:batch:{digest}"
+
+    async def add(self, entries: Iterable[RollupEntry]) -> int:
+        """Add entries to their days' counters, each batch once.
+
+        Returns:
+            int: How many entries were counted.
+        """
+        plain: list[RollupEntry] = []
+        fetches: list[RollupEntry] = []
+        for entry in entries:
+            (plain if entry.batch_id is None else fetches).append(entry)
+        if plain:
+            async with self._redis.pipeline(transaction=False) as pipe:
+                for entry in plain:
+                    self._queue(pipe, entry)
+                await pipe.execute()
+        counted: int = len(plain)
+        for entry in fetches:
+            counted += await self._add_batch(entry)
+        return counted
+
+    async def _add_batch(self, entry: RollupEntry) -> bool:
+        """Count a batch, unless an earlier fetch of its results did.
+
+        The marker and the counters are written in one transaction, so a
+        connection lost at any point leaves both or neither. When the reply
+        is what was lost, the client raises WatchError and the marker says
+        whether the write landed.
+
+        Returns:
+            bool: Whether this call saw its write succeed.
+        """
+        key: str = self._batch_key(str(entry.batch_id))
+        async with self._redis.pipeline(transaction=True) as pipe:
+            while True:
+                try:
+                    await pipe.watch(key)
+                    if await pipe.exists(key):
+                        return False
+                    pipe.multi()
+                    pipe.set(
+                        key,
+                        "1",
+                        ex=max(self._retention_seconds, _MIN_BATCH_MARKER_SECONDS),
+                    )
+                    self._queue(pipe, entry)
+                    await pipe.execute()
+                    return True
+                except WatchError:
+                    continue
+
+    def _queue(self, pipe: Any, entry: RollupEntry) -> None:
+        """Queue one entry's additions to its day's counters."""
+        combination: str = entry.combination()
+        hash_key: str = self._hash_key(entry.day, combination)
+        set_key: str = self._set_key(entry.day)
+        pipe.sadd(set_key, combination)
+        pipe.hincrby(hash_key, "usd_pico", entry.usd_pico)
+        pipe.hincrby(hash_key, "requests", 1)
+        pipe.hincrby(hash_key, "failed", int(entry.failed))
+        pipe.hincrby(hash_key, "unpriced_requests", int(entry.unpriced))
+        pipe.hincrby(hash_key, "estimated_requests", int(entry.estimated))
+        pipe.hincrby(hash_key, "input_tokens", entry.input_tokens)
+        pipe.hincrby(hash_key, "output_tokens", entry.output_tokens)
+        pipe.expire(hash_key, self._retention_seconds)
+        pipe.expire(set_key, self._retention_seconds)
 
     async def rows(self, start: date, end: date) -> list[dict[str, Any]]:
         """Every combination's counters for each day in the range."""
@@ -305,13 +377,14 @@ class CostRollupWriter:
         """Write everything queued; drop and log the batch if Redis fails.
 
         Returns:
-            int: How many entries were written.
+            int: How many entries were counted. A second fetch of a batch's
+                results is not.
         """
         entries: list[RollupEntry] = self._drain()
         if not entries:
             return 0
         try:
-            await self.store.add(entries)
+            return await self.store.add(entries)
         except Exception as error:  # noqa: BLE001 - spend stays in the JSONL record
             logger.error(
                 "ai_api_unified_http.cost_rollup.dropped count=%s error_type=%s",
@@ -319,7 +392,6 @@ class CostRollupWriter:
                 type(error).__name__,
             )
             return 0
-        return len(entries)
 
     async def _run(self) -> None:
         while True:

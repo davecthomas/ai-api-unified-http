@@ -34,7 +34,6 @@ from ai_api_unified import (
     AIPromptResult,
     AiProviderRequestError,
     AIRequestCostReport,
-    AISpeechToTextResult,
     AIThinkingLevel,
     AITokenUsage,
     AITurnResult,
@@ -47,7 +46,6 @@ from ai_api_unified.middleware.request_cost import (
 )
 from ai_api_unified.speech_to_speech.ai_speech_to_speech_base import AISpeechUsage
 from ai_api_unified.thinking import AIThinkingResolution
-from ai_api_unified.voice import ai_speech_to_text
 from ai_api_unified.voice.ai_voice_openai import AIVoiceOpenAI
 from fastapi.testclient import TestClient
 from video_fake import properties as video_properties
@@ -738,36 +736,6 @@ class TestVoiceAnswers:
         [row] = [row for row in rows if row.get("event") == "ai_api_request_cost"]
         assert row["request_id"] == "say-2"
         assert row["operation"] == "text_to_voice"
-
-    def test_a_transcription_has_an_id_and_no_record(
-        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # The library does not meter speech to text. When it does, this
-        # fails: the answer will carry the record with no change to the
-        # route, and the README's account of it needs changing.
-        monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")
-        transcript = AISpeechToTextResult(
-            text="hi", engine="openai", model="gpt-transcribe", input_tokens=10
-        )
-        with patch.object(
-            ai_speech_to_text, "_openai_transcribe", return_value=transcript
-        ):
-            response = client.post(
-                "/v1/transcriptions",
-                json={
-                    "audio_base64": "GkXfo3dlYm0=",
-                    "mime_type": "audio/webm",
-                    "engines": ["openai"],
-                },
-                headers={REQUEST_ID_HEADER: "hear-1"},
-            )
-        assert response.status_code == 200, response.text
-        body: dict[str, Any] = response.json()
-        assert body["request_id"] == "hear-1"
-        assert body["input_tokens"] == 10
-        assert body["usd_cost"] is None
-        assert body["usd_total"] is None
-        assert not body["calls"]
 
 
 class TestVideoJobs:
