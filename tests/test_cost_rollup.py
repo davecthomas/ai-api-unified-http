@@ -8,6 +8,8 @@ Redis is fakeredis, held on the app's state.
 
 import asyncio
 import logging
+from datetime import date
+from decimal import Decimal
 from typing import Any
 
 import fakeredis
@@ -24,6 +26,7 @@ from ai_api_unified_http.cost_rollup import (
     CostRollupStore,
     CostRollupWriter,
     entry_from_fields,
+    summarize,
 )
 
 TEST_API_KEY: str = "test-suite-key"
@@ -301,3 +304,88 @@ def test_writer_start_and_stop_flush_what_was_logged(store: CostRollupStore) -> 
     assert [(row["user"], row["usd_pico"]) for row in rows] == [
         ("alice", 1_000_000_000_000)
     ]
+
+
+def _batch_event(
+    batch_id: str, usd: str = "3", outcome: str = "ok", caller: str = "tests:alice"
+) -> dict[str, Any]:
+    fields: dict[str, Any] = _request_event(caller, "search", usd)
+    fields["event"] = "ai_api_request_cost"
+    fields["operation"] = "get_batch_results"
+    fields["calls"][0] |= {"batch_id": batch_id, "outcome": outcome}
+    return fields
+
+
+class TestBatchesAreCountedOnce:
+    """The library writes a batch's full cost on every fetch of its results."""
+
+    async def _count(self, store: CostRollupStore, *events: dict[str, Any]) -> int:
+        return await store.add([entry_from_fields(event) for event in events])
+
+    async def _spent(self, store: CostRollupStore) -> tuple[Decimal, int]:
+        day = date(2026, 12, 1)
+        total, _ = summarize(await store.rows(day, day), "team", key=None, filters={})
+        return Decimal(total["usd"]), total["requests"]
+
+    def test_a_second_fetch_adds_nothing(self, store: CostRollupStore) -> None:
+        async def run() -> None:
+            # Twice in one flush, then again in a later one.
+            assert await self._count(store, _batch_event("b1"), _batch_event("b1")) == 1
+            assert await self._count(store, _batch_event("b1")) == 0
+            assert await self._count(store, _batch_event("b2")) == 1
+            assert await self._spent(store) == (Decimal(6), 2)
+
+        asyncio.run(run())
+
+    def test_other_requests_in_the_flush_still_count(
+        self, store: CostRollupStore
+    ) -> None:
+        async def run() -> None:
+            await self._count(store, _batch_event("b1"))
+            plain = {
+                "event": "ai_api_request_cost",
+                **_request_event("tests:bob", "search", "1"),
+            }
+            assert await self._count(store, _batch_event("b1"), plain, plain) == 2
+            assert await self._spent(store) == (Decimal(5), 3)
+
+        asyncio.run(run())
+
+    def test_a_failed_fetch_does_not_stand_for_the_batch(
+        self, store: CostRollupStore
+    ) -> None:
+        async def run() -> None:
+            await self._count(store, _batch_event("b1", "0", outcome="error"))
+            assert await self._count(store, _batch_event("b1")) == 1
+            assert (await self._spent(store))[0] == Decimal(3)
+
+        asyncio.run(run())
+
+    def test_a_batch_whose_count_failed_is_counted_by_the_next_fetch(
+        self, store: CostRollupStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def run() -> None:
+            count = store._count
+
+            async def fail(entries: Any) -> None:
+                raise ConnectionError("redis went away")
+
+            monkeypatch.setattr(store, "_count", fail)
+            with pytest.raises(ConnectionError):
+                await self._count(store, _batch_event("b1"))
+            monkeypatch.setattr(store, "_count", count)
+            assert await self._count(store, _batch_event("b1")) == 1
+
+        asyncio.run(run())
+
+    def test_the_marker_outlives_the_providers_results(self) -> None:
+        async def run() -> None:
+            redis = fakeredis.FakeAsyncRedis(decode_responses=True)
+            store = CostRollupStore(redis, "test:", retention_days=1)
+            await self._count(store, _batch_event("claude:msgbatch_1"))
+            [key] = [k async for k in redis.scan_iter("test:cost:batch:*")]
+            # The key names no provider id.
+            assert "msgbatch" not in key
+            assert await redis.ttl(key) > 29 * 24 * 60 * 60
+
+        asyncio.run(run())

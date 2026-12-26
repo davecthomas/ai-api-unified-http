@@ -72,6 +72,7 @@ from .fallback import (
 from .history_items import HistoryItemError, require_known_items
 from .media_limits import TextTooLargeError, check_text_within_limit
 from .profiles import ProfileScope
+from .request_record import failed_request_fields
 from .request_tags import apply_metadata_tags
 from .routes_v1 import (
     _FORCED_TOOL_CHOICE,
@@ -251,11 +252,40 @@ def to_openai_error(status_code: int, body: Any) -> dict[str, Any]:
             param=".".join(location) or None,
             code="invalid_request",
         )
-    return openai_error_body(
-        status_code,
-        str(detail) if detail else str(code or "The request failed."),
-        code=str(code) if isinstance(code, str) else None,
-    )
+    return {
+        **openai_error_body(
+            status_code,
+            str(detail) if detail else str(code or "The request failed."),
+            code=str(code) if isinstance(code, str) else None,
+        ),
+        **_failed_outcome(body),
+    }
+
+
+# What a failed request cost, as the service's own report on an answer
+# (OUTCOME_KEY) leaves out the list of calls.
+_FAILED_OUTCOME_FIELDS: Final[tuple[str, ...]] = (
+    "usage",
+    "usd_total",
+    "billed_calls",
+    "failed_calls",
+    "unpriced_calls",
+)
+
+
+def _failed_outcome(fields: dict[str, Any]) -> dict[str, Any]:
+    """What a failed request cost, under `OUTCOME_KEY` beside `error`.
+
+    Args:
+        fields: The service's error body, or `failed_request_fields`.
+
+    Returns:
+        dict[str, Any]: Empty when the request made no provider call, so
+            the body is OpenAI's alone.
+    """
+    if fields.get("billed_calls") is None:
+        return {}
+    return {OUTCOME_KEY: {name: fields.get(name) for name in _FAILED_OUTCOME_FIELDS}}
 
 
 class OpenAIErrorShapeMiddleware:
@@ -812,9 +842,15 @@ def openai_usage(usage: Any) -> dict[str, Any]:
         "completion_tokens": completion,
         "total_tokens": prompt + completion,
     }
+    details: dict[str, int] = {}
     cached: int | None = getattr(usage, "cached_input_tokens", None)
     if cached:
-        body["prompt_tokens_details"] = {"cached_tokens": cached}
+        details["cached_tokens"] = cached
+    audio: Any = getattr(usage, "audio_input_tokens", None)
+    if isinstance(audio, int) and audio:
+        details["audio_tokens"] = audio
+    if details:
+        body["prompt_tokens_details"] = details
     reasoning: int | None = getattr(usage, "reasoning_tokens", None)
     if reasoning:
         body["completion_tokens_details"] = {"reasoning_tokens": reasoning}
@@ -1345,7 +1381,10 @@ async def _turn_stream(
         finished = True
         logger.warning("openai-compatible turn stream failed: %s", type(error).__name__)
         yield "data: " + json.dumps(
-            openai_error_body(502, stream_error_detail(error, "The stream"))
+            {
+                **openai_error_body(502, stream_error_detail(error, "The stream")),
+                **_failed_outcome(failed_request_fields(error)),
+            }
         ) + "\n\n"
         return
     finally:
@@ -1453,7 +1492,10 @@ async def _live_stream(
     except Exception as error:  # noqa: BLE001 - the status line is already sent
         logger.warning("openai-compatible stream failed: %s", type(error).__name__)
         yield "data: " + json.dumps(
-            openai_error_body(502, f"The stream failed: {type(error).__name__}.")
+            {
+                **openai_error_body(502, f"The stream failed: {type(error).__name__}."),
+                **_failed_outcome(failed_request_fields(error)),
+            }
         ) + "\n\n"
         return
     outcome: dict[str, Any] = _outcome(route(report), report_outcome_fields(report))

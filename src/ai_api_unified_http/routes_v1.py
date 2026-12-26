@@ -55,13 +55,13 @@ from ai_api_unified import (
 )
 from ai_api_unified.ai_base import DICT_EMBEDDINGS_MEDIA_MIME_PREFIXES
 from ai_api_unified.ai_credentials import credential_provider_for_engine
+from ai_api_unified.ai_provider_exceptions import AiProviderError
 from ai_api_unified.completions.ai_router_completions import (
     ROUTE_METHOD_OVERRIDE,
     TAG_ROUTE_METHOD,
     TAG_ROUTE_TIER,
 )
 from ai_api_unified.middleware.observability_runtime import push_observability_tags
-from ai_api_unified.middleware.request_cost import request_cost_scope
 from ai_api_unified.middleware.response_cache import (
     CACHE_MODE_OVERRIDE,
     parse_cache_mode,
@@ -142,9 +142,12 @@ from .media_limits import TextTooLargeError, check_text_within_limit
 from .media_options import MediaOptionError, image_properties, video_properties
 from .profiles import ProfileScope, issuer_of, resolve_profile
 from .request_record import (
+    billed_usage_of,
     collected_records,
     current_request_id,
+    failed_request_fields,
     media_outcome_fields,
+    name_batch,
     request_id_of,
 )
 from .request_tags import apply_request_tags
@@ -605,6 +608,7 @@ async def _streamed_document_completion(
                         "engine": request.engine,
                         "chunks_delivered": chunk_count,
                         **_tool_fields_json(event.turn),
+                        **failed_request_fields(event.turn),
                     },
                 )
             elif event.turn is not None:
@@ -624,6 +628,7 @@ async def _streamed_document_completion(
                 "detail": stream_error_detail(error, "The completion"),
                 "engine": request.engine,
                 "chunks_delivered": chunk_count,
+                **failed_request_fields(error),
             },
         )
     finally:
@@ -667,11 +672,17 @@ def _require_answer(turn: Any) -> None:
     if unanswered is None:
         return
     code, detail = unanswered
+    failure: AiProviderError
     if code == "provider_refused":
-        raise AiProviderRefusalError(detail)
-    if code == "turn_paused":
-        raise AiProviderTurnPausedError(detail)
-    raise AiProviderCapabilityUnsupportedError(detail)
+        failure = AiProviderRefusalError(detail)
+    elif code == "turn_paused":
+        failure = AiProviderTurnPausedError(detail)
+    else:
+        failure = AiProviderCapabilityUnsupportedError(detail)
+    # The turn was billed all the same. Its record is the request's; its
+    # tokens go on the error, where the library puts those of its own.
+    failure.usage = billed_usage_of(turn)  # type: ignore[attr-defined]
+    raise failure
 
 
 def _tool_fields_json(result: Any) -> dict[str, Any]:
@@ -702,6 +713,7 @@ def _guardrail_error_event(
             "guardrail_tool_call_ids": list(blocked.tool_call_ids),
             "engine": engine,
             "chunks_delivered": chunk_count,
+            **failed_request_fields(blocked),
         },
     )
 
@@ -749,6 +761,10 @@ def _usage(usage: Any) -> TokenUsage:
         cache_write_30m_tokens=getattr(usage, "cache_write_30m_tokens", None),
         cache_write_12h_tokens=getattr(usage, "cache_write_12h_tokens", None),
         reasoning_tokens=_count_or_none(getattr(usage, "reasoning_tokens", None)),
+        audio_input_tokens=_count_or_none(getattr(usage, "audio_input_tokens", None)),
+        cached_audio_input_tokens=_count_or_none(
+            getattr(usage, "cached_audio_input_tokens", None)
+        ),
         total_tokens=usage.total_tokens,
     )
 
@@ -848,6 +864,10 @@ def _served_token_cost(result: Any) -> Decimal | None:
     of the answer served, so their sum is the answer's cost. The built-in
     tool fee in each is taken out: with_builtin_fee adds it once.
 
+    A served call the provider does not charge for adds nothing: Claude
+    counts the tokens of a refusal it does not bill, and pricing them would
+    charge for a free call.
+
     Returns:
         Decimal | None: The sum, or None when there is no report (a test
             double, a cache hit) or a served call has no price.
@@ -857,12 +877,15 @@ def _served_token_cost(result: Any) -> Decimal | None:
     calls: Any = getattr(getattr(result, "cost", None), "calls", None)
     if not isinstance(calls, list):
         return None
-    served: list[Any] = [
+    answered: list[Any] = [
         item for item in calls if getattr(item, "served", False) is True
     ]
-    if not served or not all(
-        isinstance(getattr(item, "usd_cost", None), Decimal) for item in served
-    ):
+    if not answered:
+        return None
+    served: list[Any] = [
+        item for item in answered if getattr(item, "billed", True) is not False
+    ]
+    if not all(isinstance(getattr(item, "usd_cost", None), Decimal) for item in served):
         return None
     total: Decimal = Decimal(0)
     for item in served:
@@ -898,12 +921,19 @@ def _usd_cost(client: Any, usage: Any, result: Any = None) -> str | None:
         str | None: The exact decimal cost as a string, or None when the model
             carries no token rates or the rates could not be applied.
     """
+    served: Decimal | None = _served_token_cost(result)
+    if served == 0:
+        # Free whatever the model's rates, and also when it has none.
+        return "0"
     pricing: Any = getattr(getattr(client, "capabilities", None), "pricing", None)
     if pricing is None or getattr(pricing, "token_rates", None) is None:
         return None
-    served: Decimal | None = _served_token_cost(result)
     if served is not None:
         return str(served)
+    if usage.input_tokens is None and usage.output_tokens is None:
+        # The provider answered and did not say what it counted. Priced as
+        # zero tokens, that would read as free.
+        return None
 
     cached: int = usage.cached_input_tokens or 0
     # OpenAI's cache writes (library 4.17.0) are counted inside input_tokens,
@@ -917,6 +947,12 @@ def _usd_cost(client: Any, usage: Any, result: Any = None) -> str | None:
     # so they are priced rather than dropped.
     write_5m: int = getattr(usage, "cache_write_5m_tokens", None) or 0
     write_1h: int = getattr(usage, "cache_write_1h_tokens", None) or 0
+    # Two Gemini models price audio apart. Both counts are shares of the
+    # ones above, so each is given for the part it belongs to.
+    cached_audio: int = (
+        _count_or_none(getattr(usage, "cached_audio_input_tokens", None)) or 0
+    )
+    audio: int = _count_or_none(getattr(usage, "audio_input_tokens", None)) or 0
     try:
         cost: Decimal = pricing.compute_token_cost(
             input_tokens=non_cached,
@@ -926,6 +962,8 @@ def _usd_cost(client: Any, usage: Any, result: Any = None) -> str | None:
             cache_write_1h_tokens=write_1h,
             cache_write_30m_tokens=write_30m,
             cache_write_12h_tokens=write_12h,
+            audio_input_tokens=max(audio - cached_audio, 0),
+            cached_audio_input_tokens=cached_audio,
         )
     except (ArithmeticError, TypeError, ValueError):
         logger.warning("could not price a completed call; reporting no cost")
@@ -1356,6 +1394,8 @@ def _token_rates(rates: Any) -> TokenRates:
         cache_write_1h_per_1m=_rate_str(rates, "cache_write_1h_per_1m"),
         cache_write_30m_per_1m=_rate_str(rates, "cache_write_30m_per_1m"),
         cache_write_12h_per_1m=_rate_str(rates, "cache_write_12h_per_1m"),
+        audio_input_per_1m=_rate_str(rates, "audio_input_per_1m"),
+        cached_audio_input_per_1m=_rate_str(rates, "cached_audio_input_per_1m"),
     )
 
 
@@ -1891,6 +1931,7 @@ async def _streamed_turn(
                 "detail": stream_error_detail(error, "The turn"),
                 "engine": engine,
                 "chunks_delivered": chunk_count,
+                **failed_request_fields(error),
             },
         )
     finally:
@@ -2567,6 +2608,10 @@ async def get_batch_results(
     Correlate results to requests by `custom_id`; providers return them in
     their own order.
 
+    The results carry each request's tokens, so this is where the batch's
+    cost is known and recorded. The record is written again on every fetch;
+    the cost rollup counts a batch once (cost_rollup.py).
+
     Args:
         http_request: The request, for the caller asking.
         batch_id: Handle returned by the submit call.
@@ -2574,11 +2619,14 @@ async def get_batch_results(
         model: Model the batch was submitted against, when it was not default.
 
     Returns:
-        BatchResultsResponse: One entry per request, in provider order.
+        BatchResultsResponse: One entry per request, in provider order, and
+            the batch's cost.
     """
     library_id: str = _opened_batch_id(_caller_of(http_request), engine, batch_id)
+    name_batch(batch_id)
     client = get_completions_client(engine, model)
-    items = await run_in_threadpool(client.get_batch_results, library_id)
+    with collected_records() as collected:
+        items = await run_in_threadpool(client.get_batch_results, library_id)
     return BatchResultsResponse(
         batch_id=batch_id,
         results=[
@@ -2608,13 +2656,16 @@ async def get_batch_results(
                         item, "provider_cache_write_12h_tokens", None
                     ),
                 ),
+                uncharged=getattr(item, "uncharged", False) is True,
+                provider_reported_model=getattr(item, "provider_reported_model", None),
+                builtin_tool_uses=dict(getattr(item, "builtin_tool_uses", None) or {}),
                 provider_metadata=_provider_metadata(item),
             )
             for item in items
         ],
-        request_id=request_id_of(),
         engine=engine,
         model=model,
+        **media_outcome_fields(collected),
     )
 
 
@@ -3467,14 +3518,9 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
     async with _speech_turn(
         http_request, len(request.text) + len(request.emotion_prompt or "")
     ):
-        # Synthesis blocks and is the slow part, so it runs on a worker thread.
-        # The library's voice clients open no request of their own, so a call
-        # made outside one is on no record and in no rollup. This opens it.
-        # A library that opens one later joins this one.
-        with (
-            collected_records() as collected,
-            request_cost_scope("text_to_voice") as spoken,
-        ):
+        # Synthesis blocks and is the slow part, so it runs on a worker
+        # thread. The library writes its record.
+        with collected_records() as collected:
             if request.emotion_prompt:
                 audio: bytes = await run_in_threadpool(
                     in_own_tmp,
@@ -3503,9 +3549,6 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
                         use_ssml=request.use_ssml,
                     ),
                 )
-            if audio:
-                # Unmarked, the library counts what it cost as wasted.
-                spoken.mark_served()
 
         if not audio:
             raise HTTPException(
@@ -3726,9 +3769,8 @@ async def transcriptions(
         }
     )
     try:
-        # The library meters no transcription, so nothing is collected today
-        # and the answer's cost and record are null. This reads them as soon
-        # as it does.
+        # One record, with a call for every engine that was reached. When
+        # they all fail, the 502 says what they cost.
         with collected_records() as collected:
             result: AISpeechToTextResult = await aspeech_to_text_with_fallback(
                 audio,

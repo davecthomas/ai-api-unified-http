@@ -582,7 +582,13 @@ async def from_chat_stream(chunks: AsyncIterator[Any]) -> AsyncIterator[str]:
                     "response.failed",
                     response={
                         **_response_body(
-                            response_id, created_at, model, output, None, None, None
+                            response_id,
+                            created_at,
+                            model,
+                            output,
+                            None,
+                            None,
+                            chunk.get(OUTCOME_KEY),
                         ),
                         "status": "failed",
                         "error": chunk["error"],

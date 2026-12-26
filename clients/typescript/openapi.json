@@ -405,8 +405,20 @@
         "type": "object"
       },
       "AITokenRates": {
-        "description": "Per-1M-token rates. output/cached are None where a modality lacks them.\n\nCache writes are billed at a premium over base input and are priced per\ncache lifetime, so the two supported TTLs carry separate rates. A rate of\nzero records that the provider charges nothing to populate a cache (OpenAI\nbefore GPT-5.6; Google's explicit caching bills storage per hour rather\nthan a per-token write). None is reserved for a write that is charged but\nnot yet rated, which bills at the base input rate.\n\nThe 5-minute and 1-hour rates are Anthropic's and Bedrock's lifetimes; the\n30-minute and 12-hour rates are OpenAI's, from GPT-5.6 on.\n\nreasoning_per_1m is set only where thinking has a price of its own; None\nmeans it bills at the output rate, as on every text model.",
+        "description": "Per-1M-token rates. output/cached are None where a modality lacks them.\n\nCache writes are billed at a premium over base input and are priced per\ncache lifetime, so the two supported TTLs carry separate rates. A rate of\nzero records that the provider charges nothing to populate a cache (OpenAI\nbefore GPT-5.6; Google's explicit caching bills storage per hour rather\nthan a per-token write). None is reserved for a write that is charged but\nnot yet rated, which bills at the base input rate.\n\nThe 5-minute and 1-hour rates are Anthropic's and Bedrock's lifetimes; the\n30-minute and 12-hour rates are OpenAI's, from GPT-5.6 on.\n\nreasoning_per_1m is set only where thinking has a price of its own; None\nmeans it bills at the output rate, as on every text model.\n\naudio_input_per_1m is set only where audio input has a price of its own;\nNone means it bills at the input rate. cached_audio_input_per_1m is the\nsame for audio read from a cache; None means the cached-input rate.",
         "properties": {
+          "audio_input_per_1m": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Audio Input Per 1M"
+          },
           "cache_write_12h_per_1m": {
             "anyOf": [
               {
@@ -454,6 +466,18 @@
               }
             ],
             "title": "Cache Write 5M Per 1M"
+          },
+          "cached_audio_input_per_1m": {
+            "anyOf": [
+              {
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cached Audio Input Per 1M"
           },
           "cached_input_per_1m": {
             "anyOf": [
@@ -943,8 +967,16 @@
         "type": "object"
       },
       "BatchResultItem": {
-        "description": "One request's outcome.\n\nAn item can fail while the batch as a whole ends normally, so `status` is\nper item and `text` is null unless it succeeded.",
+        "description": "One request's outcome.\n\nWork out an item's own cost from `usage` only when `uncharged` is false,\nand at the provider's batch rate. The whole batch's cost is on the\nanswer.\n\nAn item can fail while the batch as a whole ends normally, so `status` is\nper item and `text` is null unless it succeeded.",
         "properties": {
+          "builtin_tool_uses": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "How many times each provider-run built-in tool ran on this request, by kind, e.g. {\"web_search\": 2}.",
+            "title": "Builtin Tool Uses",
+            "type": "object"
+          },
           "custom_id": {
             "title": "Custom Id",
             "type": "string"
@@ -966,6 +998,18 @@
             "title": "Provider Metadata",
             "type": "object"
           },
+          "provider_reported_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The exact model the provider says answered this request. Null when it named none.",
+            "title": "Provider Reported Model"
+          },
           "status": {
             "description": "One of: succeeded, errored, canceled, expired.",
             "title": "Status",
@@ -982,6 +1026,12 @@
             ],
             "title": "Text"
           },
+          "uncharged": {
+            "default": false,
+            "description": "True when Claude declined the request and Anthropic does not bill it. `usage` still has the tokens it counted, so leave them out of any cost you work out.",
+            "title": "Uncharged",
+            "type": "boolean"
+          },
           "usage": {
             "$ref": "#/components/schemas/TokenUsage"
           }
@@ -995,15 +1045,83 @@
         "type": "object"
       },
       "BatchResultsResponse": {
-        "description": "Every result for an ended batch.\n\nCorrelate by `custom_id`. Provider order is not request order.",
+        "description": "Every result for an ended batch, and what the batch cost.\n\nCorrelate by `custom_id`. Provider order is not request order.\n\n`usd_cost` and `usd_total` are the whole batch, at the provider's batch\nrate. Fetching the results again returns the same amounts for the same\nbatch, not a second charge.",
         "properties": {
           "batch_id": {
             "title": "Batch Id",
             "type": "string"
           },
+          "billed_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many of `calls` the provider charged for, whether or not the library could price them.",
+            "title": "Billed Calls"
+          },
+          "calls": {
+            "description": "Every provider call the request made, in order. Empty on a cache hit, which made none.",
+            "items": {
+              "$ref": "#/components/schemas/RequestCall"
+            },
+            "title": "Calls",
+            "type": "array"
+          },
+          "config_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A hash of the configuration that built the client which answered: its engine, model, fallback chain and router. Two answers with one `config_id` were served under the same setup.",
+            "title": "Config Id"
+          },
+          "config_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The `config_version` label of the deployment's models document.",
+            "title": "Config Version"
+          },
           "engine": {
             "title": "Engine",
             "type": "string"
+          },
+          "estimated_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many calls were priced from estimated tokens, as a stream closed before the provider reported its usage is.",
+            "title": "Estimated Calls"
+          },
+          "failed_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many of `calls` ended in an error.",
+            "title": "Failed Calls"
           },
           "model": {
             "anyOf": [
@@ -1015,6 +1133,54 @@
               }
             ],
             "title": "Model"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The vendor whose model answered: openai, anthropic, google, ...",
+            "title": "Provider"
+          },
+          "provider_reported_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The exact model the provider named in the answer, such as the dated version behind an alias. `model` is the one asked for. Null when the provider named none: Bedrock, and every image, video, voice and classification call. Never a copy of `model`, so null means unknown.",
+            "title": "Provider Reported Model"
+          },
+          "provider_response_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The provider's own id for the answer; on Bedrock, the AWS request id. Null when the provider gave none.",
+            "title": "Provider Response Id"
+          },
+          "request_elapsed_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long the request was open in the library, in milliseconds: every attempt, fallback and classifier call included.",
+            "title": "Request Elapsed Ms"
           },
           "request_id": {
             "anyOf": [
@@ -1028,12 +1194,96 @@
             "description": "The request's id, also in the `X-Request-Id` response header. It is `request_id` in the request's `ai_api_request_cost` event in the cost file and `tag_request_id` on each call's `ai_api_call_cost` event, so keep it beside what the call was for. A caller with a service API key chooses it by sending `X-Request-Id`; otherwise the service makes one.",
             "title": "Request Id"
           },
+          "request_operation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The record's `operation`: the library call that was made, such as `asend_conversation`. Null without a record.",
+            "title": "Request Operation"
+          },
+          "request_started_at_utc": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the library opened the request, ISO 8601 UTC.",
+            "title": "Request Started At Utc"
+          },
           "results": {
             "items": {
               "$ref": "#/components/schemas/BatchResultItem"
             },
             "title": "Results",
             "type": "array"
+          },
+          "unpriced_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many billed calls have an amount the library could not price: the model has no price on record, or the provider reported no usage. Above zero, the request's totals are null: the cost is unknown, not zero.",
+            "title": "Unpriced Calls"
+          },
+          "usd_classifier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the router's classifier calls cost in USD, as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.",
+            "title": "Usd Classifier"
+          },
+          "usd_cost": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the answering call cost in USD, as a decimal string. \"0\" for an answer served from the response cache. Null when the model is unpriced or the provider reported nothing to price.",
+            "title": "Usd Cost"
+          },
+          "usd_total": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Everything the request spent in USD, as a decimal string: `usd_cost` plus any attempt that was billed and not used. Null when any call was unpriced.",
+            "title": "Usd Total"
+          },
+          "usd_wasted": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What was billed for answers the request did not return, such as an attempt before a fallback, in USD as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.",
+            "title": "Usd Wasted"
           }
         },
         "required": [
@@ -2062,7 +2312,7 @@
                 "type": "null"
               }
             ],
-            "description": "How many of `calls` the provider reported usage for.",
+            "description": "How many of `calls` the provider charged for, whether or not the library could price them.",
             "title": "Billed Calls"
           },
           "cache_hit": {
@@ -2338,7 +2588,7 @@
                 "type": "null"
               }
             ],
-            "description": "How many billed calls have an amount the library could not price. Above zero, the request's totals are null.",
+            "description": "How many billed calls have an amount the library could not price: the model has no price on record, or the provider reported no usage. Above zero, the request's totals are null: the cost is unknown, not zero.",
             "title": "Unpriced Calls"
           },
           "usage": {
@@ -3227,7 +3477,7 @@
                 "type": "null"
               }
             ],
-            "description": "How many of `calls` the provider reported usage for.",
+            "description": "How many of `calls` the provider charged for, whether or not the library could price them.",
             "title": "Billed Calls"
           },
           "builtin_tool_calls": {
@@ -3528,7 +3778,7 @@
                 "type": "null"
               }
             ],
-            "description": "How many billed calls have an amount the library could not price. Above zero, the request's totals are null.",
+            "description": "How many billed calls have an amount the library could not price: the model has no price on record, or the provider reported no usage. Above zero, the request's totals are null: the cost is unknown, not zero.",
             "title": "Unpriced Calls"
           },
           "usage": {
@@ -3970,7 +4220,7 @@
                 "type": "null"
               }
             ],
-            "description": "How many of `calls` the provider reported usage for.",
+            "description": "How many of `calls` the provider charged for, whether or not the library could price them.",
             "title": "Billed Calls"
           },
           "builtin_tool_calls": {
@@ -4341,7 +4591,7 @@
                 "type": "null"
               }
             ],
-            "description": "How many billed calls have an amount the library could not price. Above zero, the request's totals are null.",
+            "description": "How many billed calls have an amount the library could not price: the model has no price on record, or the provider reported no usage. Above zero, the request's totals are null: the cost is unknown, not zero.",
             "title": "Unpriced Calls"
           },
           "usage": {
@@ -4906,7 +5156,7 @@
                 "type": "null"
               }
             ],
-            "description": "How many of `calls` the provider reported usage for.",
+            "description": "How many of `calls` the provider charged for, whether or not the library could price them.",
             "title": "Billed Calls"
           },
           "calls": {
@@ -5085,7 +5335,7 @@
                 "type": "null"
               }
             ],
-            "description": "How many billed calls have an amount the library could not price. Above zero, the request's totals are null.",
+            "description": "How many billed calls have an amount the library could not price: the model has no price on record, or the provider reported no usage. Above zero, the request's totals are null: the cost is unknown, not zero.",
             "title": "Unpriced Calls"
           },
           "usd_classifier": {
@@ -5166,6 +5416,18 @@
             "description": "With a fallback_reason: true when every model on the same provider account would fail the same way (a spend cap, a rejected key), false when the failure is scoped to this model. Null when there is no reason.",
             "title": "Account Wide"
           },
+          "billed_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many of `calls` the provider charged for.",
+            "title": "Billed Calls"
+          },
           "builtin_tool": {
             "anyOf": [
               {
@@ -5177,6 +5439,14 @@
             ],
             "description": "On builtin_tool_denied, the kind the deployment refused; absent otherwise.",
             "title": "Builtin Tool"
+          },
+          "calls": {
+            "description": "Every provider call the request made before it failed, in order, as an answer's `calls` lists them. The cost fields and this list are absent when no provider call was made.",
+            "items": {
+              "$ref": "#/components/schemas/RequestCall"
+            },
+            "title": "Calls",
+            "type": "array"
           },
           "credential_ref": {
             "anyOf": [
@@ -5223,6 +5493,18 @@
             "description": "Machine-readable error code.",
             "title": "Error",
             "type": "string"
+          },
+          "failed_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many of `calls` ended in an error.",
+            "title": "Failed Calls"
           },
           "fallback_reason": {
             "anyOf": [
@@ -5327,6 +5609,41 @@
             ],
             "description": "On invalid_tags, the tag that broke a rule; absent when the tags as a whole did (too many, or not an object).",
             "title": "Tag"
+          },
+          "unpriced_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many billed calls the library could not price.",
+            "title": "Unpriced Calls"
+          },
+          "usage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TokenUsage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tokens the provider billed for an answer that could not be returned: one cut off at the token limit, one that is not the JSON asked for, or a refusal the provider bills. Null when it billed none or did not say; `calls` has each call's tokens."
+          },
+          "usd_total": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the failed request cost in USD, as a decimal string. \"0\" when the provider charged for none of its calls. Null when it charged for one with no known price (`unpriced_calls` is above zero): unknown, not free.",
+            "title": "Usd Total"
           }
         },
         "required": [
@@ -5565,7 +5882,7 @@
                 "type": "null"
               }
             ],
-            "description": "How many of `calls` the provider reported usage for.",
+            "description": "How many of `calls` the provider charged for, whether or not the library could price them.",
             "title": "Billed Calls"
           },
           "calls": {
@@ -5739,7 +6056,7 @@
                 "type": "null"
               }
             ],
-            "description": "How many billed calls have an amount the library could not price. Above zero, the request's totals are null.",
+            "description": "How many billed calls have an amount the library could not price: the model has no price on record, or the provider reported no usage. Above zero, the request's totals are null: the cost is unknown, not zero.",
             "title": "Unpriced Calls"
           },
           "usd_classifier": {
@@ -5816,7 +6133,7 @@
                 "type": "null"
               }
             ],
-            "description": "How many of `calls` the provider reported usage for.",
+            "description": "How many of `calls` the provider charged for, whether or not the library could price them.",
             "title": "Billed Calls"
           },
           "calls": {
@@ -6020,7 +6337,7 @@
                 "type": "null"
               }
             ],
-            "description": "How many billed calls have an amount the library could not price. Above zero, the request's totals are null.",
+            "description": "How many billed calls have an amount the library could not price: the model has no price on record, or the provider reported no usage. Above zero, the request's totals are null: the cost is unknown, not zero.",
             "title": "Unpriced Calls"
           },
           "usd_classifier": {
@@ -6800,8 +7117,32 @@
       },
       "RequestCall": {
         "additionalProperties": true,
-        "description": "One provider call a request made, as its cost event lists it.\n\nA request can make several: an attempt that failed, each fallback, the\nrouter's classifier. The fields are the ones in the `calls` list of the\nrequest's `ai_api_request_cost` event, plus what that list leaves out of\nthe library's record of the call: `provider`, `operation`, `elapsed_ms`,\n`route_method` and `cached_input_tokens`. A field the library adds to\nthe event's list is served here too.",
+        "description": "One provider call a request made, as its cost event lists it.\n\nA request can make several: an attempt that failed, each fallback, the\nrouter's classifier. The fields are the ones in the `calls` list of the\nrequest's `ai_api_request_cost` event, plus what that list leaves out of\nthe library's record of the call: `provider`, `operation`, `elapsed_ms`,\n`route_method`, `cached_input_tokens` and `billed`. A field the library\nadds to the event's list is served here too.",
         "properties": {
+          "batch_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On a fetch of a batch's results, the batch's id, as the submit call returned it. Every fetch lists the batch's full cost, so count one call per `batch_id`.",
+            "title": "Batch Id"
+          },
+          "billed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the provider charged for the call. True with a null `usd_cost` is a charge of unknown size, not a free call.",
+            "title": "Billed"
+          },
           "cached_input_tokens": {
             "anyOf": [
               {
@@ -7013,6 +7354,18 @@
             "title": "Served",
             "type": "boolean"
           },
+          "unpriced_requests": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On a call made of several requests (a batch, or long audio that failed partway), how many billed ones `usd_cost` leaves out. Null when it leaves out none.",
+            "title": "Unpriced Requests"
+          },
           "usd_cost": {
             "anyOf": [
               {
@@ -7022,7 +7375,7 @@
                 "type": "null"
               }
             ],
-            "description": "The call's cost in USD as a decimal string. Null when it failed unbilled, the model is unpriced, or no usage was reported.",
+            "description": "The call's cost in USD as a decimal string. Null when the provider charged nothing (`billed` is false), the model is unpriced, or no usage was reported (`billed` is true).",
             "title": "Usd Cost"
           }
         },
@@ -7409,7 +7762,7 @@
                 "type": "null"
               }
             ],
-            "description": "How many of `calls` the provider reported usage for.",
+            "description": "How many of `calls` the provider charged for, whether or not the library could price them.",
             "title": "Billed Calls"
           },
           "calls": {
@@ -7656,7 +8009,7 @@
                 "type": "null"
               }
             ],
-            "description": "How many billed calls have an amount the library could not price. Above zero, the request's totals are null.",
+            "description": "How many billed calls have an amount the library could not price: the model has no price on record, or the provider reported no usage. Above zero, the request's totals are null: the cost is unknown, not zero.",
             "title": "Unpriced Calls"
           },
           "usd_classifier": {
@@ -7851,7 +8204,7 @@
                 "type": "null"
               }
             ],
-            "description": "How many of `calls` the provider reported usage for.",
+            "description": "How many of `calls` the provider charged for, whether or not the library could price them.",
             "title": "Billed Calls"
           },
           "calls": {
@@ -8063,7 +8416,7 @@
                 "type": "null"
               }
             ],
-            "description": "How many billed calls have an amount the library could not price. Above zero, the request's totals are null.",
+            "description": "How many billed calls have an amount the library could not price: the model has no price on record, or the provider reported no usage. Above zero, the request's totals are null: the cost is unknown, not zero.",
             "title": "Unpriced Calls"
           },
           "usd_classifier": {
@@ -8522,7 +8875,7 @@
                 "type": "null"
               }
             ],
-            "description": "How many of `calls` the provider reported usage for.",
+            "description": "How many of `calls` the provider charged for, whether or not the library could price them.",
             "title": "Billed Calls"
           },
           "calls": {
@@ -8702,7 +9055,7 @@
                 "type": "null"
               }
             ],
-            "description": "How many billed calls have an amount the library could not price. Above zero, the request's totals are null.",
+            "description": "How many billed calls have an amount the library could not price: the model has no price on record, or the provider reported no usage. Above zero, the request's totals are null: the cost is unknown, not zero.",
             "title": "Unpriced Calls"
           },
           "usd_classifier": {
@@ -9426,7 +9779,7 @@
                 "type": "null"
               }
             ],
-            "description": "How many of `calls` the provider reported usage for.",
+            "description": "How many of `calls` the provider charged for, whether or not the library could price them.",
             "title": "Billed Calls"
           },
           "cache_hit": {
@@ -9718,7 +10071,7 @@
                 "type": "null"
               }
             ],
-            "description": "How many billed calls have an amount the library could not price. Above zero, the request's totals are null.",
+            "description": "How many billed calls have an amount the library could not price: the model has no price on record, or the provider reported no usage. Above zero, the request's totals are null: the cost is unknown, not zero.",
             "title": "Unpriced Calls"
           },
           "usage": {
@@ -10039,6 +10392,18 @@
       "TokenRates": {
         "description": "Per-million-token prices.\n\nSerialized as strings, not floats. These are decimal money values, and\nbinary floating point cannot represent them exactly \u2014 a rate of 0.075\nbecoming 0.07499999999999999 in JSON would be wrong in a field callers may\nuse to compute or display cost.",
         "properties": {
+          "audio_input_per_1m": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Audio input, on a model that prices it apart. Null means audio bills at `input_per_1m`.",
+            "title": "Audio Input Per 1M"
+          },
           "cache_write_12h_per_1m": {
             "anyOf": [
               {
@@ -10083,6 +10448,18 @@
             ],
             "title": "Cache Write 5M Per 1M"
           },
+          "cached_audio_input_per_1m": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Audio read from a cache, on a model that prices it apart. Null means it bills at `cached_input_per_1m`.",
+            "title": "Cached Audio Input Per 1M"
+          },
           "cached_input_per_1m": {
             "anyOf": [
               {
@@ -10119,6 +10496,18 @@
       "TokenUsage": {
         "description": "Token counts for one call, as the provider reported them.\n\nEvery field is optional because not every provider reports every count,\nand the library passes through what it was given rather than inventing\nzeros that would read as measured values.",
         "properties": {
+          "audio_input_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The audio share of input_tokens, when the provider reports it apart (Gemini). Some models bill it at its own rate.",
+            "title": "Audio Input Tokens"
+          },
           "cache_write_12h_tokens": {
             "anyOf": [
               {
@@ -10166,6 +10555,18 @@
             ],
             "description": "Tokens written to a five-minute cache, billed above the input rate.",
             "title": "Cache Write 5M Tokens"
+          },
+          "cached_audio_input_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The audio share of cached_input_tokens, reported the same way.",
+            "title": "Cached Audio Input Tokens"
           },
           "cached_input_tokens": {
             "anyOf": [
@@ -10532,7 +10933,7 @@
         "type": "object"
       },
       "TranscriptionResponse": {
-        "description": "The transcript and which engine and model produced it.\n\nThe library does not meter transcription, so `calls`, `usd_cost` and\n`usd_total` are null: the cost is unknown, not zero. `attempts` lists\nthe engines that failed first.",
+        "description": "The transcript and which engine and model produced it.\n\n`calls` lists every engine that was reached, failed ones included, and\n`attempts` says why each failed one did. A Gemini model has a price. A\nmodel with none on record, as OpenAI's transcription models have, counts\nin `unpriced_calls`, and `usd_cost` and `usd_total` are then null: the\ncost is unknown, not zero.",
         "properties": {
           "attempts": {
             "items": {
@@ -10573,7 +10974,7 @@
                 "type": "null"
               }
             ],
-            "description": "How many of `calls` the provider reported usage for.",
+            "description": "How many of `calls` the provider charged for, whether or not the library could price them.",
             "title": "Billed Calls"
           },
           "calls": {
@@ -10759,7 +11160,7 @@
                 "type": "null"
               }
             ],
-            "description": "How many billed calls have an amount the library could not price. Above zero, the request's totals are null.",
+            "description": "How many billed calls have an amount the library could not price: the model has no price on record, or the provider reported no usage. Above zero, the request's totals are null: the cost is unknown, not zero.",
             "title": "Unpriced Calls"
           },
           "usd_classifier": {
@@ -11740,7 +12141,7 @@
   "info": {
     "description": "HTTP interface to the ai-api-unified Python library. Breaking API changes bump the URI version (/v1 -> /v2); the service itself follows semantic versioning independently.",
     "title": "ai-api-unified-http",
-    "version": "3.6.0"
+    "version": "3.7.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -12533,7 +12934,7 @@
     },
     "/v1/batches/{batch_id}/results": {
       "get": {
-        "description": "Return every result for a batch that has ended.\n\nCorrelate results to requests by `custom_id`; providers return them in\ntheir own order.\n\nArgs:\n    http_request: The request, for the caller asking.\n    batch_id: Handle returned by the submit call.\n    engine: Engine that holds the batch.\n    model: Model the batch was submitted against, when it was not default.\n\nReturns:\n    BatchResultsResponse: One entry per request, in provider order.",
+        "description": "Return every result for a batch that has ended.\n\nCorrelate results to requests by `custom_id`; providers return them in\ntheir own order.\n\nThe results carry each request's tokens, so this is where the batch's\ncost is known and recorded. The record is written again on every fetch;\nthe cost rollup counts a batch once (cost_rollup.py).\n\nArgs:\n    http_request: The request, for the caller asking.\n    batch_id: Handle returned by the submit call.\n    engine: Engine that holds the batch.\n    model: Model the batch was submitted against, when it was not default.\n\nReturns:\n    BatchResultsResponse: One entry per request, in provider order, and\n        the batch's cost.",
         "operationId": "get_batch_results_v1_batches__batch_id__results_get",
         "parameters": [
           {

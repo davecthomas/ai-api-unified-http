@@ -62,6 +62,8 @@ def _priced_client(
         cache_write_1h_tokens: int = 0,
         cache_write_30m_tokens: int = 0,
         cache_write_12h_tokens: int = 0,
+        audio_input_tokens: int = 0,
+        cached_audio_input_tokens: int = 0,
     ) -> Decimal:
         per_million = Decimal(1_000_000)
         cost = Decimal(input_tokens) * Decimal(input_rate) / per_million
@@ -465,3 +467,60 @@ class TestCacheWritePricing:
         assert usage["cache_write_5m_tokens"] == 300
         assert usage["cache_write_1h_tokens"] == 400
         assert usage["cached_input_tokens"] == 200
+
+
+class TestAudioTokens:
+    """Audio input is counted, and priced at its own rate (library 4.30.0)."""
+
+    USAGE_WITH_AUDIO: SimpleNamespace = SimpleNamespace(
+        input_tokens=1_000,
+        output_tokens=0,
+        cached_input_tokens=200,
+        audio_input_tokens=600,
+        cached_audio_input_tokens=150,
+        total_tokens=1_000,
+    )
+
+    def test_the_answer_counts_them(self) -> None:
+        from ai_api_unified_http.routes_v1 import _usage
+
+        usage = _usage(self.USAGE_WITH_AUDIO)
+        assert usage.audio_input_tokens == 600
+        assert usage.cached_audio_input_tokens == 150
+
+    def test_each_share_is_priced_once(self) -> None:
+        # Cached audio is part of both counts, so the uncached share is what
+        # goes with the audio rate.
+        client = _priced_client()
+        seen: dict[str, int] = {}
+        price = client.capabilities.pricing.compute_token_cost
+
+        def compute(**counts: int) -> Decimal:
+            seen.update(counts)
+            return price(**counts)
+
+        client.capabilities.pricing.compute_token_cost = compute
+        assert _usd_cost(client, self.USAGE_WITH_AUDIO) is not None
+        assert seen["audio_input_tokens"] == 450
+        assert seen["cached_audio_input_tokens"] == 150
+
+
+class TestUnknownIsNotFree:
+    def test_an_answer_that_reported_no_usage_has_no_price(self) -> None:
+        nothing = SimpleNamespace(
+            input_tokens=None, output_tokens=None, cached_input_tokens=None
+        )
+        assert _usd_cost(_priced_client(), nothing) is None
+
+    def test_a_call_nobody_bills_is_zero_though_it_has_tokens(self) -> None:
+        declined = SimpleNamespace(
+            cache_hit=False,
+            cost=SimpleNamespace(
+                calls=[
+                    SimpleNamespace(
+                        served=True, billed=False, usd_cost=None, builtin_tool_usd=None
+                    )
+                ]
+            ),
+        )
+        assert _usd_cost(_priced_client(), USAGE, declined) == "0"

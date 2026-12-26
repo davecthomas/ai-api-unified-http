@@ -21,9 +21,15 @@ Storage, per UTC day: one hash per distinct (key, team, project, user, model)
 combination, holding money in picodollars and counts, plus a set naming the
 day's combinations. A summary reads the days in range and aggregates. Every
 key expires after the retention period.
+
+A batch is counted once. The library learns a batch's cost when its results
+are fetched, and writes the full cost on every fetch. The first fetch that
+succeeds puts a marker for the batch in Redis, which every instance reads,
+and a later one finds it and adds nothing.
 """
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -35,6 +41,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, Final
 
+from ai_api_unified.middleware.request_cost import FROZENSET_FREE_OPERATIONS
 from redis.asyncio import Redis
 
 from .run_grants import (
@@ -61,6 +68,9 @@ _COUNTER_FIELDS: Final[tuple[str, ...]] = (
     "input_tokens",
     "output_tokens",
 )
+# A batch's marker outlives the time its results can be fetched, however short
+# the counters' retention: Anthropic keeps them 29 days.
+_MIN_BATCH_MARKER_SECONDS: Final[int] = 35 * 24 * 60 * 60
 _HANDLER_NAME: Final[str] = "ai_api_unified_http_cost_rollup"
 _REDIS_TIMEOUT_SECONDS: Final[float] = 2.0
 
@@ -83,6 +93,8 @@ class RollupEntry:
     input_tokens: int
     output_tokens: int
     estimated: bool = False
+    # The batch whose results the request fetched, else None.
+    batch_id: str | None = None
 
     def combination(self) -> str:
         """The dimension values, as the member stored in the day's set."""
@@ -128,10 +140,18 @@ def entry_from_fields(fields: dict[str, Any]) -> RollupEntry | None:
     calls: Any = fields.get("calls")
     input_tokens: int = 0
     output_tokens: int = 0
+    batch_id: str | None = None
+    # A token count is a request, and free. Its tokens were measured, not used.
+    if fields.get("operation") in FROZENSET_FREE_OPERATIONS:
+        calls = []
     for call in calls if isinstance(calls, list) else []:
         if isinstance(call, dict):
             input_tokens += _int(call.get("input_tokens"))
             output_tokens += _int(call.get("output_tokens"))
+            # A fetch that failed says nothing of the batch's cost, so it
+            # must not stand for the one that will.
+            if call.get("batch_id") and call.get("outcome") == "ok":
+                batch_id = str(call["batch_id"])
     return RollupEntry(
         day=_day_of(fields),
         key=key or "unauthenticated",
@@ -145,6 +165,7 @@ def entry_from_fields(fields: dict[str, Any]) -> RollupEntry | None:
         input_tokens=input_tokens,
         output_tokens=output_tokens,
         estimated=_int(fields.get("estimated_calls")) > 0,
+        batch_id=batch_id,
     )
 
 
@@ -168,8 +189,63 @@ class CostRollupStore:
         digest: str = hashlib.sha256(combination.encode()).hexdigest()[:32]
         return f"{self._prefix}cost:{day}:{digest}"
 
-    async def add(self, entries: Iterable[RollupEntry]) -> None:
+    def _batch_key(self, batch_id: str) -> str:
+        digest: str = hashlib.sha256(batch_id.encode()).hexdigest()[:32]
+        return f"{self._prefix}cost:batch:{digest}"
+
+    async def _uncounted(
+        self, entries: list[RollupEntry]
+    ) -> tuple[list[RollupEntry], list[str]]:
+        """Drop the entries of batches already counted, and mark the rest.
+
+        Returns:
+            The entries to count, and the markers this call set.
+        """
+        fetches: list[RollupEntry] = [
+            entry for entry in entries if entry.batch_id is not None
+        ]
+        if not fetches:
+            return entries, []
+        keys: list[str] = [self._batch_key(str(entry.batch_id)) for entry in fetches]
+        expiry: int = max(self._retention_seconds, _MIN_BATCH_MARKER_SECONDS)
+        async with self._redis.pipeline(transaction=False) as pipe:
+            for key in keys:
+                pipe.set(key, "1", nx=True, ex=expiry)
+            marked: list[Any] = await pipe.execute()
+        first: set[int] = {
+            id(entry) for entry, was_set in zip(fetches, marked, strict=True) if was_set
+        }
+        return (
+            [
+                entry
+                for entry in entries
+                if entry.batch_id is None or id(entry) in first
+            ],
+            [key for key, was_set in zip(keys, marked, strict=True) if was_set],
+        )
+
+    async def add(self, entries: Iterable[RollupEntry]) -> int:
+        """Add entries to their days' counters, each batch once.
+
+        Returns:
+            int: How many entries were counted.
+        """
+        counted, markers = await self._uncounted(list(entries))
+        try:
+            await self._count(counted)
+        except Exception:
+            # Left in place, a marker would hide the batch's cost from the
+            # next fetch too.
+            if markers:
+                with contextlib.suppress(Exception):
+                    await self._redis.delete(*markers)
+            raise
+        return len(counted)
+
+    async def _count(self, entries: list[RollupEntry]) -> None:
         """Add entries to their days' counters in one pipeline."""
+        if not entries:
+            return
         async with self._redis.pipeline(transaction=False) as pipe:
             for entry in entries:
                 combination: str = entry.combination()
@@ -305,13 +381,14 @@ class CostRollupWriter:
         """Write everything queued; drop and log the batch if Redis fails.
 
         Returns:
-            int: How many entries were written.
+            int: How many entries were counted. A second fetch of a batch's
+                results is not.
         """
         entries: list[RollupEntry] = self._drain()
         if not entries:
             return 0
         try:
-            await self.store.add(entries)
+            return await self.store.add(entries)
         except Exception as error:  # noqa: BLE001 - spend stays in the JSONL record
             logger.error(
                 "ai_api_unified_http.cost_rollup.dropped count=%s error_type=%s",
@@ -319,7 +396,6 @@ class CostRollupWriter:
                 type(error).__name__,
             )
             return 0
-        return len(entries)
 
     async def _run(self) -> None:
         while True:

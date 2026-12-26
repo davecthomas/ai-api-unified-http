@@ -23,15 +23,21 @@ request for almost every call. A route that makes several library calls for
 one answer (a video job's submit and download) writes one record per call,
 all under the one id.
 
-Two calls differ. The library's voice clients meter a synthesis but open no
-request for it, so `/v1/speech` opens one around the call with the library's
-`request_cost_scope`. It does not meter speech to text at all, so
-`/v1/transcriptions` has an id and no record.
-
 **Reading the record.** A result envelope carries it as `result.cost` and a
 failed request as `exception.cost`. A call with no envelope (embeddings,
-classification, images, speech, video) is made inside `collected_records`,
-which uses the library's `collect_request_cost_reports`.
+classification, images, speech, transcription, video, a batch's results) is
+made inside `collected_records`, which uses the library's
+`collect_request_cost_reports`.
+
+**A request that failed can still cost money**: an answer cut off at the
+token limit, a refusal the provider bills, a transcription one engine
+answered in part. `request_id_bound` keeps every record of the HTTP request,
+and `failed_request_fields` puts what they cost on the error body, whichever
+error the route turned the failure into.
+
+**Unknown is not free.** A call the provider charged for and the library
+could not price counts in `unpriced_calls`, and the amounts it would be part
+of are null. "0" means the provider charged nothing.
 
 The record holds no prompt text, no answer text and no exception message.
 The library tests that, and nothing here adds any.
@@ -47,6 +53,7 @@ from typing import Any, Final
 
 from ai_api_unified import (
     AIRequestCostReport,
+    AITokenUsage,
     collect_request_cost_reports,
     reset_request_id,
     set_request_id,
@@ -69,11 +76,15 @@ _SUPPLIED_ID_PATTERN: Final[re.Pattern[str]] = re.compile(
 _ID_NOTE: Final[str] = "request_id"
 # Set once authentication has shown the caller holds a service API key.
 _APPLICATION_NOTE: Final[str] = "application"
+# Every library record that closed before the response started.
+_REPORTS_NOTE: Final[str] = "reports"
+# The batch id the caller presented, which is stamped for that caller.
+_BATCH_ID_NOTE: Final[str] = "batch_id"
 
 # What is known about the current HTTP request's record. A dict, not a
 # value: the route runs in a task that works on a copy of the middleware's
 # context, and only a shared object carries a change back out to it.
-_NOTES: ContextVar[dict[str, str] | None] = ContextVar(
+_NOTES: ContextVar[dict[str, Any] | None] = ContextVar(
     "ai_api_unified_http_request_record_notes", default=None
 )
 
@@ -110,8 +121,8 @@ class RequestIdMiddleware:
         if scope["type"] not in ("http", "websocket"):
             await self.app(scope, receive, send)
             return
-        notes: dict[str, str] = {_ID_NOTE: new_request_id()}
-        token: Token[dict[str, str] | None] = _NOTES.set(notes)
+        notes: dict[str, Any] = {_ID_NOTE: new_request_id()}
+        token: Token[dict[str, Any] | None] = _NOTES.set(notes)
 
         async def send_with_id(message: Message) -> None:
             if message["type"] == "http.response.start":
@@ -138,7 +149,7 @@ def adopt_caller_request_id(connection: HTTPConnection) -> None:
     An id that is not accepted is ignored and the minted one stands; the
     response header says which id was used.
     """
-    notes: dict[str, str] | None = _NOTES.get()
+    notes: dict[str, Any] | None = _NOTES.get()
     if notes is None:
         return
     state: Any = connection.state
@@ -161,13 +172,13 @@ def caller_is_application() -> bool:
     `purpose`) is refused or ignored for the other two. True outside any
     HTTP request, where the caller is this process.
     """
-    notes: dict[str, str] | None = _NOTES.get()
+    notes: dict[str, Any] | None = _NOTES.get()
     return notes is None or _APPLICATION_NOTE in notes
 
 
 def current_request_id() -> str | None:
     """The current HTTP request's id; None outside any request."""
-    notes: dict[str, str] | None = _NOTES.get()
+    notes: dict[str, Any] | None = _NOTES.get()
     return notes[_ID_NOTE] if notes is not None else None
 
 
@@ -179,13 +190,33 @@ def request_id_bound(connection: HTTPConnection) -> Iterator[None]:
     the context the route runs in and its stream is read in. The library
     reads the id when a request opens, and a stream's opens at its first
     read.
+
+    Every record that closes inside is kept for `failed_request_fields`. A
+    stream's closes after the response started, so it is not among them; the
+    exception that ends a stream carries its own.
     """
     adopt_caller_request_id(connection)
+    notes: dict[str, Any] | None = _NOTES.get()
     token: Any = set_request_id(current_request_id())
     try:
-        yield
+        with collect_request_cost_reports() as reports:
+            if notes is not None:
+                notes[_REPORTS_NOTE] = reports
+            yield
     finally:
         reset_request_id(token)
+
+
+def name_batch(batch_id: str) -> None:
+    """Say which batch id the caller presented, for the calls that read it.
+
+    The library's record names a batch by the library's own id. A caller
+    knows its batch by the id stamped for it (batch_ids.py), so that is the
+    one its answer's `calls` give.
+    """
+    notes: dict[str, Any] | None = _NOTES.get()
+    if notes is not None:
+        notes[_BATCH_ID_NOTE] = batch_id
 
 
 def reports_of(source: Any) -> list[AIRequestCostReport]:
@@ -241,29 +272,50 @@ def served_cost(calls: Sequence[Any]) -> str | None:
     several calls, each marked served, so the first or the last of them is
     only part of the cost.
 
+    A served call nobody charges for (a refusal Claude does not bill, a
+    batch with no billed request) costs nothing, which is not the same as a
+    cost the library could not work out.
+
     Returns:
         str | None: The amount as a decimal string; None when no call was
             served, or when one that was has no known cost.
     """
     served: list[Any] = [item for item in calls if item.served]
-    return _sum([item.usd_cost for item in served]) if served else None
+    if not served:
+        return None
+    return _sum(
+        [
+            Decimal(0) if item.usd_cost is None and not item.billed else item.usd_cost
+            for item in served
+        ]
+    )
 
 
 def _call_fields(item: Any) -> dict[str, Any]:
     """One provider call: what the cost event lists, and what it leaves out.
 
     The event's compact form drops the vendor, the library call that made
-    the provider call, how long it took, how the route was chosen and the
-    tokens read from a prompt cache. The line item has them.
+    the provider call, how long it took, how the route was chosen, the
+    tokens read from a prompt cache, and whether the provider charged for
+    the call. The line item has them.
+
+    A batch is named by the id its caller holds, and not at all when the
+    route has not said which that is.
     """
-    return {
+    fields: dict[str, Any] = {
         "provider": item.provider,
         "operation": item.operation,
         "elapsed_ms": item.elapsed_ms,
         "route_method": item.route_method,
         "cached_input_tokens": item.cached_input_tokens,
+        "billed": item.billed,
         **item.to_event_fields(),
     }
+    if fields.pop("batch_id", None) is not None:
+        presented: Any = (_NOTES.get() or {}).get(_BATCH_ID_NOTE)
+        if presented is not None:
+            fields["batch_id"] = presented
+    return fields
 
 
 def record_fields(source: Any) -> dict[str, Any]:
@@ -355,8 +407,8 @@ def _request_fields(reports: list[AIRequestCostReport]) -> dict[str, Any]:
 def media_outcome_fields(source: Any) -> dict[str, Any]:
     """The cost and record fields of an answer that carries no token usage.
 
-    For embeddings, images, video, speech and transcription, whose results
-    have no usage for the service to price. The amounts are the library's.
+    For embeddings, images, video, speech, transcription and a batch's
+    results, which the service does not price. The amounts are the library's.
 
     Returns:
         dict[str, Any]: `record_fields`, plus `usd_cost`, what the answering
@@ -387,6 +439,101 @@ def media_outcome_fields(source: Any) -> dict[str, Any]:
         **fields,
         "usd_cost": cost,
         "usd_total": _sum([report.total_usd for report in billed]) if whole else None,
+    }
+
+
+def billed_usage_of(source: Any) -> AITokenUsage | None:
+    """The tokens the provider billed for an answer the caller did not get.
+
+    Args:
+        source: The failure, or the turn that turned out not to be an
+            answer.
+
+    Returns:
+        AITokenUsage | None: None when the provider billed none, or reported
+            none. A turn Claude declined keeps the tokens the provider
+            counted in its `usage`, billed or not, so those of a refusal
+            nobody bills are left out here.
+    """
+    if isinstance(source, BaseException):
+        for error in _chain(source):
+            usage: Any = getattr(error, "usage", None)
+            if isinstance(usage, AITokenUsage):
+                return usage
+        return None
+    reports: list[AIRequestCostReport] = reports_of(source)
+    if reports and not any(report.billed_calls for report in reports):
+        return None
+    # Set by the engine when less than all of `usage` is billed: a turn that
+    # was paused, billed, and then declined unbilled.
+    billed: Any = getattr(source, "_billed_usage", None)
+    if not isinstance(billed, AITokenUsage):
+        billed = getattr(source, "usage", None)
+    if not isinstance(billed, AITokenUsage) or billed == AITokenUsage():
+        return None
+    return billed
+
+
+def _chain(error: BaseException) -> Iterator[BaseException]:
+    """An error and the ones it was raised from, the outermost first."""
+    current: BaseException | None = error
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        yield current
+        current = current.__cause__ or current.__context__
+
+
+def _failed_reports(source: Any) -> list[AIRequestCostReport]:
+    """Every record of the HTTP request so far, and the failure's own."""
+    found: list[AIRequestCostReport] = list(
+        (_NOTES.get() or {}).get(_REPORTS_NOTE) or []
+    )
+    own: list[AIRequestCostReport] = []
+    if isinstance(source, BaseException):
+        for error in _chain(source):
+            own = reports_of(error)
+            if own:
+                break
+    elif source is not None:
+        own = reports_of(source)
+    known: set[str] = {item.call_id for report in found for item in report.calls}
+    found.extend(
+        report
+        for report in own
+        if not any(item.call_id in known for item in report.calls)
+    )
+    return found
+
+
+def failed_request_fields(source: Any = None) -> dict[str, Any]:
+    """What a request that gave no answer cost, for its error body.
+
+    Args:
+        source: The failure, or a turn that turned out not to be an answer.
+
+    Returns:
+        dict[str, Any]: `usage`, `usd_total`, `billed_calls`,
+            `failed_calls`, `unpriced_calls` and `calls`; empty when no
+            provider call was made. `usd_total` is "0" when the provider
+            charged for none of the calls, and None when it charged for one
+            the library could not price.
+    """
+    reports: list[AIRequestCostReport] = _failed_reports(source)
+    calls: list[Any] = [item for report in reports for item in report.calls]
+    if not calls:
+        return {}
+    unpriced: int = sum(report.unpriced_calls for report in reports)
+    usage: AITokenUsage | None = billed_usage_of(source)
+    return {
+        "usage": usage.model_dump() if usage is not None else None,
+        "usd_total": (
+            None if unpriced else _sum([report.total_usd for report in reports])
+        ),
+        "billed_calls": sum(report.billed_calls for report in reports),
+        "failed_calls": sum(report.failed_calls for report in reports),
+        "unpriced_calls": unpriced,
+        "calls": [_call_fields(item) for item in calls],
     }
 
 

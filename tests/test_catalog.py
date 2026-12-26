@@ -266,6 +266,23 @@ class TestPricing:
                     assert got == (None if rate is None else str(rate)), model.model
         assert priced > 100
 
+    def test_a_model_that_prices_audio_apart_says_so(
+        self, body: dict[str, Any]
+    ) -> None:
+        """Library 4.30.0: audio input costs more than text on some models."""
+        rates: list[dict[str, Any]] = [
+            use["pricing"]["token_rates"]
+            for m in body["models"]
+            for use in m["uses"]
+            if use["pricing"] and use["pricing"]["token_rates"]
+        ]
+        assert all(
+            {"audio_input_per_1m", "cached_audio_input_per_1m"} <= set(rate)
+            for rate in rates
+        )
+        assert any(rate["audio_input_per_1m"] is not None for rate in rates)
+        assert any(rate["audio_input_per_1m"] is None for rate in rates)
+
     def test_a_price_that_is_not_per_token_is_only_in_pricing(
         self, body: dict[str, Any]
     ) -> None:

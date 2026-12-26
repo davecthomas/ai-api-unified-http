@@ -1,4 +1,4 @@
-# ai-api-unified-http 3.6.0
+# ai-api-unified-http 3.7.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -671,6 +671,15 @@ curl -H "Authorization: Bearer $KEY" \
   stream its caller left before OpenAI or Bedrock reported usage, adds to
   `estimated_requests`; its cost is in `usd`. Days counted before 2.3.0 show
   0 there.
+- **Batches and transcriptions** count from 3.7.0 (library 4.28.0 and
+  4.29.0), so requests and spend rise on the day you upgrade. A batch's cost
+  is known when its results are fetched, so it counts on the day of the first
+  fetch that succeeds, once however often the results are fetched. It goes to
+  the caller, team and project of that fetch; send `X-Team-Id` and
+  `X-Project-Id` with it, since tags on the submit call are not carried over.
+  A batch whose results are never fetched is not counted.
+- **Token counts.** A call to `/v1/tokens/count` counts as a request that cost
+  nothing. From 3.7.0 the tokens it measured are not added to `input_tokens`.
 - **Durability.** Counters are written from an in-process queue once a
   second, so the request path never waits on Redis. If Redis fails, that batch
   is dropped and logged as `cost_rollup.dropped`; the JSONL sink still has
@@ -760,6 +769,11 @@ answer's `request_id`, and the caller's own when a service key sent one. Each
 hit's event has it too. Before 3.6.0 the library made the id and no answer
 returned it. A routed call keeps the router's id as `tag_route_id`. See
 [The request id and record of an answer](#the-request-id-and-record-of-an-answer).
+
+From 3.7.0 (library 4.28.0) every fetch of a batch's results writes a
+`get_batch_results` event with the whole batch's cost. The `calls` item in it
+has a `batch_id`. When you sum these events yourself, count each `batch_id`
+once. `/v1/costs/summary` does that already.
 
 ### OpenTelemetry
 
@@ -1212,6 +1226,32 @@ request body that does not match the schema keeps FastAPI's list of fields in
 `detail`, each with `loc`, `msg` and `type`. The OpenAI-compatible routes put
 the same code in OpenAI's `error.code`.
 
+**A failed request can still cost money.** From 3.7.0 (library 4.30.0) the
+error body of a request that reached a provider also has:
+
+- `usd_total`: what its calls cost. `"0"` means the provider charged for none
+  of them. Null means it charged for one with no known price, so the cost is
+  unknown.
+- `billed_calls`, `failed_calls` and `unpriced_calls`, and `calls`, the same
+  list an answer has.
+- `usage`: the tokens billed for an answer that could not be returned. That
+  is one cut off at the token limit, one that is not the JSON asked for, or a
+  refusal the provider bills. Null otherwise.
+
+```json
+{"error": "provider_refused", "detail": "...", "request_id": "5f0c...",
+ "usage": {"input_tokens": 1000, "output_tokens": 100, ...},
+ "usd_total": "0.0015", "billed_calls": 1, "failed_calls": 1,
+ "unpriced_calls": 0, "calls": [{"model": "claude-haiku-4-5", "billed": true, ...}]}
+```
+
+Claude bills some refusals and not others: those where it had started
+answering, and those in the categories `bio`, `frontier_llm` and
+`reasoning_extraction`. A category the library does not know counts as
+billed. An error that made no provider call has none of these fields. The
+last `error` event of a stream has them too, and the OpenAI-compatible
+routes put the totals under `ai_api_unified`, beside `error`.
+
 From 3.2.0 (library 4.22.0) the `claude` engine offers `claude-opus-5-6` and
 `claude-sonnet-5-6` beside the 5.5 models. Either can give up on a strict tool
 or a response schema. The call is then a 502 with `fallback_reason`
@@ -1477,9 +1517,9 @@ curl -i -H "Authorization: Bearer $KEY" -H "X-Request-Id: decision:8841" \
 - **One request can write several records.** A video job's submit and
   download are separate library requests. They carry the same id, and the
   answer reads them as one.
-- **A transcription writes no record.** The library does not meter speech to
-  text, so `/v1/transcriptions` returns the id, and the cost file has no
-  event with it.
+- **Counting tokens is free.** `/v1/tokens/count` returns the id and no cost.
+  Its `ai_api_request_cost` event has a `total_usd` of 0 and no billed call,
+  and from 3.7.0 it writes no `ai_api_call_cost` event.
 - **A video job** keeps the id of the request that created it. Every read of
   the job returns that id as `request_id`, while the read's own
   `X-Request-Id` header is the read's.
@@ -1504,15 +1544,19 @@ an attempt that failed, each fallback, the router's classifier. Each has
 what the cost event has for it (`call_id`, `role`, `provider_engine`, `model`,
 `provider_reported_model`, `provider_response_id`, `outcome`, `error_type`,
 `fallback_reason`, tokens, `usd_cost`, `served`), plus what that event leaves
-out: `provider`, `operation`, `elapsed_ms`, `route_method` and
-`cached_input_tokens`. A failed call has its error's class name and never its
+out: `provider`, `operation`, `elapsed_ms`, `route_method`,
+`cached_input_tokens` and, from 3.7.0, `billed`. A failed call has its error's class name and never its
 message. `usd_wasted` is what
 was billed for answers that were not returned, and `usd_classifier` is the
 router's classifier calls; both are part of `usd_total`.
 
 The record's own facts are there as well: `request_operation` (the library
 call made), `request_started_at_utc`, `request_elapsed_ms`, and the counts
-`billed_calls`, `failed_calls`, `unpriced_calls` and `estimated_calls`. An
+`billed_calls`, `failed_calls`, `unpriced_calls` and `estimated_calls`.
+`billed_calls` counts every call the provider charged for, and
+`unpriced_calls` the ones among them with no known amount: the model has no
+price on record, or (3.7.0) the provider answered and reported no usage.
+While `unpriced_calls` is above zero, `usd_total` is null. An
 estimated call was priced from estimated tokens, as a stream closed before
 the provider reported its usage is. The record's status is not repeated: an
 answer is a request that ended `ok`, and a failed one is an error body.
@@ -1530,11 +1574,12 @@ on the grant.
 |---|---|
 | `/v1/completions`, `/v1/structured`, `/v1/conversations/turn`, and the `done` event of their streams | the id, which model answered, `calls`, `usd_cost`, `usd_total`, `usd_wasted`, `usd_classifier` |
 | `/v1/embeddings`, `/v1/classify/*`, `/v1/images`, `/v1/speech` | the same, with `usd_cost` and `usd_total` from the library's record |
-| `/v1/transcriptions` | the id; the cost and record fields are null, because the library does not meter it |
+| `/v1/transcriptions` | the same, from 3.7.0; before it, the id alone |
+| `/v1/batches/{batch_id}/results` | the same, from 3.7.0, for the whole batch |
 | `/v1/videos` and `/v1/videos/{id}` | the same, for the job; the cost fills in as the job's calls finish |
 | `/v1/route` | the id and the classifier's `calls`; no model answers |
-| `/v1/tokens/count`, `/v1/batches` and its status and results | the id |
-| An error body | the id |
+| `/v1/tokens/count`, `/v1/batches` and a batch's status | the id |
+| An error body | the id and, from 3.7.0, what the request cost when it reached a provider |
 
 **Cost on the other routes.** Embeddings, classification, images, speech
 and video return `usd_cost` (the answering call) and
@@ -1544,7 +1589,9 @@ library's own, from its record; the service prices nothing here. Both are
 is null when the model has no price on record or the provider reported
 nothing to price, never `0`. For speech, OpenAI's Realtime models
 (`gpt-realtime-*`, its default) report tokens and have a cost; its other
-speech models, and the other voice engines, report nothing to price.
+speech models, and the other voice engines, report nothing to price. For
+transcription (3.7.0), Gemini models have a cost and OpenAI's have no price
+on record.
 
 Before 3.6.0 a speech call was missing from the cost file and from
 [`/v1/costs/summary`](#cost-rollups), its cost included when it had one. It
@@ -1556,6 +1603,12 @@ conversation turns also return, from 3.6.0:
 
 - `usage.reasoning_tokens`: tokens the model spent thinking, when the
   provider reports them apart. They are already counted in `output_tokens`.
+- `usage.audio_input_tokens` and `usage.cached_audio_input_tokens` (3.7.0):
+  the audio share of `input_tokens` and of `cached_input_tokens`, when the
+  provider reports it (Gemini). Some models price audio apart; `/v1/models`
+  and `/v1/catalog` give those rates as `audio_input_per_1m` and
+  `cached_audio_input_per_1m`. OpenAI's shape has the first as
+  `prompt_tokens_details.audio_tokens`.
 - `route_confidence`: the router classifier's confidence in the tier it
   picked, from 0 to 1.
 - `model_pin`: the `engine:model` the call was pinned to, when it was.
@@ -2677,10 +2730,14 @@ failures that move on to the next engine (`rate_limited`, `quota_exhausted`,
 `unavailable`, `model_unavailable`, `auth_rejected`, `timeout`,
 `invalid_output`, `run_failed`). Without it the first five do.
 
-A transcript is not priced in dollars, so `usd_cost` is null; the response
-carries `audio_seconds` or token counts where the provider reports them. Empty,
+From 3.7.0 (library 4.29.0) the answer has the cost and `calls` of every
+engine it reached. A Gemini transcription has a `usd_cost`. OpenAI's
+transcription models have no price on record, so theirs is null and the call
+counts in `unpriced_calls`: unknown, not free. The response also carries
+`audio_seconds` or token counts where the provider reports them. Empty,
 oversized (over 19 MB), or unsupported audio answers 400 before any engine is
-called; when every engine fails, 502 names each attempt. A user token needs
+called; when every engine fails, 502 names each attempt and says
+[what they cost](#errors). A user token needs
 the `speech` capability.
 
 Synthesis works on the OpenAI path from library 2.24.0, which fixed the
@@ -2769,12 +2826,24 @@ Results correlate by `custom_id`, not by position: providers return them in
 their own order. An item can fail while the batch ends normally, so read each
 item's `status` before its `text`.
 
-Results carry `usage` and no `usd_cost`. `usage` includes cache reads and
-writes when the provider reports them, which a cached Anthropic batch does. The registry's token rates are
-interactive rates, and batch bills at the provider's batch rate, so a figure
-computed here would overstate the real cost. The library writes no cost
-record for a batch call either, so a batch answer has a `request_id` and no
-`calls`.
+From 3.7.0 (library 4.28.0) the results say what the batch cost. `usd_cost`
+and `usd_total` are the whole batch at the provider's batch rate, half the
+list price on Claude, and `calls` has one item for it, with the `batch_id`.
+When the library could price only some of the requests, that item's
+`unpriced_requests` says how many `usd_cost` leaves out, and `usd_total` is
+null. The submit and status calls have no cost: the tokens arrive with the
+results. Fetching the results again returns the same amounts, not a second
+charge, and [`/v1/costs/summary`](#cost-rollups) counts the batch once.
+
+Each result carries its `usage`, which includes cache reads and writes when
+the provider reports them, and from 3.7.0:
+
+- `provider_reported_model`: the exact model that answered the request.
+- `builtin_tool_uses`: how often each built-in tool ran, such as
+  `{"web_search": 2}`.
+- `uncharged`: true when Claude declined the request and Anthropic does not
+  bill it. `usage` still has its tokens, so leave them out of any cost you
+  work out from `usage`.
 
 From 3.6.0 a request in a batch takes its own `thinking` level, and the
 submit answer's `thinking` says, by `custom_id`, the level each request asked
@@ -2910,7 +2979,7 @@ The image prints the same document with no server, no keys and no network, so
 a deployment check can read it before a deploy:
 
 ```bash
-docker run --rm --network none ghcr.io/davecthomas/ai-api-unified-http:3.6.0 \
+docker run --rm --network none ghcr.io/davecthomas/ai-api-unified-http:3.7.0 \
   python -m ai_api_unified_http.catalog > catalog.json
 ```
 

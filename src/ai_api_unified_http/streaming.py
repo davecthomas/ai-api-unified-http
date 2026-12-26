@@ -45,6 +45,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .errors import credential_failure_detail, guardrail_block_detail, scrub_secrets
 from .fallback import ServedRoute, report_outcome_fields
+from .request_record import failed_request_fields
 
 logger: Final[logging.Logger] = logging.getLogger(__name__)
 
@@ -212,6 +213,7 @@ async def sse_from_sync_iterator(
                 "guardrail_tool_call_ids": list(blocked.tool_call_ids),
                 "engine": engine,
                 "chunks_delivered": chunk_count,
+                **failed_request_fields(blocked),
             },
         )
         return
@@ -231,6 +233,7 @@ async def sse_from_sync_iterator(
                 "detail": stream_error_detail(error, "The completion"),
                 "engine": engine,
                 "chunks_delivered": chunk_count,
+                **failed_request_fields(error),
             },
         )
         return
