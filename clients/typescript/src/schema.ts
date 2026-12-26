@@ -377,6 +377,99 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/classify/capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What a classification engine and model can answer
+         * @description Report which questions an engine answers and how much text it reads.
+         *
+         *     No provider is asked a question, so nothing is spent.
+         */
+        get: operations["classifier_capabilities_v1_classify_capabilities_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/classify/choice": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pick one of the given options for a text
+         * @description Pick one of the caller's options for the text.
+         *
+         *     Returns:
+         *         ClassificationResponse: `choice` is the picked option's `value`, or
+         *             null with `refused` true.
+         */
+        post: operations["classify_choice_v1_classify_choice_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/classify/predicate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Say how likely a condition is to hold for a text
+         * @description Report the probability that a condition holds for the text.
+         *
+         *     Returns:
+         *         ClassificationResponse: `probability` is set, or `refused` is true.
+         */
+        post: operations["classify_predicate_v1_classify_predicate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/classify/score": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Place a text on an ordered scale
+         * @description Place the text on the caller's scale.
+         *
+         *     Returns:
+         *         ClassificationResponse: `score` is the position from 0 to 1 and
+         *             `choice` the level's label, or `refused` is true.
+         */
+        post: operations["classify_score_v1_classify_score_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/completions": {
         parameters: {
             query?: never;
@@ -1904,6 +1997,422 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * ClassificationChoice
+         * @description One option a choice question offers.
+         */
+        ClassificationChoice: {
+            /**
+             * Description
+             * @description What the option means, shown to the classifier.
+             * @default
+             */
+            description: string;
+            /**
+             * Value
+             * @description What the answer's `choice` is when this option is picked.
+             */
+            value: string;
+        };
+        /**
+         * ClassificationLevel
+         * @description One step on a score question's scale.
+         */
+        ClassificationLevel: {
+            /**
+             * Description
+             * @description What the level means, shown to the classifier.
+             * @default
+             */
+            description: string;
+            /**
+             * Label
+             * @description The level's name; the answer's `choice` when it is picked.
+             */
+            label: string;
+        };
+        /**
+         * ClassificationResponse
+         * @description What the classifier decided, and what the call cost.
+         */
+        ClassificationResponse: {
+            /**
+             * Billed Calls
+             * @description How many of `calls` the provider reported usage for.
+             */
+            billed_calls?: number | null;
+            /**
+             * Cache Hit
+             * @description True when the response cache answered and no provider was called.
+             * @default false
+             */
+            cache_hit: boolean;
+            /**
+             * Calls
+             * @description Every provider call the request made, in order. Empty on a cache hit, which made none.
+             */
+            calls?: components["schemas"]["RequestCall"][];
+            /**
+             * Choice
+             * @description The option picked, or for a score question the level picked. Null for a predicate question and when the classifier refused.
+             */
+            choice?: string | null;
+            /**
+             * Confidence
+             * @description The classifier's confidence in its answer, when it reports one.
+             */
+            confidence?: number | null;
+            /**
+             * Engine
+             * @description The engine that served the call.
+             */
+            engine?: string | null;
+            /**
+             * Estimated Calls
+             * @description How many calls were priced from estimated tokens, as a stream closed before the provider reported its usage is.
+             */
+            estimated_calls?: number | null;
+            /**
+             * Failed Calls
+             * @description How many of `calls` ended in an error.
+             */
+            failed_calls?: number | null;
+            /**
+             * Latency Ms
+             * @description How long the provider call took.
+             */
+            latency_ms: number;
+            /**
+             * Model
+             * @description The model that served the call.
+             */
+            model?: string | null;
+            /**
+             * Probabilities
+             * @description The probability of each option or level, when the classifier reports them.
+             */
+            probabilities?: {
+                [key: string]: number;
+            } | null;
+            /**
+             * Probability
+             * @description Predicate questions: the probability that the condition holds.
+             */
+            probability?: number | null;
+            /**
+             * Provider
+             * @description The vendor whose model answered: openai, anthropic, google, ...
+             */
+            provider?: string | null;
+            /**
+             * Provider Reported Model
+             * @description The exact model the provider named in the answer, such as the dated version behind an alias. `model` is the one asked for. Null when the provider named none: Bedrock, and every image, video, voice and classification call. Never a copy of `model`, so null means unknown.
+             */
+            provider_reported_model?: string | null;
+            /**
+             * Provider Response Id
+             * @description The provider's own id for the answer; on Bedrock, the AWS request id. Null when the provider gave none.
+             */
+            provider_response_id?: string | null;
+            /**
+             * Question Type
+             * @enum {string}
+             */
+            question_type: "choice" | "predicate" | "score";
+            /**
+             * Raw Text
+             * @description The provider's text behind the answer, for debugging. Do not parse it: its form differs by engine.
+             * @default
+             */
+            raw_text: string;
+            /**
+             * Refused
+             * @description True when the classifier declined to answer. The call succeeded and may have been billed; `choice`, `probability` and `score` are null.
+             * @default false
+             */
+            refused: boolean;
+            /**
+             * Request Elapsed Ms
+             * @description How long the request was open in the library, in milliseconds: every attempt, fallback and classifier call included.
+             */
+            request_elapsed_ms?: number | null;
+            /**
+             * Request Id
+             * @description The request's id, also in the `X-Request-Id` response header. It is `request_id` in the request's `ai_api_request_cost` event in the cost file and `tag_request_id` on each call's `ai_api_call_cost` event, so keep it beside what the call was for. A caller with a service API key chooses it by sending `X-Request-Id`; otherwise the service makes one.
+             */
+            request_id?: string | null;
+            /**
+             * Request Operation
+             * @description The record's `operation`: the library call that was made, such as `asend_conversation`. Null without a record.
+             */
+            request_operation?: string | null;
+            /**
+             * Request Started At Utc
+             * @description When the library opened the request, ISO 8601 UTC.
+             */
+            request_started_at_utc?: string | null;
+            /**
+             * Score
+             * @description Score questions: the position on the scale from 0 (the first level) to 1 (the last).
+             */
+            score?: number | null;
+            /**
+             * Token Source
+             * @description Where the token counts came from: `provider`, `estimated`, or `none` when the call could not be metered.
+             */
+            token_source: string;
+            /**
+             * Unpriced Calls
+             * @description How many billed calls have an amount the library could not price. Above zero, the request's totals are null.
+             */
+            unpriced_calls?: number | null;
+            usage: components["schemas"]["TokenUsage"];
+            /**
+             * Usd Classifier
+             * @description What the router's classifier calls cost in USD, as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.
+             */
+            usd_classifier?: string | null;
+            /**
+             * Usd Cost
+             * @description What the answering call cost in USD, as a decimal string. "0" for an answer served from the response cache. Null when the model is unpriced or the provider reported nothing to price.
+             */
+            usd_cost?: string | null;
+            /**
+             * Usd Saved
+             * @description On a cache hit, what the original call cost in USD.
+             */
+            usd_saved?: string | null;
+            /**
+             * Usd Total
+             * @description Everything the request spent in USD, as a decimal string: `usd_cost` plus any attempt that was billed and not used. Null when any call was unpriced.
+             */
+            usd_total?: string | null;
+            /**
+             * Usd Wasted
+             * @description What was billed for answers the request did not return, such as an attempt before a fallback, in USD as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.
+             */
+            usd_wasted?: string | null;
+        };
+        /**
+         * ClassifierCapabilitiesResponse
+         * @description What a classification engine and model can answer.
+         */
+        ClassifierCapabilitiesResponse: {
+            /**
+             * Engine
+             * @description The engine described.
+             */
+            engine: string | null;
+            /**
+             * Max Choices
+             * @description The most options one choice question may offer; null for no limit.
+             */
+            max_choices?: number | null;
+            /**
+             * Max Input Chars
+             * @description The characters the engine reads. Longer text is cut to its first two thirds and last third of this many. Null for no cap.
+             */
+            max_input_chars?: number | null;
+            /**
+             * Model
+             * @description The model described.
+             */
+            model: string | null;
+            /** @description The rates a call is priced at, when known. */
+            pricing?: components["schemas"]["ModelPricing"] | null;
+            /**
+             * Supports Choice
+             * @description Answers POST /v1/classify/choice.
+             */
+            supports_choice: boolean;
+            /**
+             * Supports Images
+             * @description Whether the engine reads images beside text. No engine does today, and the classify routes take text only.
+             */
+            supports_images: boolean;
+            /**
+             * Supports Predicate
+             * @description Answers POST /v1/classify/predicate.
+             */
+            supports_predicate: boolean;
+            /**
+             * Supports Score
+             * @description Answers POST /v1/classify/score.
+             */
+            supports_score: boolean;
+        };
+        /**
+         * ClassifyChoiceRequest
+         * @description Pick one of the given options for the text.
+         */
+        ClassifyChoiceRequest: {
+            /**
+             * Cache
+             * @description How this call uses the response cache, where the deployment has it on. `on` (the default) answers an identical request from the cache and stores a new answer. `off` neither reads nor writes: use it for a fresh answer every time. `bypass` skips the lookup and replaces the stored answer. Never sent to the provider. A stream is never cached, whatever this says.
+             */
+            cache?: ("on" | "off" | "bypass") | null;
+            /**
+             * Choices
+             * @description Two or more options with distinct values. An engine can allow fewer than this route does: see `max_choices` on GET /v1/classify/capabilities.
+             */
+            choices: components["schemas"]["ClassificationChoice"][];
+            /**
+             * Engine
+             * @description Classification engine token. `openai-decisions` and `google-gemini-decisions` are the providers' own classifiers and `jev` is TypeSafe's. A completions engine token (`openai`, `openai-responses`, `openai-compatible`, `claude`, `google-gemini`, `bedrock`) classifies through that engine's structured output. Omit it for the deployment's classifier: the `classifier` section of its models document, else `openai-decisions` when it holds an OpenAI key.
+             */
+            engine?: string | null;
+            /**
+             * Instructions
+             * @description Optional guidance on how to choose.
+             */
+            instructions?: string | null;
+            /**
+             * Model
+             * @description Model name; omit to use the engine's default model.
+             */
+            model?: string | null;
+            /**
+             * Purpose
+             * @description What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.
+             * @example summarize_ticket
+             */
+            purpose?: string | null;
+            /**
+             * Request Timeout Seconds
+             * @description Timeout for each provider attempt, in seconds. Must be above 0. Retries and fallbacks each get their own, so the whole request can take longer. On the Bedrock engines it is the read timeout of the AWS connection. Omit it for the provider SDK's own timeout.
+             */
+            request_timeout_seconds?: number | null;
+            /**
+             * Tags
+             * @description Your own data about this call, such as your customer, end-user or project ids, added to every log and cost event it emits as `tag_<name>` fields, so you can filter logs and split spend by it. Send opaque ids, never emails or names: values are logged as sent. At most 20 tags; names are 1 to 64 lowercase letters, digits or underscores; values are strings, numbers or booleans, at most 128 characters as text and not blank. Names the service sets itself are refused, so use your own (`customer_project`, not `project`): team, project, run_id, profile_id, credential_ref, tenant, purpose, a run grant's own tags, and the library's RESERVED_OBSERVABILITY_TAG_KEYS (caller_id, session_id, workflow_id, request_id, service, config_id, config_version, config_env, route_id, route_tier, route_method, router_role, candidate_index, model_pin, classifier_role, guardrail_check, guardrail_flags, speech_session_id). A refused tag is a 400 `invalid_tags` whose `tag` names it. Tags are never sent to the provider and are not part of the cache key.
+             * @example {
+             *       "ab_bucket": "b",
+             *       "attempt": 2,
+             *       "feature": "summaries"
+             *     }
+             */
+            tags?: {
+                [key: string]: string | number | boolean;
+            } | null;
+            /**
+             * Text
+             * @description The input to classify. The engine reads at most `max_input_chars` of it (see GET /v1/classify/capabilities): longer text is cut to its head and tail.
+             */
+            text: string;
+        };
+        /**
+         * ClassifyPredicateRequest
+         * @description Say how likely it is that a condition holds for the text.
+         */
+        ClassifyPredicateRequest: {
+            /**
+             * Cache
+             * @description How this call uses the response cache, where the deployment has it on. `on` (the default) answers an identical request from the cache and stores a new answer. `off` neither reads nor writes: use it for a fresh answer every time. `bypass` skips the lookup and replaces the stored answer. Never sent to the provider. A stream is never cached, whatever this says.
+             */
+            cache?: ("on" | "off" | "bypass") | null;
+            /**
+             * Engine
+             * @description Classification engine token. `openai-decisions` and `google-gemini-decisions` are the providers' own classifiers and `jev` is TypeSafe's. A completions engine token (`openai`, `openai-responses`, `openai-compatible`, `claude`, `google-gemini`, `bedrock`) classifies through that engine's structured output. Omit it for the deployment's classifier: the `classifier` section of its models document, else `openai-decisions` when it holds an OpenAI key.
+             */
+            engine?: string | null;
+            /**
+             * Instructions
+             * @description The condition, as a yes or no question about the text.
+             */
+            instructions: string;
+            /**
+             * Model
+             * @description Model name; omit to use the engine's default model.
+             */
+            model?: string | null;
+            /**
+             * Purpose
+             * @description What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.
+             * @example summarize_ticket
+             */
+            purpose?: string | null;
+            /**
+             * Request Timeout Seconds
+             * @description Timeout for each provider attempt, in seconds. Must be above 0. Retries and fallbacks each get their own, so the whole request can take longer. On the Bedrock engines it is the read timeout of the AWS connection. Omit it for the provider SDK's own timeout.
+             */
+            request_timeout_seconds?: number | null;
+            /**
+             * Tags
+             * @description Your own data about this call, such as your customer, end-user or project ids, added to every log and cost event it emits as `tag_<name>` fields, so you can filter logs and split spend by it. Send opaque ids, never emails or names: values are logged as sent. At most 20 tags; names are 1 to 64 lowercase letters, digits or underscores; values are strings, numbers or booleans, at most 128 characters as text and not blank. Names the service sets itself are refused, so use your own (`customer_project`, not `project`): team, project, run_id, profile_id, credential_ref, tenant, purpose, a run grant's own tags, and the library's RESERVED_OBSERVABILITY_TAG_KEYS (caller_id, session_id, workflow_id, request_id, service, config_id, config_version, config_env, route_id, route_tier, route_method, router_role, candidate_index, model_pin, classifier_role, guardrail_check, guardrail_flags, speech_session_id). A refused tag is a 400 `invalid_tags` whose `tag` names it. Tags are never sent to the provider and are not part of the cache key.
+             * @example {
+             *       "ab_bucket": "b",
+             *       "attempt": 2,
+             *       "feature": "summaries"
+             *     }
+             */
+            tags?: {
+                [key: string]: string | number | boolean;
+            } | null;
+            /**
+             * Text
+             * @description The input to classify. The engine reads at most `max_input_chars` of it (see GET /v1/classify/capabilities): longer text is cut to its head and tail.
+             */
+            text: string;
+        };
+        /**
+         * ClassifyScoreRequest
+         * @description Place the text on an ordered scale.
+         */
+        ClassifyScoreRequest: {
+            /**
+             * Cache
+             * @description How this call uses the response cache, where the deployment has it on. `on` (the default) answers an identical request from the cache and stores a new answer. `off` neither reads nor writes: use it for a fresh answer every time. `bypass` skips the lookup and replaces the stored answer. Never sent to the provider. A stream is never cached, whatever this says.
+             */
+            cache?: ("on" | "off" | "bypass") | null;
+            /**
+             * Engine
+             * @description Classification engine token. `openai-decisions` and `google-gemini-decisions` are the providers' own classifiers and `jev` is TypeSafe's. A completions engine token (`openai`, `openai-responses`, `openai-compatible`, `claude`, `google-gemini`, `bedrock`) classifies through that engine's structured output. Omit it for the deployment's classifier: the `classifier` section of its models document, else `openai-decisions` when it holds an OpenAI key.
+             */
+            engine?: string | null;
+            /**
+             * Instructions
+             * @description Optional guidance on how to rate.
+             */
+            instructions?: string | null;
+            /**
+             * Levels
+             * @description Two or more levels with distinct labels, lowest first.
+             */
+            levels: components["schemas"]["ClassificationLevel"][];
+            /**
+             * Model
+             * @description Model name; omit to use the engine's default model.
+             */
+            model?: string | null;
+            /**
+             * Purpose
+             * @description What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.
+             * @example summarize_ticket
+             */
+            purpose?: string | null;
+            /**
+             * Request Timeout Seconds
+             * @description Timeout for each provider attempt, in seconds. Must be above 0. Retries and fallbacks each get their own, so the whole request can take longer. On the Bedrock engines it is the read timeout of the AWS connection. Omit it for the provider SDK's own timeout.
+             */
+            request_timeout_seconds?: number | null;
+            /**
+             * Tags
+             * @description Your own data about this call, such as your customer, end-user or project ids, added to every log and cost event it emits as `tag_<name>` fields, so you can filter logs and split spend by it. Send opaque ids, never emails or names: values are logged as sent. At most 20 tags; names are 1 to 64 lowercase letters, digits or underscores; values are strings, numbers or booleans, at most 128 characters as text and not blank. Names the service sets itself are refused, so use your own (`customer_project`, not `project`): team, project, run_id, profile_id, credential_ref, tenant, purpose, a run grant's own tags, and the library's RESERVED_OBSERVABILITY_TAG_KEYS (caller_id, session_id, workflow_id, request_id, service, config_id, config_version, config_env, route_id, route_tier, route_method, router_role, candidate_index, model_pin, classifier_role, guardrail_check, guardrail_flags, speech_session_id). A refused tag is a 400 `invalid_tags` whose `tag` names it. Tags are never sent to the provider and are not part of the cache key.
+             * @example {
+             *       "ab_bucket": "b",
+             *       "attempt": 2,
+             *       "feature": "summaries"
+             *     }
+             */
+            tags?: {
+                [key: string]: string | number | boolean;
+            } | null;
+            /**
+             * Text
+             * @description The input to classify. The engine reads at most `max_input_chars` of it (see GET /v1/classify/capabilities): longer text is cut to its head and tail.
+             */
+            text: string;
+        };
         /** CompletionRequest */
         CompletionRequest: {
             /**
@@ -1916,6 +2425,11 @@ export interface components {
              * @description Tools the provider has for the model, each a kind name or an object with options. `capabilities.builtin_tool_specs` from GET /v1/models?engine=<engine>&model=<model> lists the kinds this deployment allows on that model and the options each takes; a kind the deployment denies is a 403 (`builtin_tool_denied`), and one the model lacks or an option it does not list is a 400. Most kinds the provider runs during the call. Shell, text_editor, apply_patch and memory are run by the caller: the turn returns them as `tool_calls` with `builtin_tool` set, and the caller answers them as any tool call; a completion refuses them. MCP and file_search take only a server or store this deployment names. Uses are billed on top of tokens. What a tool reads reaches the model without passing the input guardrails, so a web page can carry instructions aimed at it. Refused (403) on a run grant's turns.
              */
             builtin_tools?: (("web_search" | "web_fetch" | "code_execution" | "file_search" | "image_generation" | "maps" | "mcp" | "tool_search" | "advisor" | "shell" | "text_editor" | "apply_patch" | "memory") | components["schemas"]["BuiltinTool"])[] | null;
+            /**
+             * Cache
+             * @description How this call uses the response cache, where the deployment has it on. `on` (the default) answers an identical request from the cache and stores a new answer. `off` neither reads nor writes: use it for a fresh answer every time. `bypass` skips the lookup and replaces the stored answer. Never sent to the provider. A stream is never cached, whatever this says.
+             */
+            cache?: ("on" | "off" | "bypass") | null;
             /**
              * Engine
              * @description Completions engine token, e.g. 'openai', 'claude', 'google-gemini'. On completions, structured output, and conversation turns, 'auto' lets the difficulty router pick the model: the router of the request's model profile, else the deployment's. `model` is then ignored. With no router configured, 'auto' runs on the configured default model. The response names the model that answered and the tier it was placed in.
@@ -2161,6 +2675,11 @@ export interface components {
              * @description Tools the provider has for the model, each a kind name or an object with options. `capabilities.builtin_tool_specs` from GET /v1/models?engine=<engine>&model=<model> lists the kinds this deployment allows on that model and the options each takes; a kind the deployment denies is a 403 (`builtin_tool_denied`), and one the model lacks or an option it does not list is a 400. Most kinds the provider runs during the call. Shell, text_editor, apply_patch and memory are run by the caller: the turn returns them as `tool_calls` with `builtin_tool` set, and the caller answers them as any tool call; a completion refuses them. MCP and file_search take only a server or store this deployment names. Uses are billed on top of tokens. What a tool reads reaches the model without passing the input guardrails, so a web page can carry instructions aimed at it. Refused (403) on a run grant's turns. A tool shares a turn with `tools` only when its spec has `with_own_tools`; Gemini's tools do not.
              */
             builtin_tools?: (("web_search" | "web_fetch" | "code_execution" | "file_search" | "image_generation" | "maps" | "mcp" | "tool_search" | "advisor" | "shell" | "text_editor" | "apply_patch" | "memory") | components["schemas"]["BuiltinTool"])[] | null;
+            /**
+             * Cache
+             * @description How this call uses the response cache, where the deployment has it on. `on` (the default) answers an identical request from the cache and stores a new answer. `off` neither reads nor writes: use it for a fresh answer every time. `bypass` skips the lookup and replaces the stored answer. Never sent to the provider. A stream is never cached, whatever this says.
+             */
+            cache?: ("on" | "off" | "bypass") | null;
             /**
              * Engine
              * @description Completions engine token, e.g. 'openai', 'claude', 'google-gemini'. Required with an API key. With a grant key, the run grant names the engine and model, and these two fields are ignored. On completions, structured output, and conversation turns, 'auto' lets the difficulty router pick the model: the router of the request's model profile, else the deployment's. `model` is then ignored. With no router configured, 'auto' runs on the configured default model. The response names the model that answered and the tier it was placed in.
@@ -2559,6 +3078,11 @@ export interface components {
         };
         /** EmbeddingsRequest */
         EmbeddingsRequest: {
+            /**
+             * Cache
+             * @description How this call uses the response cache, where the deployment has it on. `on` (the default) answers an identical request from the cache and stores a new answer. `off` neither reads nor writes: use it for a fresh answer every time. `bypass` skips the lookup and replaces the stored answer. Never sent to the provider. A stream is never cached, whatever this says.
+             */
+            cache?: ("on" | "off" | "bypass") | null;
             /**
              * Engine
              * @description Embeddings engine token, e.g. 'openai', 'google-gemini', 'voyage'.
@@ -4023,6 +4547,11 @@ export interface components {
              */
             builtin_tools?: (("web_search" | "web_fetch" | "code_execution" | "file_search" | "image_generation" | "maps" | "mcp" | "tool_search" | "advisor" | "shell" | "text_editor" | "apply_patch" | "memory") | components["schemas"]["BuiltinTool"])[] | null;
             /**
+             * Cache
+             * @description How this call uses the response cache, where the deployment has it on. `on` (the default) answers an identical request from the cache and stores a new answer. `off` neither reads nor writes: use it for a fresh answer every time. `bypass` skips the lookup and replaces the stored answer. Never sent to the provider. A stream is never cached, whatever this says.
+             */
+            cache?: ("on" | "off" | "bypass") | null;
+            /**
              * Engine
              * @description Completions engine token, e.g. 'openai', 'claude', 'google-gemini'. On completions, structured output, and conversation turns, 'auto' lets the difficulty router pick the model: the router of the request's model profile, else the deployment's. `model` is then ignored. With no router configured, 'auto' runs on the configured default model. The response names the model that answered and the tier it was placed in.
              */
@@ -4666,12 +5195,12 @@ export interface components {
         UserTokenRequest: {
             /**
              * Capabilities
-             * @description What the token opens. 'completions' covers completions, structured output, conversation turns, token counts, and OpenAI-compatible chat; 'embeddings' both embeddings routes; 'images', 'videos', and 'speech' their routes and the artifacts they produce; 'speech_to_speech' the live speech-to-speech socket and its capabilities route.
+             * @description What the token opens. 'completions' covers completions, structured output, conversation turns, token counts, and OpenAI-compatible chat; 'embeddings' both embeddings routes; 'classification' the three classify routes and their capabilities route; 'images', 'videos', and 'speech' their routes and the artifacts they produce; 'speech_to_speech' the live speech-to-speech socket and its capabilities route.
              */
-            capabilities?: ("completions" | "embeddings" | "images" | "videos" | "speech" | "speech_to_speech")[];
+            capabilities?: ("completions" | "embeddings" | "classification" | "images" | "videos" | "speech" | "speech_to_speech")[];
             /**
              * Models
-             * @description The completions and embeddings models the token may call: '<engine>' for any of an engine's models, '<engine>:<model>' for one, 'auto' for difficulty routing. Null allows any.
+             * @description The completions, embeddings and classification models the token may call: '<engine>' for any of an engine's models, '<engine>:<model>' for one, 'auto' for difficulty routing. Null allows any.
              */
             models?: string[] | null;
             /**
@@ -5593,6 +6122,355 @@ export interface operations {
             };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    classifier_capabilities_v1_classify_capabilities_get: {
+        parameters: {
+            query?: {
+                /** @description The engine to describe; omit for the deployment's classifier. */
+                engine?: string | null;
+                /** @description A model to describe; omit for the engine's default. */
+                model?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClassifierCapabilitiesResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Failed Dependency */
+            424: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    classify_choice_v1_classify_choice_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClassifyChoiceRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClassificationResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Failed Dependency */
+            424: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    classify_predicate_v1_classify_predicate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClassifyPredicateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClassificationResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Failed Dependency */
+            424: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    classify_score_v1_classify_score_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClassifyScoreRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClassificationResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Failed Dependency */
+            424: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

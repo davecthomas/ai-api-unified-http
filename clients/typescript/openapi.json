@@ -1942,6 +1942,931 @@
         "title": "ChatMessage",
         "type": "object"
       },
+      "ClassificationChoice": {
+        "description": "One option a choice question offers.",
+        "properties": {
+          "description": {
+            "default": "",
+            "description": "What the option means, shown to the classifier.",
+            "maxLength": 2000,
+            "title": "Description",
+            "type": "string"
+          },
+          "value": {
+            "description": "What the answer's `choice` is when this option is picked.",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "ClassificationChoice",
+        "type": "object"
+      },
+      "ClassificationLevel": {
+        "description": "One step on a score question's scale.",
+        "properties": {
+          "description": {
+            "default": "",
+            "description": "What the level means, shown to the classifier.",
+            "maxLength": 2000,
+            "title": "Description",
+            "type": "string"
+          },
+          "label": {
+            "description": "The level's name; the answer's `choice` when it is picked.",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "title": "ClassificationLevel",
+        "type": "object"
+      },
+      "ClassificationResponse": {
+        "description": "What the classifier decided, and what the call cost.",
+        "properties": {
+          "billed_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many of `calls` the provider reported usage for.",
+            "title": "Billed Calls"
+          },
+          "cache_hit": {
+            "default": false,
+            "description": "True when the response cache answered and no provider was called.",
+            "title": "Cache Hit",
+            "type": "boolean"
+          },
+          "calls": {
+            "description": "Every provider call the request made, in order. Empty on a cache hit, which made none.",
+            "items": {
+              "$ref": "#/components/schemas/RequestCall"
+            },
+            "title": "Calls",
+            "type": "array"
+          },
+          "choice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The option picked, or for a score question the level picked. Null for a predicate question and when the classifier refused.",
+            "title": "Choice"
+          },
+          "confidence": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The classifier's confidence in its answer, when it reports one.",
+            "title": "Confidence"
+          },
+          "engine": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The engine that served the call.",
+            "title": "Engine"
+          },
+          "estimated_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many calls were priced from estimated tokens, as a stream closed before the provider reported its usage is.",
+            "title": "Estimated Calls"
+          },
+          "failed_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many of `calls` ended in an error.",
+            "title": "Failed Calls"
+          },
+          "latency_ms": {
+            "description": "How long the provider call took.",
+            "title": "Latency Ms",
+            "type": "number"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The model that served the call.",
+            "title": "Model"
+          },
+          "probabilities": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "number"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The probability of each option or level, when the classifier reports them.",
+            "title": "Probabilities"
+          },
+          "probability": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Predicate questions: the probability that the condition holds.",
+            "title": "Probability"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The vendor whose model answered: openai, anthropic, google, ...",
+            "title": "Provider"
+          },
+          "provider_reported_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The exact model the provider named in the answer, such as the dated version behind an alias. `model` is the one asked for. Null when the provider named none: Bedrock, and every image, video, voice and classification call. Never a copy of `model`, so null means unknown.",
+            "title": "Provider Reported Model"
+          },
+          "provider_response_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The provider's own id for the answer; on Bedrock, the AWS request id. Null when the provider gave none.",
+            "title": "Provider Response Id"
+          },
+          "question_type": {
+            "enum": [
+              "choice",
+              "predicate",
+              "score"
+            ],
+            "title": "Question Type",
+            "type": "string"
+          },
+          "raw_text": {
+            "default": "",
+            "description": "The provider's text behind the answer, for debugging. Do not parse it: its form differs by engine.",
+            "title": "Raw Text",
+            "type": "string"
+          },
+          "refused": {
+            "default": false,
+            "description": "True when the classifier declined to answer. The call succeeded and may have been billed; `choice`, `probability` and `score` are null.",
+            "title": "Refused",
+            "type": "boolean"
+          },
+          "request_elapsed_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long the request was open in the library, in milliseconds: every attempt, fallback and classifier call included.",
+            "title": "Request Elapsed Ms"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The request's id, also in the `X-Request-Id` response header. It is `request_id` in the request's `ai_api_request_cost` event in the cost file and `tag_request_id` on each call's `ai_api_call_cost` event, so keep it beside what the call was for. A caller with a service API key chooses it by sending `X-Request-Id`; otherwise the service makes one.",
+            "title": "Request Id"
+          },
+          "request_operation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The record's `operation`: the library call that was made, such as `asend_conversation`. Null without a record.",
+            "title": "Request Operation"
+          },
+          "request_started_at_utc": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the library opened the request, ISO 8601 UTC.",
+            "title": "Request Started At Utc"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Score questions: the position on the scale from 0 (the first level) to 1 (the last).",
+            "title": "Score"
+          },
+          "token_source": {
+            "description": "Where the token counts came from: `provider`, `estimated`, or `none` when the call could not be metered.",
+            "title": "Token Source",
+            "type": "string"
+          },
+          "unpriced_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many billed calls have an amount the library could not price. Above zero, the request's totals are null.",
+            "title": "Unpriced Calls"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/TokenUsage"
+          },
+          "usd_classifier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the router's classifier calls cost in USD, as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.",
+            "title": "Usd Classifier"
+          },
+          "usd_cost": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the answering call cost in USD, as a decimal string. \"0\" for an answer served from the response cache. Null when the model is unpriced or the provider reported nothing to price.",
+            "title": "Usd Cost"
+          },
+          "usd_saved": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On a cache hit, what the original call cost in USD.",
+            "title": "Usd Saved"
+          },
+          "usd_total": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Everything the request spent in USD, as a decimal string: `usd_cost` plus any attempt that was billed and not used. Null when any call was unpriced.",
+            "title": "Usd Total"
+          },
+          "usd_wasted": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What was billed for answers the request did not return, such as an attempt before a fallback, in USD as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.",
+            "title": "Usd Wasted"
+          }
+        },
+        "required": [
+          "question_type",
+          "usage",
+          "token_source",
+          "latency_ms"
+        ],
+        "title": "ClassificationResponse",
+        "type": "object"
+      },
+      "ClassifierCapabilitiesResponse": {
+        "description": "What a classification engine and model can answer.",
+        "properties": {
+          "engine": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The engine described.",
+            "title": "Engine"
+          },
+          "max_choices": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The most options one choice question may offer; null for no limit.",
+            "title": "Max Choices"
+          },
+          "max_input_chars": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The characters the engine reads. Longer text is cut to its first two thirds and last third of this many. Null for no cap.",
+            "title": "Max Input Chars"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The model described.",
+            "title": "Model"
+          },
+          "pricing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelPricing"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The rates a call is priced at, when known."
+          },
+          "supports_choice": {
+            "description": "Answers POST /v1/classify/choice.",
+            "title": "Supports Choice",
+            "type": "boolean"
+          },
+          "supports_images": {
+            "description": "Whether the engine reads images beside text. No engine does today, and the classify routes take text only.",
+            "title": "Supports Images",
+            "type": "boolean"
+          },
+          "supports_predicate": {
+            "description": "Answers POST /v1/classify/predicate.",
+            "title": "Supports Predicate",
+            "type": "boolean"
+          },
+          "supports_score": {
+            "description": "Answers POST /v1/classify/score.",
+            "title": "Supports Score",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "engine",
+          "model",
+          "supports_choice",
+          "supports_predicate",
+          "supports_score",
+          "supports_images"
+        ],
+        "title": "ClassifierCapabilitiesResponse",
+        "type": "object"
+      },
+      "ClassifyChoiceRequest": {
+        "description": "Pick one of the given options for the text.",
+        "properties": {
+          "cache": {
+            "anyOf": [
+              {
+                "enum": [
+                  "on",
+                  "off",
+                  "bypass"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How this call uses the response cache, where the deployment has it on. `on` (the default) answers an identical request from the cache and stores a new answer. `off` neither reads nor writes: use it for a fresh answer every time. `bypass` skips the lookup and replaces the stored answer. Never sent to the provider. A stream is never cached, whatever this says.",
+            "title": "Cache"
+          },
+          "choices": {
+            "description": "Two or more options with distinct values. An engine can allow fewer than this route does: see `max_choices` on GET /v1/classify/capabilities.",
+            "items": {
+              "$ref": "#/components/schemas/ClassificationChoice"
+            },
+            "maxItems": 200,
+            "minItems": 2,
+            "title": "Choices",
+            "type": "array"
+          },
+          "engine": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Classification engine token. `openai-decisions` and `google-gemini-decisions` are the providers' own classifiers and `jev` is TypeSafe's. A completions engine token (`openai`, `openai-responses`, `openai-compatible`, `claude`, `google-gemini`, `bedrock`) classifies through that engine's structured output. Omit it for the deployment's classifier: the `classifier` section of its models document, else `openai-decisions` when it holds an OpenAI key.",
+            "title": "Engine"
+          },
+          "instructions": {
+            "anyOf": [
+              {
+                "maxLength": 50000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional guidance on how to choose.",
+            "title": "Instructions"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Model name; omit to use the engine's default model.",
+            "title": "Model"
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.",
+            "examples": [
+              "summarize_ticket"
+            ],
+            "title": "Purpose"
+          },
+          "request_timeout_seconds": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Timeout for each provider attempt, in seconds. Must be above 0. Retries and fallbacks each get their own, so the whole request can take longer. On the Bedrock engines it is the read timeout of the AWS connection. Omit it for the provider SDK's own timeout.",
+            "title": "Request Timeout Seconds"
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "maxLength": 128,
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "maxProperties": 20,
+                "propertyNames": {
+                  "pattern": "^[a-z0-9_]{1,64}$"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Your own data about this call, such as your customer, end-user or project ids, added to every log and cost event it emits as `tag_<name>` fields, so you can filter logs and split spend by it. Send opaque ids, never emails or names: values are logged as sent. At most 20 tags; names are 1 to 64 lowercase letters, digits or underscores; values are strings, numbers or booleans, at most 128 characters as text and not blank. Names the service sets itself are refused, so use your own (`customer_project`, not `project`): team, project, run_id, profile_id, credential_ref, tenant, purpose, a run grant's own tags, and the library's RESERVED_OBSERVABILITY_TAG_KEYS (caller_id, session_id, workflow_id, request_id, service, config_id, config_version, config_env, route_id, route_tier, route_method, router_role, candidate_index, model_pin, classifier_role, guardrail_check, guardrail_flags, speech_session_id). A refused tag is a 400 `invalid_tags` whose `tag` names it. Tags are never sent to the provider and are not part of the cache key.",
+            "examples": [
+              {
+                "ab_bucket": "b",
+                "attempt": 2,
+                "feature": "summaries"
+              }
+            ],
+            "title": "Tags"
+          },
+          "text": {
+            "description": "The input to classify. The engine reads at most `max_input_chars` of it (see GET /v1/classify/capabilities): longer text is cut to its head and tail.",
+            "maxLength": 200000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "choices"
+        ],
+        "title": "ClassifyChoiceRequest",
+        "type": "object"
+      },
+      "ClassifyPredicateRequest": {
+        "description": "Say how likely it is that a condition holds for the text.",
+        "properties": {
+          "cache": {
+            "anyOf": [
+              {
+                "enum": [
+                  "on",
+                  "off",
+                  "bypass"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How this call uses the response cache, where the deployment has it on. `on` (the default) answers an identical request from the cache and stores a new answer. `off` neither reads nor writes: use it for a fresh answer every time. `bypass` skips the lookup and replaces the stored answer. Never sent to the provider. A stream is never cached, whatever this says.",
+            "title": "Cache"
+          },
+          "engine": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Classification engine token. `openai-decisions` and `google-gemini-decisions` are the providers' own classifiers and `jev` is TypeSafe's. A completions engine token (`openai`, `openai-responses`, `openai-compatible`, `claude`, `google-gemini`, `bedrock`) classifies through that engine's structured output. Omit it for the deployment's classifier: the `classifier` section of its models document, else `openai-decisions` when it holds an OpenAI key.",
+            "title": "Engine"
+          },
+          "instructions": {
+            "description": "The condition, as a yes or no question about the text.",
+            "maxLength": 50000,
+            "minLength": 1,
+            "title": "Instructions",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Model name; omit to use the engine's default model.",
+            "title": "Model"
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.",
+            "examples": [
+              "summarize_ticket"
+            ],
+            "title": "Purpose"
+          },
+          "request_timeout_seconds": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Timeout for each provider attempt, in seconds. Must be above 0. Retries and fallbacks each get their own, so the whole request can take longer. On the Bedrock engines it is the read timeout of the AWS connection. Omit it for the provider SDK's own timeout.",
+            "title": "Request Timeout Seconds"
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "maxLength": 128,
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "maxProperties": 20,
+                "propertyNames": {
+                  "pattern": "^[a-z0-9_]{1,64}$"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Your own data about this call, such as your customer, end-user or project ids, added to every log and cost event it emits as `tag_<name>` fields, so you can filter logs and split spend by it. Send opaque ids, never emails or names: values are logged as sent. At most 20 tags; names are 1 to 64 lowercase letters, digits or underscores; values are strings, numbers or booleans, at most 128 characters as text and not blank. Names the service sets itself are refused, so use your own (`customer_project`, not `project`): team, project, run_id, profile_id, credential_ref, tenant, purpose, a run grant's own tags, and the library's RESERVED_OBSERVABILITY_TAG_KEYS (caller_id, session_id, workflow_id, request_id, service, config_id, config_version, config_env, route_id, route_tier, route_method, router_role, candidate_index, model_pin, classifier_role, guardrail_check, guardrail_flags, speech_session_id). A refused tag is a 400 `invalid_tags` whose `tag` names it. Tags are never sent to the provider and are not part of the cache key.",
+            "examples": [
+              {
+                "ab_bucket": "b",
+                "attempt": 2,
+                "feature": "summaries"
+              }
+            ],
+            "title": "Tags"
+          },
+          "text": {
+            "description": "The input to classify. The engine reads at most `max_input_chars` of it (see GET /v1/classify/capabilities): longer text is cut to its head and tail.",
+            "maxLength": 200000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "instructions"
+        ],
+        "title": "ClassifyPredicateRequest",
+        "type": "object"
+      },
+      "ClassifyScoreRequest": {
+        "description": "Place the text on an ordered scale.",
+        "properties": {
+          "cache": {
+            "anyOf": [
+              {
+                "enum": [
+                  "on",
+                  "off",
+                  "bypass"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How this call uses the response cache, where the deployment has it on. `on` (the default) answers an identical request from the cache and stores a new answer. `off` neither reads nor writes: use it for a fresh answer every time. `bypass` skips the lookup and replaces the stored answer. Never sent to the provider. A stream is never cached, whatever this says.",
+            "title": "Cache"
+          },
+          "engine": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Classification engine token. `openai-decisions` and `google-gemini-decisions` are the providers' own classifiers and `jev` is TypeSafe's. A completions engine token (`openai`, `openai-responses`, `openai-compatible`, `claude`, `google-gemini`, `bedrock`) classifies through that engine's structured output. Omit it for the deployment's classifier: the `classifier` section of its models document, else `openai-decisions` when it holds an OpenAI key.",
+            "title": "Engine"
+          },
+          "instructions": {
+            "anyOf": [
+              {
+                "maxLength": 50000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional guidance on how to rate.",
+            "title": "Instructions"
+          },
+          "levels": {
+            "description": "Two or more levels with distinct labels, lowest first.",
+            "items": {
+              "$ref": "#/components/schemas/ClassificationLevel"
+            },
+            "maxItems": 200,
+            "minItems": 2,
+            "title": "Levels",
+            "type": "array"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Model name; omit to use the engine's default model.",
+            "title": "Model"
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.",
+            "examples": [
+              "summarize_ticket"
+            ],
+            "title": "Purpose"
+          },
+          "request_timeout_seconds": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Timeout for each provider attempt, in seconds. Must be above 0. Retries and fallbacks each get their own, so the whole request can take longer. On the Bedrock engines it is the read timeout of the AWS connection. Omit it for the provider SDK's own timeout.",
+            "title": "Request Timeout Seconds"
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "maxLength": 128,
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "maxProperties": 20,
+                "propertyNames": {
+                  "pattern": "^[a-z0-9_]{1,64}$"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Your own data about this call, such as your customer, end-user or project ids, added to every log and cost event it emits as `tag_<name>` fields, so you can filter logs and split spend by it. Send opaque ids, never emails or names: values are logged as sent. At most 20 tags; names are 1 to 64 lowercase letters, digits or underscores; values are strings, numbers or booleans, at most 128 characters as text and not blank. Names the service sets itself are refused, so use your own (`customer_project`, not `project`): team, project, run_id, profile_id, credential_ref, tenant, purpose, a run grant's own tags, and the library's RESERVED_OBSERVABILITY_TAG_KEYS (caller_id, session_id, workflow_id, request_id, service, config_id, config_version, config_env, route_id, route_tier, route_method, router_role, candidate_index, model_pin, classifier_role, guardrail_check, guardrail_flags, speech_session_id). A refused tag is a 400 `invalid_tags` whose `tag` names it. Tags are never sent to the provider and are not part of the cache key.",
+            "examples": [
+              {
+                "ab_bucket": "b",
+                "attempt": 2,
+                "feature": "summaries"
+              }
+            ],
+            "title": "Tags"
+          },
+          "text": {
+            "description": "The input to classify. The engine reads at most `max_input_chars` of it (see GET /v1/classify/capabilities): longer text is cut to its head and tail.",
+            "maxLength": 200000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "levels"
+        ],
+        "title": "ClassifyScoreRequest",
+        "type": "object"
+      },
       "CompletionRequest": {
         "properties": {
           "attachments": {
@@ -1997,6 +2922,23 @@
             ],
             "description": "Tools the provider has for the model, each a kind name or an object with options. `capabilities.builtin_tool_specs` from GET /v1/models?engine=<engine>&model=<model> lists the kinds this deployment allows on that model and the options each takes; a kind the deployment denies is a 403 (`builtin_tool_denied`), and one the model lacks or an option it does not list is a 400. Most kinds the provider runs during the call. Shell, text_editor, apply_patch and memory are run by the caller: the turn returns them as `tool_calls` with `builtin_tool` set, and the caller answers them as any tool call; a completion refuses them. MCP and file_search take only a server or store this deployment names. Uses are billed on top of tokens. What a tool reads reaches the model without passing the input guardrails, so a web page can carry instructions aimed at it. Refused (403) on a run grant's turns.",
             "title": "Builtin Tools"
+          },
+          "cache": {
+            "anyOf": [
+              {
+                "enum": [
+                  "on",
+                  "off",
+                  "bypass"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How this call uses the response cache, where the deployment has it on. `on` (the default) answers an identical request from the cache and stores a new answer. `off` neither reads nor writes: use it for a fresh answer every time. `bypass` skips the lookup and replaces the stored answer. Never sent to the provider. A stream is never cached, whatever this says.",
+            "title": "Cache"
           },
           "engine": {
             "description": "Completions engine token, e.g. 'openai', 'claude', 'google-gemini'. On completions, structured output, and conversation turns, 'auto' lets the difficulty router pick the model: the router of the request's model profile, else the deployment's. `model` is then ignored. With no router configured, 'auto' runs on the configured default model. The response names the model that answered and the tier it was placed in.",
@@ -2566,6 +3508,23 @@
             ],
             "description": "Tools the provider has for the model, each a kind name or an object with options. `capabilities.builtin_tool_specs` from GET /v1/models?engine=<engine>&model=<model> lists the kinds this deployment allows on that model and the options each takes; a kind the deployment denies is a 403 (`builtin_tool_denied`), and one the model lacks or an option it does not list is a 400. Most kinds the provider runs during the call. Shell, text_editor, apply_patch and memory are run by the caller: the turn returns them as `tool_calls` with `builtin_tool` set, and the caller answers them as any tool call; a completion refuses them. MCP and file_search take only a server or store this deployment names. Uses are billed on top of tokens. What a tool reads reaches the model without passing the input guardrails, so a web page can carry instructions aimed at it. Refused (403) on a run grant's turns. A tool shares a turn with `tools` only when its spec has `with_own_tools`; Gemini's tools do not.",
             "title": "Builtin Tools"
+          },
+          "cache": {
+            "anyOf": [
+              {
+                "enum": [
+                  "on",
+                  "off",
+                  "bypass"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How this call uses the response cache, where the deployment has it on. `on` (the default) answers an identical request from the cache and stores a new answer. `off` neither reads nor writes: use it for a fresh answer every time. `bypass` skips the lookup and replaces the stored answer. Never sent to the provider. A stream is never cached, whatever this says.",
+            "title": "Cache"
           },
           "engine": {
             "anyOf": [
@@ -3462,6 +4421,23 @@
       },
       "EmbeddingsRequest": {
         "properties": {
+          "cache": {
+            "anyOf": [
+              {
+                "enum": [
+                  "on",
+                  "off",
+                  "bypass"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How this call uses the response cache, where the deployment has it on. `on` (the default) answers an identical request from the cache and stores a new answer. `off` neither reads nor writes: use it for a fresh answer every time. `bypass` skips the lookup and replaces the stored answer. Never sent to the provider. A stream is never cached, whatever this says.",
+            "title": "Cache"
+          },
           "engine": {
             "description": "Embeddings engine token, e.g. 'openai', 'google-gemini', 'voyage'.",
             "title": "Engine",
@@ -6715,6 +7691,23 @@
             "description": "Not taken here, and a request that sets it is a 400: the library runs no built-in tool on a structured call. Search with /v1/completions or /v1/conversations/turn, then pass the answer here. Accepted as a field so it is refused, not silently ignored.",
             "title": "Builtin Tools"
           },
+          "cache": {
+            "anyOf": [
+              {
+                "enum": [
+                  "on",
+                  "off",
+                  "bypass"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How this call uses the response cache, where the deployment has it on. `on` (the default) answers an identical request from the cache and stores a new answer. `off` neither reads nor writes: use it for a fresh answer every time. `bypass` skips the lookup and replaces the stored answer. Never sent to the provider. A stream is never cached, whatever this says.",
+            "title": "Cache"
+          },
           "engine": {
             "description": "Completions engine token, e.g. 'openai', 'claude', 'google-gemini'. On completions, structured output, and conversation turns, 'auto' lets the difficulty router pick the model: the router of the request's model profile, else the deployment's. `model` is then ignored. With no router configured, 'auto' runs on the configured default model. The response names the model that answered and the tier it was placed in.",
             "title": "Engine",
@@ -8217,11 +9210,12 @@
         "description": "Mint a short-lived token for one end user, to hand to a browser.",
         "properties": {
           "capabilities": {
-            "description": "What the token opens. 'completions' covers completions, structured output, conversation turns, token counts, and OpenAI-compatible chat; 'embeddings' both embeddings routes; 'images', 'videos', and 'speech' their routes and the artifacts they produce; 'speech_to_speech' the live speech-to-speech socket and its capabilities route.",
+            "description": "What the token opens. 'completions' covers completions, structured output, conversation turns, token counts, and OpenAI-compatible chat; 'embeddings' both embeddings routes; 'classification' the three classify routes and their capabilities route; 'images', 'videos', and 'speech' their routes and the artifacts they produce; 'speech_to_speech' the live speech-to-speech socket and its capabilities route.",
             "items": {
               "enum": [
                 "completions",
                 "embeddings",
+                "classification",
                 "images",
                 "videos",
                 "speech",
@@ -8246,7 +9240,7 @@
                 "type": "null"
               }
             ],
-            "description": "The completions and embeddings models the token may call: '<engine>' for any of an engine's models, '<engine>:<model>' for one, 'auto' for difficulty routing. Null allows any.",
+            "description": "The completions, embeddings and classification models the token may call: '<engine>' for any of an engine's models, '<engine>:<model>' for one, 'auto' for difficulty routing. Null allows any.",
             "title": "Models"
           },
           "profile_id": {
@@ -9773,6 +10767,444 @@
           }
         },
         "summary": "Every engine and model the library supports, with lifecycle and prices"
+      }
+    },
+    "/v1/classify/capabilities": {
+      "get": {
+        "description": "Report which questions an engine answers and how much text it reads.\n\nNo provider is asked a question, so nothing is spent.",
+        "operationId": "classifier_capabilities_v1_classify_capabilities_get",
+        "parameters": [
+          {
+            "description": "The engine to describe; omit for the deployment's classifier.",
+            "in": "query",
+            "name": "engine",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The engine to describe; omit for the deployment's classifier.",
+              "title": "Engine"
+            }
+          },
+          {
+            "description": "A model to describe; omit for the engine's default.",
+            "in": "query",
+            "name": "model",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A model to describe; omit for the engine's default.",
+              "title": "Model"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClassifierCapabilitiesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "424": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Failed Dependency"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "What a classification engine and model can answer",
+        "tags": [
+          "classification"
+        ]
+      }
+    },
+    "/v1/classify/choice": {
+      "post": {
+        "description": "Pick one of the caller's options for the text.\n\nReturns:\n    ClassificationResponse: `choice` is the picked option's `value`, or\n        null with `refused` true.",
+        "operationId": "classify_choice_v1_classify_choice_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClassifyChoiceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClassificationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "424": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Failed Dependency"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Pick one of the given options for a text",
+        "tags": [
+          "classification"
+        ]
+      }
+    },
+    "/v1/classify/predicate": {
+      "post": {
+        "description": "Report the probability that a condition holds for the text.\n\nReturns:\n    ClassificationResponse: `probability` is set, or `refused` is true.",
+        "operationId": "classify_predicate_v1_classify_predicate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClassifyPredicateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClassificationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "424": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Failed Dependency"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Say how likely a condition is to hold for a text",
+        "tags": [
+          "classification"
+        ]
+      }
+    },
+    "/v1/classify/score": {
+      "post": {
+        "description": "Place the text on the caller's scale.\n\nReturns:\n    ClassificationResponse: `score` is the position from 0 to 1 and\n        `choice` the level's label, or `refused` is true.",
+        "operationId": "classify_score_v1_classify_score_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClassifyScoreRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClassificationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "424": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Failed Dependency"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Place a text on an ordered scale",
+        "tags": [
+          "classification"
+        ]
       }
     },
     "/v1/completions": {

@@ -403,7 +403,7 @@ settings other than `credential_ref`, `completions.retry_policy` and
   `POST /v1/route`, from 1.41.0 `POST /v1/transcriptions` and
   `GET /v1/transcriptions/engines`, and from 1.42.0
   `GET /v1/speech-to-speech/capabilities` and the `WS /v1/speech-to-speech`
-  upgrade. The profile's
+  upgrade, and from 3.6.0 the four `/v1/classify/` routes. The profile's
   current version is used. On any other endpoint, batches included, the
   header answers 400 `model_profile_not_supported`, since the call would run
   on the service's own keys.
@@ -601,16 +601,19 @@ The service enforces what the token says, whatever the browser sends:
   the user, so another user of the same application cannot fetch them.
 - **The capabilities.** `completions` opens completions, structured output,
   conversation turns, token counts, and OpenAI-compatible chat; `embeddings`
-  both embeddings routes; `images`, `videos`, and `speech` their routes and the
-  artifacts they produce; `speech_to_speech` the
+  both embeddings routes; `classification` (3.6.0) the
+  [classify routes](#classification); `images`, `videos`, and `speech` their
+  routes and the artifacts they produce; `speech_to_speech` the
   [speech-to-speech socket](#speech-to-speech) and its capabilities. Anything
   else, minting tokens and run grants
   included, answers 403. `GET /openai/v1/models` is always open.
 - **The models.** `models` lists `<engine>` for any of an engine's models,
   `<engine>:<model>` for one, and `auto` for
-  [difficulty routing](#difficulty-routing). A completions or embeddings call
-  outside the list answers 403. A request that leaves `model` out needs the
-  bare engine. Omit `models` to allow any. A call made with a token that has
+  [difficulty routing](#difficulty-routing). A completions, embeddings or
+  classification call outside the list answers 403. A request that leaves
+  `model` out needs the bare engine. A classification call may leave `engine`
+  out, but not with a token that has a list: it answers 403 until the request
+  names its engine. Omit `models` to allow any. A call made with a token that has
   a `models` list never moves to a [fallback model](#model-fallback) (3.0.0):
   the service checked the list against the model the request named.
 - **The profile.** `profile_id` names one of the key's model profiles, which
@@ -793,10 +796,23 @@ The shipped profile turns on the library's response cache (library 3.23.0):
 an identical request returns the stored answer without reaching the router
 or the provider, for completions, structured output, conversations,
 embeddings, and classifications, an hour for generated text and a day for
-embeddings and classifications. Streaming is never cached. A caller that
-wants a fresh answer each time passes `"cache": "off"` in `provider_options`
-(conversations and structured output); the other values are `"on"` and
-`"bypass"`. The library README, "Response caching", has the key rules.
+embeddings and classifications. Streaming is never cached. The library
+README, "Response caching", has the key rules.
+
+From 3.6.0 a request chooses how it uses the cache with `cache`, on
+`/v1/completions`, `/v1/structured`, `/v1/conversations/turn`,
+`/v1/embeddings` and the `/v1/classify/` routes:
+
+| `cache` | Reads a stored answer | Stores the new answer |
+| --- | --- | --- |
+| `"on"` (the default) | yes | yes |
+| `"off"` | no | no |
+| `"bypass"` | no | yes, replacing the stored one |
+
+Use `"off"` for a fresh answer every time, such as a second opinion on the
+same prompt. The option is never sent to the provider and is not part of the
+cache key. Before 3.6.0 this section told callers to send it in
+`provider_options`, which no request accepted.
 
 The cache is in memory and per worker, like the rate limiter: each worker
 fills its own, so a request can miss on one worker after hitting on another.
@@ -1118,6 +1134,10 @@ standard runners on public repositories.
 | GET | `/v1/model-profiles/{profile_id}` | A model profile and its document |
 | DELETE | `/v1/model-profiles/{profile_id}` | Delete a model profile |
 | POST | `/v1/embeddings` | Embedding vectors |
+| POST | `/v1/classify/choice` | Pick one of the given options for a text |
+| POST | `/v1/classify/predicate` | How likely a condition is to hold for a text |
+| POST | `/v1/classify/score` | Place a text on an ordered scale |
+| GET | `/v1/classify/capabilities?engine=&model=` | Which questions a classification engine answers |
 | POST | `/v1/tokens/count` | Provider-side token count |
 | GET | `/v1/models?engine=` | Model catalog: lifecycle and pricing |
 | GET | `/v1/catalog` | Every engine and model the library supports |
@@ -1492,13 +1512,13 @@ on the grant.
 | Answer | Carries |
 |---|---|
 | `/v1/completions`, `/v1/structured`, `/v1/conversations/turn`, and the `done` event of their streams | the id, which model answered, `calls`, `usd_cost`, `usd_total`, `usd_wasted`, `usd_classifier` |
-| `/v1/embeddings`, `/v1/images`, `/v1/speech`, `/v1/transcriptions` | the same, with `usd_cost` and `usd_total` from the library's record |
+| `/v1/embeddings`, `/v1/classify/*`, `/v1/images`, `/v1/speech`, `/v1/transcriptions` | the same, with `usd_cost` and `usd_total` from the library's record |
 | `/v1/videos` and `/v1/videos/{id}` | the same, for the job; the cost fills in as the job's calls finish |
 | `/v1/route` | the id and the classifier's `calls`; no model answers |
 | `/v1/tokens/count`, `/v1/batches` and its status and results | the id |
 | An error body | the id |
 
-**Cost where there is no token usage.** Embeddings, images, speech,
+**Cost on the other routes.** Embeddings, classification, images, speech,
 transcription and video return `usd_cost` (the answering call) and
 `usd_total` (everything the request spent) from 3.6.0. The amounts are the
 library's own, from its record; the service prices nothing here. Both are
@@ -1812,6 +1832,85 @@ Gemini takes a task type instead, set for the whole deployment with
 `RETRIEVAL_DOCUMENT`. Unset, the request carries none. It changes the vectors
 on gemini-embedding-001, so set it only when the stored index was built with
 the same task type; gemini-embedding-2 ignores it.
+
+### Classification
+
+From 3.6.0 three routes answer a narrow question about one text, through the
+library's classifiers. They cost less than asking a chat model the same
+thing, and the answer is always one of the options you gave.
+
+```bash
+# Pick one of your options.
+curl -X POST "$BASE/v1/classify/choice" -H "Authorization: Bearer $KEY" \
+  -H 'content-type: application/json' \
+  -d '{"text": "I was charged twice this month",
+       "choices": [{"value": "billing", "description": "An invoice or a charge."},
+                   {"value": "outage", "description": "Something is down."}],
+       "instructions": "Pick the support queue."}'
+# -> {"question_type": "choice", "choice": "billing", "confidence": 0.97,
+#     "probabilities": {"billing": 0.97, "outage": 0.03}, "refused": false,
+#     "engine": "openai-decisions", "model": "gpt-6-luna",
+#     "usage": {"input_tokens": 61, "output_tokens": 2, ...},
+#     "usd_cost": "0.0000131", "request_id": "...", ...}
+
+# How likely is it that a condition holds?
+curl -X POST "$BASE/v1/classify/predicate" ... \
+  -d '{"text": "refund me now", "instructions": "Is the writer angry?"}'
+# -> {"question_type": "predicate", "probability": 0.86, ...}
+
+# Where on a scale?
+curl -X POST "$BASE/v1/classify/score" ... \
+  -d '{"text": "the whole site is down",
+       "levels": [{"label": "low"}, {"label": "medium"}, {"label": "high"}]}'
+# -> {"question_type": "score", "choice": "high", "score": 1.0, ...}
+```
+
+- **The question.** `choices` takes two or more options with distinct
+  `value`s; `levels` takes two or more with distinct `label`s, lowest first.
+  Each may have a `description`, which the classifier reads. `instructions`
+  is optional guidance on a choice or a score, and is the condition itself
+  on a predicate, where it is required. Each route also takes
+  `request_timeout_seconds`, `tags`, `purpose` and `cache`.
+- **The answer.** `choice` is the picked option's `value`, or the picked
+  level's `label`. `probability` answers a predicate. `score` is the level's
+  position from 0 (the first) to 1 (the last). `confidence` and
+  `probabilities` are there when the engine reports them. `raw_text` is the
+  provider's text behind the answer, for debugging; do not parse it.
+- **A refusal is an answer.** A classifier that declines returns 200 with
+  `refused: true` and nulls. The call was made and may have been billed.
+- **The engine.** `engine` is optional. `openai-decisions` and
+  `google-gemini-decisions` are the providers' own classifiers, and `jev` is
+  TypeSafe's, which answers choice questions only. A completions engine
+  token (`openai`, `openai-responses`, `openai-compatible`, `claude`,
+  `google-gemini`, `bedrock`) classifies through that engine's structured
+  output. With none named, the deployment's classifier answers: the
+  `classifier` section of `config/models.json`, else `openai-decisions` when
+  the deployment holds an OpenAI key. The answer's `engine` and `model` say
+  which one served.
+- **What an engine can answer.** `GET /v1/classify/capabilities?engine=`
+  returns `supports_choice`, `supports_predicate`, `supports_score`,
+  `max_choices`, `max_input_chars` and the engine's `pricing`. It asks no
+  provider anything and costs nothing. A question the engine cannot answer,
+  or more options than it takes, is a 400 naming the reason.
+- **Long text is cut.** An engine reads at most `max_input_chars` (6,000
+  unless the engine says otherwise): the first two thirds and the last third
+  of that many characters. A label rarely needs the middle of a long text,
+  and every character is billed.
+- **Cost and the record.** The answer has `usage`, `usd_cost`, `usd_total`
+  and the [request's record](#the-request-id-and-record-of-an-answer).
+  `token_source` says where the counts came from: `provider`, `estimated`,
+  or `none` when the call could not be metered, in which case the amounts
+  are null.
+- **The response cache** answers an identical question for a day on the
+  shipped profile: `cache_hit: true`, `usd_cost: "0"`, and `usd_saved`. Send
+  `"cache": "off"` to ask again.
+- **Who may call.** A service API key. A user token needs the
+  `classification` capability, and its `models` list is checked against the
+  engine and model named. A run grant key cannot: it opens conversation
+  turns only. The routes take `X-Model-Profile`, and then run on the
+  profile's keys with the profile's `classifier` section as the default.
+- **Text only.** No engine reads images today (`supports_images` is false
+  for all of them), so the routes take none.
 
 ### Images and video
 

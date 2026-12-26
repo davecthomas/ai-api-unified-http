@@ -127,6 +127,25 @@ class TaggedRequest(BaseModel):
     )
 
 
+CacheMode = Literal["on", "off", "bypass"]
+
+
+class CachedRequest(BaseModel):
+    """The `cache` option of a request the response cache can answer."""
+
+    cache: CacheMode | None = Field(
+        default=None,
+        description=(
+            "How this call uses the response cache, where the deployment "
+            "has it on. `on` (the default) answers an identical request "
+            "from the cache and stores a new answer. `off` neither reads "
+            "nor writes: use it for a fresh answer every time. `bypass` "
+            "skips the lookup and replaces the stored answer. Never sent to "
+            "the provider. A stream is never cached, whatever this says."
+        ),
+    )
+
+
 class EngineSelection(BaseModel):
     """Common provider-selection fields accepted by every model-invoking route."""
 
@@ -495,7 +514,7 @@ class BuiltinToolOutcome(BaseModel):
     )
 
 
-class CompletionRequest(EngineSelection, TaggedRequest):
+class CompletionRequest(EngineSelection, TaggedRequest, CachedRequest):
     prompt: str = Field(max_length=MAX_PROMPT_CHARS)
     attachments: list[Attachment] | None = Field(
         default=None,
@@ -534,7 +553,7 @@ class CompletionRequest(EngineSelection, TaggedRequest):
     )
 
 
-class StructuredRequest(EngineSelection, TaggedRequest):
+class StructuredRequest(EngineSelection, TaggedRequest, CachedRequest):
     prompt: str | None = Field(default=None, max_length=MAX_PROMPT_CHARS)
     messages: list[dict[str, Any]] | None = Field(
         default=None, max_length=MAX_CONVERSATION_MESSAGES
@@ -1168,7 +1187,13 @@ class RunGrantRevokeResponse(BaseModel):
 
 
 UserTokenCapability = Literal[
-    "completions", "embeddings", "images", "videos", "speech", "speech_to_speech"
+    "completions",
+    "embeddings",
+    "classification",
+    "images",
+    "videos",
+    "speech",
+    "speech_to_speech",
 ]
 
 
@@ -1190,6 +1215,8 @@ class UserTokenRequest(BaseModel):
             "What the token opens. 'completions' covers completions, "
             "structured output, conversation turns, token counts, and "
             "OpenAI-compatible chat; 'embeddings' both embeddings routes; "
+            "'classification' the three classify routes and their "
+            "capabilities route; "
             "'images', 'videos', and 'speech' their routes and the artifacts "
             "they produce; 'speech_to_speech' the live speech-to-speech "
             "socket and its capabilities route."
@@ -1199,7 +1226,8 @@ class UserTokenRequest(BaseModel):
         default=None,
         max_length=64,
         description=(
-            "The completions and embeddings models the token may call: "
+            "The completions, embeddings and classification models the token "
+            "may call: "
             "'<engine>' for any of an engine's models, '<engine>:<model>' for "
             "one, 'auto' for difficulty routing. Null allows any."
         ),
@@ -1324,7 +1352,7 @@ class ToolSchema(BaseModel):
     strict: bool = False
 
 
-class ConversationTurnRequest(EngineSelection, TaggedRequest):
+class ConversationTurnRequest(EngineSelection, TaggedRequest, CachedRequest):
     engine: str | None = Field(
         default=None,
         description=(
@@ -1403,7 +1431,7 @@ class ConversationTurnRequest(EngineSelection, TaggedRequest):
     )
 
 
-class EmbeddingsRequest(TaggedRequest):
+class EmbeddingsRequest(TaggedRequest, CachedRequest):
     engine: str = Field(
         description="Embeddings engine token, e.g. 'openai', 'google-gemini', 'voyage'."
     )
@@ -2764,3 +2792,222 @@ class RouteResponse(RequestRecord):
         description="What the classifier calls cost, every attempt included."
     )
     config_id: str | None = None
+
+
+# --- Classification ------------------------------------------------------------
+
+MAX_CLASSIFICATION_OPTIONS: Final[int] = 200
+MAX_CLASSIFICATION_LABEL_CHARS: Final[int] = 200
+MAX_CLASSIFICATION_DESCRIPTION_CHARS: Final[int] = 2_000
+
+
+class ClassificationChoice(BaseModel):
+    """One option a choice question offers."""
+
+    value: str = Field(
+        min_length=1,
+        max_length=MAX_CLASSIFICATION_LABEL_CHARS,
+        description="What the answer's `choice` is when this option is picked.",
+    )
+    description: str = Field(
+        default="",
+        max_length=MAX_CLASSIFICATION_DESCRIPTION_CHARS,
+        description="What the option means, shown to the classifier.",
+    )
+
+
+class ClassificationLevel(BaseModel):
+    """One step on a score question's scale."""
+
+    label: str = Field(
+        min_length=1,
+        max_length=MAX_CLASSIFICATION_LABEL_CHARS,
+        description="The level's name; the answer's `choice` when it is picked.",
+    )
+    description: str = Field(
+        default="",
+        max_length=MAX_CLASSIFICATION_DESCRIPTION_CHARS,
+        description="What the level means, shown to the classifier.",
+    )
+
+
+class ClassifyRequest(TaggedRequest, CachedRequest):
+    """What every classification question carries."""
+
+    engine: str | None = Field(
+        default=None,
+        max_length=64,
+        description=(
+            "Classification engine token. `openai-decisions` and "
+            "`google-gemini-decisions` are the providers' own classifiers and "
+            "`jev` is TypeSafe's. A completions engine token (`openai`, "
+            "`openai-responses`, `openai-compatible`, `claude`, "
+            "`google-gemini`, `bedrock`) classifies through that engine's "
+            "structured output. Omit it for the deployment's classifier: the "
+            "`classifier` section of its models document, else "
+            "`openai-decisions` when it holds an OpenAI key."
+        ),
+    )
+    model: str | None = Field(
+        default=None,
+        max_length=200,
+        description="Model name; omit to use the engine's default model.",
+    )
+    text: str = Field(
+        min_length=1,
+        max_length=MAX_PROMPT_CHARS,
+        description=(
+            "The input to classify. The engine reads at most "
+            "`max_input_chars` of it (see GET /v1/classify/capabilities): "
+            "longer text is cut to its head and tail."
+        ),
+    )
+    request_timeout_seconds: float | None = Field(
+        default=None, gt=0, description=REQUEST_TIMEOUT_DESCRIPTION
+    )
+
+
+class ClassifyChoiceRequest(ClassifyRequest):
+    """Pick one of the given options for the text."""
+
+    choices: list[ClassificationChoice] = Field(
+        min_length=2,
+        max_length=MAX_CLASSIFICATION_OPTIONS,
+        description=(
+            "Two or more options with distinct values. An engine can allow "
+            "fewer than this route does: see `max_choices` on GET "
+            "/v1/classify/capabilities."
+        ),
+    )
+    instructions: str | None = Field(
+        default=None,
+        max_length=MAX_SYSTEM_PROMPT_CHARS,
+        description="Optional guidance on how to choose.",
+    )
+
+
+class ClassifyPredicateRequest(ClassifyRequest):
+    """Say how likely it is that a condition holds for the text."""
+
+    instructions: str = Field(
+        min_length=1,
+        max_length=MAX_SYSTEM_PROMPT_CHARS,
+        description="The condition, as a yes or no question about the text.",
+    )
+
+
+class ClassifyScoreRequest(ClassifyRequest):
+    """Place the text on an ordered scale."""
+
+    levels: list[ClassificationLevel] = Field(
+        min_length=2,
+        max_length=MAX_CLASSIFICATION_OPTIONS,
+        description="Two or more levels with distinct labels, lowest first.",
+    )
+    instructions: str | None = Field(
+        default=None,
+        max_length=MAX_SYSTEM_PROMPT_CHARS,
+        description="Optional guidance on how to rate.",
+    )
+
+
+class ClassificationResponse(MediaOutcome):
+    """What the classifier decided, and what the call cost."""
+
+    question_type: Literal["choice", "predicate", "score"]
+    choice: str | None = Field(
+        default=None,
+        description=(
+            "The option picked, or for a score question the level picked. "
+            "Null for a predicate question and when the classifier refused."
+        ),
+    )
+    probability: float | None = Field(
+        default=None,
+        description="Predicate questions: the probability that the condition holds.",
+    )
+    score: float | None = Field(
+        default=None,
+        description=(
+            "Score questions: the position on the scale from 0 (the first "
+            "level) to 1 (the last)."
+        ),
+    )
+    confidence: float | None = Field(
+        default=None,
+        description="The classifier's confidence in its answer, when it reports one.",
+    )
+    probabilities: dict[str, float] | None = Field(
+        default=None,
+        description=(
+            "The probability of each option or level, when the classifier "
+            "reports them."
+        ),
+    )
+    refused: bool = Field(
+        default=False,
+        description=(
+            "True when the classifier declined to answer. The call succeeded "
+            "and may have been billed; `choice`, `probability` and `score` "
+            "are null."
+        ),
+    )
+    raw_text: str = Field(
+        default="",
+        description=(
+            "The provider's text behind the answer, for debugging. Do not "
+            "parse it: its form differs by engine."
+        ),
+    )
+    usage: TokenUsage
+    token_source: str = Field(
+        description=(
+            "Where the token counts came from: `provider`, `estimated`, or "
+            "`none` when the call could not be metered."
+        )
+    )
+    engine: str | None = Field(
+        default=None, description="The engine that served the call."
+    )
+    model: str | None = Field(
+        default=None, description="The model that served the call."
+    )
+    latency_ms: float = Field(description="How long the provider call took.")
+    cache_hit: bool = Field(
+        default=False,
+        description="True when the response cache answered and no provider was called.",
+    )
+    usd_saved: str | None = Field(
+        default=None,
+        description="On a cache hit, what the original call cost in USD.",
+    )
+
+
+class ClassifierCapabilitiesResponse(BaseModel):
+    """What a classification engine and model can answer."""
+
+    engine: str | None = Field(description="The engine described.")
+    model: str | None = Field(description="The model described.")
+    supports_choice: bool = Field(description="Answers POST /v1/classify/choice.")
+    supports_predicate: bool = Field(description="Answers POST /v1/classify/predicate.")
+    supports_score: bool = Field(description="Answers POST /v1/classify/score.")
+    supports_images: bool = Field(
+        description=(
+            "Whether the engine reads images beside text. No engine does "
+            "today, and the classify routes take text only."
+        )
+    )
+    max_choices: int | None = Field(
+        default=None,
+        description="The most options one choice question may offer; null for no limit.",
+    )
+    max_input_chars: int | None = Field(
+        default=None,
+        description=(
+            "The characters the engine reads. Longer text is cut to its "
+            "first two thirds and last third of this many. Null for no cap."
+        ),
+    )
+    pricing: ModelPricing | None = Field(
+        default=None, description="The rates a call is priced at, when known."
+    )

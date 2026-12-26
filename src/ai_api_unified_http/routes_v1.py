@@ -50,6 +50,10 @@ from ai_api_unified import (
 )
 from ai_api_unified.ai_credentials import credential_provider_for_engine
 from ai_api_unified.middleware.observability_runtime import push_observability_tags
+from ai_api_unified.middleware.response_cache import (
+    CACHE_MODE_OVERRIDE,
+    parse_cache_mode,
+)
 from ai_api_unified.pricing import DICT_MODEL_INFO
 from ai_api_unified.voice.ai_voice_factory import FROZENSET_MODEL_NAME_VOICE_ENGINES
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -731,6 +735,25 @@ def _count_or_none(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+def apply_cache_mode(mode: str | None) -> None:
+    """Set a request's response cache option for everything it calls.
+
+    The library reads the option from the context of the call, and its own
+    per-call option wins when one is set. It is set and never reset, as the
+    request's tags are (request_tags.py): the request runs in its own task,
+    whose context ends with it.
+
+    The library's `cache_mode` block sets the same variable. It cannot be
+    entered and left open here: it is a generator, and one nothing holds is
+    closed by the garbage collector, which resets the option at once.
+
+    Args:
+        mode: `on`, `off` or `bypass`, or None to leave the default.
+    """
+    if mode is not None:
+        CACHE_MODE_OVERRIDE.set(parse_cache_mode(mode))
+
+
 def _cache_fields(result: Any) -> dict[str, Any]:
     """The response fields a cache hit changes.
 
@@ -1349,6 +1372,7 @@ async def completions(
             stream when `stream` is true.
     """
     apply_request_tags(request.tags, request.purpose)
+    apply_cache_mode(request.cache)
     require_text_within_limit(request)
     scope: ProfileScope | None = await _profile_scope(
         http_request, request.engine, model=request.model
@@ -1487,6 +1511,7 @@ async def structured(
             is null on any finish reason other than `complete`.
     """
     apply_request_tags(request.tags, request.purpose)
+    apply_cache_mode(request.cache)
     require_text_within_limit(request)
     if request.prompt is None and not request.messages:
         raise HTTPException(
@@ -1588,6 +1613,7 @@ async def conversation_turn(
             must execute, and the token to echo back next turn.
     """
     apply_request_tags(request.tags, request.purpose)
+    apply_cache_mode(request.cache)
     require_text_within_limit(request)
     grant: RunGrant | None = getattr(http_request.state, "run_grant", None)
     engine: str | None = grant.engine if grant is not None else request.engine
@@ -1935,6 +1961,7 @@ async def embeddings(
         EmbeddingsResponse: One vector per input, index-paired to the inputs.
     """
     apply_request_tags(request.tags, request.purpose)
+    apply_cache_mode(request.cache)
     if not request.inputs:
         raise HTTPException(status_code=400, detail="inputs must not be empty.")
 

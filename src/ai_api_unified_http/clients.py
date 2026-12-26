@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 import ai_api_unified
 from ai_api_unified import (
+    AIBaseClassifier,
     AIBaseCompletions,
     AIBaseEmbeddings,
     AIFactory,
@@ -476,7 +477,8 @@ def _get_profile_client(
 
     Args:
         scope: The model profile the call runs under.
-        capability: "completions", "embeddings", "images", "videos",
+        capability: "completions", "embeddings", "classification", "images",
+            "videos",
             "voice", "speech_to_speech", or "speech_to_speech_description";
             part of the pool key.
         engine: The engine, when known before the build. None leaves the
@@ -635,6 +637,62 @@ def get_embeddings_client(
     with _pool_lock:
         client: AIBaseEmbeddings = _embeddings_pool.setdefault(key, built)
     return client
+
+
+def get_classifier_client(
+    engine: str | None = None,
+    model: str | None = None,
+    *,
+    scope: "ProfileScope | None" = None,
+) -> AIBaseClassifier:
+    """Return the pooled classification client for this engine and model.
+
+    Args:
+        engine: Classification engine token, or None for the deployment's:
+            the `classifier` section of its models document, else
+            `openai-decisions` when it holds an OpenAI key.
+        model: Model name, or None for the engine's default.
+        scope: The model profile the call runs under, or None for the
+            service's own keys. Under a profile the engine left out is the
+            profile's `classifier.engine`.
+
+    Returns:
+        AIBaseClassifier: The pooled client, built on first use.
+
+    Raises:
+        ProviderNotConfiguredError: No engine is configured and no OpenAI
+            key is set, or the engine's key is missing.
+        ProfileCredentialError: Under a profile, as for completions.
+    """
+    if scope is not None:
+        return _get_profile_client(
+            scope,
+            "classification",
+            scope.engine_for("classification", engine),
+            model,
+            lambda: AIFactory.get_ai_classifier_client(
+                classifier_engine=engine,
+                model_name=model,
+                config=scope.factory_config,
+                api_keys=scope.api_keys,
+                credential_id=scope.credential_id,
+            ),
+            engine_named=engine is not None,
+            model_named=model is not None,
+        )
+    key: PoolKey = (f"classifier:{engine or 'default'}", model)
+    cached: Any = _media_pool.get(key)
+    if cached is not None:
+        return cached
+
+    built: AIBaseClassifier = _build(
+        AIFactory.get_ai_classifier_client,
+        engine or "classifier",
+        classifier_engine=engine,
+        model_name=model,
+    )
+    with _pool_lock:
+        return _media_pool.setdefault(key, built)
 
 
 def get_images_client(
@@ -1035,6 +1093,7 @@ def _is_build_404(error: BaseException) -> bool:
 _ENGINE_ARGUMENTS: Final[tuple[str, ...]] = (
     "completions_engine",
     "embedding_engine",
+    "classifier_engine",
     "video_engine",
     "speech_to_speech_engine",
 )

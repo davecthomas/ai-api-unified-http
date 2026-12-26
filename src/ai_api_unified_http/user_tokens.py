@@ -78,6 +78,14 @@ CAPABILITY_ROUTES: Final[dict[str, frozenset[tuple[str, str]]]] = {
     "embeddings": frozenset(
         {("POST", "/v1/embeddings"), ("POST", "/openai/v1/embeddings")}
     ),
+    "classification": frozenset(
+        {
+            ("POST", "/v1/classify/choice"),
+            ("POST", "/v1/classify/predicate"),
+            ("POST", "/v1/classify/score"),
+            ("GET", "/v1/classify/capabilities"),
+        }
+    ),
     "images": frozenset({("POST", "/v1/images"), ("GET", "/v1/artifacts/")}),
     "videos": frozenset(
         {("POST", "/v1/videos"), ("GET", "/v1/videos/"), ("GET", "/v1/artifacts/")}

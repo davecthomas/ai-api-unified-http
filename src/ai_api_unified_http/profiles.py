@@ -97,6 +97,10 @@ PROFILE_PATHS: Final[frozenset[str]] = frozenset(
         "/v1/structured",
         "/v1/conversations/turn",
         "/v1/embeddings",
+        "/v1/classify/choice",
+        "/v1/classify/predicate",
+        "/v1/classify/score",
+        "/v1/classify/capabilities",
         "/v1/tokens/count",
         "/v1/images",
         "/v1/videos",
@@ -116,6 +120,7 @@ PROFILE_PATHS: Final[frozenset[str]] = frozenset(
 # The models document section that names each capability's engine.
 _CAPABILITY_SECTIONS: Final[dict[str, str]] = {
     "embeddings": "embeddings",
+    "classification": "classifier",
     "images": "images",
     "videos": "videos",
     "voice": "voice",

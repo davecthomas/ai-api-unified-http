@@ -65,6 +65,7 @@ from .request_limits import (
 from .request_record import REQUEST_ID_HEADER, RequestIdMiddleware
 from .router_guard import verify_router_config
 from .routes_admin import router as admin_router
+from .routes_classify import router as classify_router
 from .routes_costs import router as costs_router
 from .routes_profiles import router as profiles_router
 from .routes_route import router as route_router
@@ -375,6 +376,7 @@ def create_app() -> FastAPI:
     app.include_router(v1_router)
     app.include_router(speech_to_speech_router)
     app.include_router(route_router)
+    app.include_router(classify_router)
     app.include_router(openai_router)
     app.include_router(openai_responses_router)
     app.include_router(run_grants_router)

@@ -72,13 +72,17 @@ def _user_id(raw: str) -> str:
 
 
 def _check_model(entry: str) -> str:
-    """Refuse a model list entry naming no completions or embeddings engine."""
+    """Refuse a model list entry naming no engine a token's call can name.
+
+    Those are the engines of the completions, embeddings and classification
+    routes, the three that check a request against the list.
+    """
     text: str = entry.strip()
     if text.lower() == "auto":
         return "auto"
     engine, _, model = text.partition(":")
     engine = engine.strip().lower()
-    for capability in ("completions", "embeddings"):
+    for capability in ("completions", "embeddings", "classification"):
         try:
             get_ai_provider_spec(capability, engine)
         except AiProviderConfigurationError:
@@ -87,7 +91,8 @@ def _check_model(entry: str) -> str:
     raise HTTPException(
         status_code=400,
         detail=(
-            f"models entry {entry!r} names no completions or embeddings engine. "
+            f"models entry {entry!r} names no completions, embeddings or "
+            "classification engine. "
             "Use '<engine>', '<engine>:<model>', or 'auto'."
         ),
     )
