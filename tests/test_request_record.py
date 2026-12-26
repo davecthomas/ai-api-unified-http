@@ -56,6 +56,7 @@ from video_fake import video_client
 from ai_api_unified_http import artifacts, cost, openai_compat, request_record
 from ai_api_unified_http.app import create_app
 from ai_api_unified_http.auth import AUTH_DISABLED_ENV
+from ai_api_unified_http.fallback import report_outcome_fields
 from ai_api_unified_http.request_record import (
     REQUEST_ID_HEADER,
     adopt_caller_request_id,
@@ -543,6 +544,38 @@ class TestStreamedTurn:
         assert done["request_id"] == "turn-stream-3"
         assert done["provider_reported_model"] == "claude-sonnet-5-6-20261101"
         assert done["provider"] == "anthropic"
+
+    def test_a_resumed_turn_costs_every_part_of_its_answer(self) -> None:
+        # The provider paused the turn and the engine resumed it: one answer,
+        # three calls, each marked served. The first alone is a part of it.
+        def part(usd: str | None, reply: str) -> AIRequestCostLineItem:
+            return AIRequestCostLineItem(
+                call_id=reply,
+                provider="anthropic",
+                provider_engine="claude",
+                model="claude-sonnet-5-6",
+                operation="send_conversation_streaming",
+                provider_response_id=reply,
+                usd_cost=Decimal(usd) if usd is not None else None,
+                served=True,
+            )
+
+        report: AIRequestCostReport = _report(
+            calls=[
+                part("0.004", "msg_1"),
+                part("0.002", "msg_2"),
+                part("0.01", "msg_3"),
+            ]
+        )
+        fields: dict[str, Any] = report_outcome_fields(report)
+        assert Decimal(fields["usd_cost"]) == Decimal("0.016")
+        # The answer is named by the call that finished it.
+        assert fields["provider_response_id"] == "msg_3"
+        # A part with no known cost leaves the whole unknown, not smaller.
+        unknown: AIRequestCostReport = _report(
+            calls=[part("0.004", "msg_1"), part(None, "msg_2")]
+        )
+        assert report_outcome_fields(unknown)["usd_cost"] is None
 
 
 # --- Answers with no token usage --------------------------------------------------

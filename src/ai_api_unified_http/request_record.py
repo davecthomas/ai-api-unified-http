@@ -234,6 +234,21 @@ def _sum(values: Sequence[Any]) -> str | None:
     return str(sum((Decimal(str(value)) for value in values), Decimal(0)))
 
 
+def served_cost(calls: Sequence[Any]) -> str | None:
+    """What the answer cost: every call the library marked served, added.
+
+    A turn the provider paused and the engine resumed is one answer made of
+    several calls, each marked served, so the first or the last of them is
+    only part of the cost.
+
+    Returns:
+        str | None: The amount as a decimal string; None when no call was
+            served, or when one that was has no known cost.
+    """
+    served: list[Any] = [item for item in calls if item.served]
+    return _sum([item.usd_cost for item in served]) if served else None
+
+
 def _call_fields(item: Any) -> dict[str, Any]:
     """One provider call: what the cost event lists, and what it leaves out.
 
@@ -357,10 +372,9 @@ def media_outcome_fields(source: Any) -> dict[str, Any]:
     if reports and not billed:
         # Served from the response cache: no call, and nothing spent.
         return {**fields, "usd_cost": "0", "usd_total": "0"}
-    served: list[Any] = [
-        item for report in billed for item in report.calls if item.served
-    ]
-    cost: str | None = _sum([item.usd_cost for item in served]) if served else None
+    calls: list[Any] = [item for report in billed for item in report.calls]
+    served: bool = any(item.served for item in calls)
+    cost: str | None = served_cost(calls)
     # A total is given only when it is whole: no call the library marked
     # unpriced, and an answering call whose own cost is known. The library
     # totals an unknown amount as zero, which would read as free.

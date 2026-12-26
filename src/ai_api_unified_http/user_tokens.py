@@ -77,7 +77,12 @@ CAPABILITY_ROUTES: Final[dict[str, frozenset[tuple[str, str]]]] = {
         }
     ),
     "embeddings": frozenset(
-        {("POST", "/v1/embeddings"), ("POST", "/openai/v1/embeddings")}
+        {
+            ("POST", "/v1/embeddings"),
+            ("GET", "/v1/embeddings/capabilities"),
+            ("POST", "/v1/embeddings/multimodal"),
+            ("POST", "/openai/v1/embeddings"),
+        }
     ),
     "classification": frozenset(
         {

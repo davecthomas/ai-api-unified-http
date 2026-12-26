@@ -11,7 +11,12 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from ai_api_unified import AIPromptResult, AIRequestCostReport
+from ai_api_unified import (
+    AIPromptResult,
+    AIProviderOrgInfoBase,
+    AIProviderOrgInfoCapability,
+    AIRequestCostReport,
+)
 from ai_api_unified.ai_base import AIBaseCompletions, AICompletionsCapabilitiesBase
 from fastapi.testclient import TestClient
 
@@ -168,3 +173,38 @@ class TestHitOnTheWire:
         assert body["cache_hit"] is True
         assert body["usd_cost"] == "0"
         assert body["usd_saved"] == "0.000035"
+
+
+class TestProviderOrganization:
+    ROUTE: str = "/v1/admin/provider-organization"
+
+    def test_an_admin_reads_the_billed_account(self, admin_client: TestClient) -> None:
+        engine = MagicMock()
+        engine.get_org_info.return_value = AIProviderOrgInfoBase(
+            org_id="org-1", source="response_header"
+        )
+        engine.get_org_info_capability.return_value = AIProviderOrgInfoCapability(
+            supports_org_id=True, requirement="set ANTHROPIC_ADMIN_KEY for org_name"
+        )
+        with patch(
+            "ai_api_unified_http.routes_admin.get_completions_client",
+            return_value=engine,
+        ):
+            response = admin_client.get(self.ROUTE, params={"engine": "claude"})
+        assert response.status_code == 200, response.text
+        assert response.json() == {
+            "engine": "claude",
+            "org_id": "org-1",
+            "org_name": None,
+            "source": "response_header",
+            "requirement": "set ANTHROPIC_ADMIN_KEY for org_name",
+        }
+
+    def test_a_client_key_does_not(
+        self, admin_env: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(auth.API_KEYS_ENV, "app:client-key")
+        refused = TestClient(
+            create_app(), headers={"Authorization": "Bearer client-key"}
+        ).get(self.ROUTE, params={"engine": "claude"})
+        assert refused.status_code in (401, 403), refused.text

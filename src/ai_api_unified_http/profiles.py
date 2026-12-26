@@ -97,6 +97,8 @@ PROFILE_PATHS: Final[frozenset[str]] = frozenset(
         "/v1/structured",
         "/v1/conversations/turn",
         "/v1/embeddings",
+        "/v1/embeddings/capabilities",
+        "/v1/embeddings/multimodal",
         "/v1/classify/choice",
         "/v1/classify/predicate",
         "/v1/classify/score",

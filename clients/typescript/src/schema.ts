@@ -186,6 +186,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/provider-organization": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The provider account an engine's calls are billed to
+         * @description Name the organization, account or project behind the service's own key.
+         *
+         *     The library asks the provider the first time and keeps the answer.
+         *
+         *     Args:
+         *         engine: The completions engine to ask about.
+         *
+         *     Returns:
+         *         ProviderOrganizationResponse: What the engine could find.
+         */
+        get: operations["provider_organization_v1_admin_provider_organization_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/artifacts/{artifact_id}/content": {
         parameters: {
             query?: never;
@@ -585,6 +613,49 @@ export interface paths {
          *         EmbeddingsResponse: One vector per input, index-paired to the inputs.
          */
         post: operations["embeddings_v1_embeddings_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/embeddings/capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What an embeddings model reads and returns
+         * @description Report an embeddings model's inputs, vector sizes and limits.
+         */
+        get: operations["embeddings_capabilities_v1_embeddings_capabilities_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/embeddings/multimodal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * One embedding for text and media together
+         * @description Embed text, images and other media as one input, giving one vector.
+         *
+         *     The vector is in the same space as the model's text embeddings, so a text
+         *     query finds it. The response cache does not hold these.
+         */
+        post: operations["embeddings_multimodal_v1_embeddings_multimodal_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1109,6 +1180,7 @@ export interface paths {
          *             while reporting the true total.
          *         model: Describe this speech model rather than the default; one of
          *             the response's `models`. Its capabilities become `capabilities`.
+         *         engine: Describe this voice engine rather than the deployment's.
          *
          *     Returns:
          *         VoiceCatalogResponse: Voices, models, formats, capabilities, and
@@ -3171,6 +3243,37 @@ export interface components {
             index: number;
         };
         /**
+         * EmbeddingsCapabilitiesResponse
+         * @description What one embeddings model reads, and the sizes it takes and returns.
+         */
+        EmbeddingsCapabilitiesResponse: {
+            /** Default Dimensions */
+            default_dimensions: number;
+            /** Engine */
+            engine: string;
+            /** Max Audio Seconds */
+            max_audio_seconds?: number | null;
+            /** Max Batch Size */
+            max_batch_size?: number | null;
+            /** Max Dimensions */
+            max_dimensions?: number | null;
+            /** Max Images Per Request */
+            max_images_per_request?: number | null;
+            /** Max Input Tokens */
+            max_input_tokens?: number | null;
+            /** Max Video Seconds */
+            max_video_seconds?: number | null;
+            /** Min Dimensions */
+            min_dimensions?: number | null;
+            /** Model */
+            model?: string | null;
+            pricing?: components["schemas"]["ModelPricing"] | null;
+            /** Recommended Dimensions */
+            recommended_dimensions?: number[];
+            /** Supported Data Types */
+            supported_data_types: string[];
+        };
+        /**
          * EmbeddingsCompatRequest
          * @description OpenAI's embeddings request.
          */
@@ -3759,6 +3862,8 @@ export interface components {
          * @description What one completions model can do on this deployment.
          */
         ModelCapabilities: {
+            /** Accepts Conversation Images */
+            accepts_conversation_images?: boolean | null;
             /**
              * Builtin Tool Specs
              * @description Built-in tools the model has and this deployment allows, by kind, for a request's `builtin_tools`. Empty when the deployment allows none (the stock models.json denies all) or the model has none. mcp appears only when the deployment names an MCP server, and file_search only when it names a store for the engine.
@@ -3767,15 +3872,65 @@ export interface components {
                 [key: string]: components["schemas"]["BuiltinToolSpec"];
             };
             /**
+             * Context Window Length
+             * @description The most input and output tokens together.
+             */
+            context_window_length?: number | null;
+            /**
              * File Search Stores
              * @description The file stores a request may name in a file_search entry's `store` on this engine.
              */
             file_search_stores?: string[];
             /**
+             * Implicit Prompt Caching
+             * @description Whether the provider caches prefixes unasked.
+             */
+            implicit_prompt_caching?: boolean | null;
+            /** Knowledge Cutoff Date */
+            knowledge_cutoff_date?: string | null;
+            /**
              * Mcp Servers
              * @description The MCP servers a request may name in an mcp entry's `server`.
              */
             mcp_servers?: string[];
+            /**
+             * Reasoning
+             * @description True for a model that thinks before it answers.
+             */
+            reasoning?: boolean | null;
+            /**
+             * Supported Data Types
+             * @description What it reads: text, image, pdf and the like.
+             */
+            supported_data_types?: string[] | null;
+            /**
+             * Supports Batch
+             * @description Whether /v1/batches works on it.
+             */
+            supports_batch?: boolean | null;
+            /** Supports Data Residency Constraint */
+            supports_data_residency_constraint?: boolean | null;
+            /**
+             * Supports Prompt Cache Hint
+             * @description Whether it acts on a request's `prompt_cache`.
+             */
+            supports_prompt_cache_hint?: boolean | null;
+            /** Supports Streaming */
+            supports_streaming?: boolean | null;
+            /** Supports Structured Output */
+            supports_structured_output?: boolean | null;
+            /**
+             * Supports Token Counting
+             * @description Whether /v1/tokens/count works on it.
+             */
+            supports_token_counting?: boolean | null;
+            /** Supports Tool Use */
+            supports_tool_use?: boolean | null;
+            /**
+             * Thinking Levels
+             * @description The `thinking` levels the model takes exactly; another is moved to the nearest. Without `off`, the model always thinks. Null when it takes none.
+             */
+            thinking_levels?: string[] | null;
         };
         /**
          * ModelInfo
@@ -3918,6 +4073,44 @@ export interface components {
             models: string[];
         };
         /**
+         * MultimodalEmbeddingRequest
+         * @description Text and media to embed together, as one vector.
+         */
+        MultimodalEmbeddingRequest: {
+            /**
+             * Attachments
+             * @description Images, video, audio or PDFs, where the model reads them.
+             */
+            attachments?: components["schemas"]["Attachment"][] | null;
+            /**
+             * Engine
+             * @description An embeddings engine with a model that reads media; 'google-gemini' is the one that has it.
+             */
+            engine: string;
+            /** Model */
+            model?: string | null;
+            /**
+             * Purpose
+             * @description What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.
+             * @example summarize_ticket
+             */
+            purpose?: string | null;
+            /**
+             * Tags
+             * @description Your own data about this call, such as your customer, end-user or project ids, added to every log and cost event it emits as `tag_<name>` fields, so you can filter logs and split spend by it. Send opaque ids, never emails or names: values are logged as sent. At most 20 tags; names are 1 to 64 lowercase letters, digits or underscores; values are strings, numbers or booleans, at most 128 characters as text and not blank. Names the service sets itself are refused, so use your own (`customer_project`, not `project`): team, project, run_id, profile_id, credential_ref, tenant, purpose, a run grant's own tags, and the library's RESERVED_OBSERVABILITY_TAG_KEYS (caller_id, session_id, workflow_id, request_id, service, config_id, config_version, config_env, route_id, route_tier, route_method, router_role, candidate_index, model_pin, classifier_role, guardrail_check, guardrail_flags, speech_session_id). A refused tag is a 400 `invalid_tags` whose `tag` names it. Tags are never sent to the provider and are not part of the cache key.
+             * @example {
+             *       "ab_bucket": "b",
+             *       "attempt": 2,
+             *       "feature": "summaries"
+             *     }
+             */
+            tags?: {
+                [key: string]: string | number | boolean;
+            } | null;
+            /** Text */
+            text?: string | null;
+        };
+        /**
          * PricingUnit
          * @description Canonical billing unit per modality; there is no cross-modal unit.
          * @enum {string}
@@ -3955,6 +4148,28 @@ export interface components {
              * @enum {string}
              */
             retention: "default" | "extended";
+        };
+        /**
+         * ProviderOrganizationResponse
+         * @description The provider account that is billed for an engine's calls.
+         */
+        ProviderOrganizationResponse: {
+            /** Engine */
+            engine: string;
+            /** Org Id */
+            org_id?: string | null;
+            /** Org Name */
+            org_name?: string | null;
+            /**
+             * Requirement
+             * @description What would let the engine say more, if anything.
+             */
+            requirement?: string | null;
+            /**
+             * Source
+             * @description How it was found: `none` when the engine cannot say, else the library's name for the lookup, such as `admin_api`.
+             */
+            source: string;
         };
         /**
          * ReadinessResponse
@@ -4692,6 +4907,11 @@ export interface components {
              * @description Direction for delivery, e.g. 'sound cheerful'. Refused when the model reports no emotion control.
              */
             emotion_prompt?: string | null;
+            /**
+             * Engine
+             * @description The voice engine: `openai`, `google`, `azure` or `elevenlabs`. Omit for the deployment's. It must have credentials here.
+             */
+            engine?: string | null;
             /**
              * Model
              * @description A `models.name` from /v1/voices; omit for `default_model`. A name the engine does not list is refused with a 400, and one the deployment's allow/deny lists refuse with a 403. The azure engine chooses its own model and refuses this field.
@@ -6317,6 +6537,65 @@ export interface operations {
             };
         };
     };
+    provider_organization_v1_admin_provider_organization_get: {
+        parameters: {
+            query: {
+                /** @description A completions engine. */
+                engine: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderOrganizationResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     artifact_content_v1_artifacts__artifact_id__content_get: {
         parameters: {
             query?: never;
@@ -7282,6 +7561,125 @@ export interface operations {
             };
             /** @description Unauthorized */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    embeddings_capabilities_v1_embeddings_capabilities_get: {
+        parameters: {
+            query: {
+                engine: string;
+                model?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmbeddingsCapabilitiesResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    embeddings_multimodal_v1_embeddings_multimodal_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MultimodalEmbeddingRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmbeddingsResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8715,6 +9113,7 @@ export interface operations {
             query?: {
                 locale?: string | null;
                 model?: string | null;
+                engine?: string | null;
             };
             header?: never;
             path?: never;

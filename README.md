@@ -404,12 +404,13 @@ settings other than `credential_ref`, `completions.retry_policy` and
   `POST /v1/route`, from 1.41.0 `POST /v1/transcriptions` and
   `GET /v1/transcriptions/engines`, and from 1.42.0
   `GET /v1/speech-to-speech/capabilities` and the `WS /v1/speech-to-speech`
-  upgrade, and from 3.6.0 the four `/v1/classify/` routes. The profile's
-  current version is used. On any other endpoint, batches included, the
+  upgrade, and from 3.6.0 the four `/v1/classify/` routes,
+  `POST /v1/route/preview`, `POST /v1/embeddings/multimodal` and
+  `GET /v1/embeddings/capabilities`. The profile's current version is used. On any other endpoint, batches included, the
   header answers 400 `model_profile_not_supported`, since the call would run
   on the service's own keys.
-- Images and voice take their engine from the profile's `images.engine` and
-  `voice.engine`, and a video request with no `engine` takes `videos.engine`.
+- Images take their engine from the profile's `images.engine`. Voice takes the
+  request's `engine` (3.6.0), else the profile's `voice.engine`, and a video request with no `engine` takes `videos.engine`.
   With none set, the library's default engine for the capability is used,
   and it still needs a key in the profile. A video job runs to the end on the
   client built for its request; the key is never stored with the job.
@@ -601,8 +602,8 @@ The service enforces what the token says, whatever the browser sends:
   headers are ignored. Images, video, and speech it produces are stored under
   the user, so another user of the same application cannot fetch them.
 - **The capabilities.** `completions` opens completions, structured output,
-  conversation turns, token counts, and OpenAI-compatible chat; `embeddings`
-  both embeddings routes; `classification` (3.6.0) the
+  conversation turns, token counts, route previews (3.6.0), and
+  OpenAI-compatible chat; `embeddings` the embeddings routes; `classification` (3.6.0) the
   [classify routes](#classification); `images`, `videos`, and `speech` their
   routes and the artifacts they produce; `speech_to_speech` the
   [speech-to-speech socket](#speech-to-speech) and its capabilities. Anything
@@ -1135,6 +1136,8 @@ standard runners on public repositories.
 | GET | `/v1/model-profiles/{profile_id}` | A model profile and its document |
 | DELETE | `/v1/model-profiles/{profile_id}` | Delete a model profile |
 | POST | `/v1/embeddings` | Embedding vectors |
+| POST | `/v1/embeddings/multimodal` | One vector for text and media together |
+| GET | `/v1/embeddings/capabilities` | What an embeddings model reads and returns |
 | POST | `/v1/classify/choice` | Pick one of the given options for a text |
 | POST | `/v1/classify/predicate` | How likely a condition is to hold for a text |
 | POST | `/v1/classify/score` | Place a text on an ordered scale |
@@ -1161,6 +1164,7 @@ standard runners on public repositories.
 | WS | `/v1/speech-to-speech` | A live spoken conversation with one model |
 | GET | `/v1/admin/cache` | Response cache counters and entries (admin key) |
 | DELETE | `/v1/admin/cache` | Clear the response cache (admin key) |
+| GET | `/v1/admin/provider-organization` | The provider account an engine bills (admin key) |
 | GET | `/health`, `/healthz` | Liveness and versions |
 | GET | `/readyz` | Readiness: startup finished, Redis reachable |
 | POST | `/v1/user-tokens` | Mint a short-lived token for one end user |
@@ -1898,6 +1902,23 @@ Gemini takes a task type instead, set for the whole deployment with
 on gemini-embedding-001, so set it only when the stored index was built with
 the same task type; gemini-embedding-2 ignores it.
 
+**Media (3.6.0).** `POST /v1/embeddings/multimodal` gives one vector for a
+text, images and other media taken together. `google-gemini` is the engine
+that has a model for it. An attachment is written as on a
+[prompt](#attaching-an-image-or-a-document-to-a-prompt): an artifact id, or
+base64 `data` with its `mime_type`. What the model cannot read is a 400.
+
+```bash
+curl -X POST "$BASE/v1/embeddings/multimodal" -H "Authorization: Bearer $KEY" \
+  -H 'content-type: application/json' -d '{
+    "engine": "google-gemini", "text": "a red bicycle",
+    "attachments": [{"mime_type": "image/png", "data": "<base64>"}]
+  }'
+```
+
+`GET /v1/embeddings/capabilities?engine=<engine>&model=<name>` says what a
+model reads, the vector sizes it makes and its limits.
+
 ### Classification
 
 From 3.6.0 three routes answer a narrow question about one text, through the
@@ -2535,6 +2556,14 @@ and has no emotion control, Google has emotion control and speech to text and
 does not stream. `total_voices` reports the real count even when the list is
 paged, because one engine publishes several thousand.
 
+**Engines.** From 3.6.0 a speech request names its voice engine with `engine`:
+`openai`, `google`, `azure` or `elevenlabs`. `GET /v1/voices?engine=<engine>`
+describes one. Without it the deployment's `voice.engine` speaks, and
+`voice.model` applies to that engine alone. An engine whose key the
+deployment does not hold (`ELEVEN_LABS_API_KEY` for `elevenlabs`,
+`MICROSOFT_COGNITIVE_SERVICES_API_KEY` for `azure`) answers 503
+`provider_not_configured`.
+
 **Models.** From 1.46.0 (ai-api-unified 4.13.0) `models` lists the engine's
 speech models, each with `name`, `display_name`, `description`, `is_default`
 and its own `capabilities`; `default_model` names the one a request without
@@ -2806,6 +2835,12 @@ it is not empty. `capabilities.mcp_servers` and
 `capabilities.file_search_stores` name the MCP servers and file stores a
 request may pick.
 
+From 3.6.0 `capabilities` also says what the library knows of the model: its
+context window, knowledge cutoff, the data types it reads, its `thinking`
+levels, and whether it streams, uses tools, returns structured output, counts
+tokens, batches and caches prompts. A field the library does not state is
+null.
+
 ```bash
 curl "$BASE/v1/models?engine=claude&model=claude-sonnet-5-5" -H "Authorization: Bearer $KEY"
 # {..., "model": "claude-sonnet-5-5",
@@ -2888,6 +2923,25 @@ docker run --rm --network none ghcr.io/davecthomas/ai-api-unified-http:3.6.0 \
 ```
 
 From a checkout, run `poetry run python -m ai_api_unified_http.catalog`.
+
+### What the library has and this service does not pass on
+
+The service offers what ai-api-unified offers. These are the exceptions, each
+with its reason.
+
+| Not offered | Why |
+|---|---|
+| `run_batch`, which waits for a whole batch | It would hold a connection open for hours. Submit, poll and collect instead. |
+| Batches under a model profile | A batch is polled long after it is submitted, and its id does not record which profile's keys it went out on. |
+| A provider's sandbox or container id | Every caller shares the provider account, so one caller's id would open another's files. |
+| `base_url` on a request | The service would send its own provider key to that address. |
+| Other `provider_options` than [the listed ones](#provider-settings) | They can replace the request's own fields, or change how the provider stores and bills the call. |
+| A `pin` outside the router's models | Each one builds a client the service would keep for good. |
+| The router's ratchet | It raises the tier for every later caller, since callers share a router. |
+| Veo's `output_gcs_uri` and `source_video` | Google would open the bucket with this service's identity. |
+| Settings of Amazon Nova and OpenAI Sora | Those models are retired. |
+| `dimensions` on `/v1/embeddings` | The library sets the size per client from its configuration, not per call. |
+| The service's own options on `/openai/v1/` routes | Those take what OpenAI's API takes. Use the `/v1/` route for the rest. |
 
 ### Conversations are stateless
 

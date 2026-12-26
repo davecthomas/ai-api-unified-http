@@ -8,7 +8,10 @@ routes are that place for a deployment of this service: they call the
 library's own inspection API and return what it returns, metadata only,
 never a prompt or an answer.
 
-Two facts shape what the numbers mean:
+`/provider-organization` is here for another reason: it names the provider
+account the deployment pays with, which is the operator's to know.
+
+Two facts shape what the cache's numbers mean:
 
 - **They are per worker.** The default store is in memory, and each worker
   process has its own, so the entries and counters describe the worker
@@ -23,6 +26,8 @@ Two facts shape what the numbers mean:
 from typing import Final
 
 from ai_api_unified import (
+    AIProviderOrgInfoBase,
+    AIProviderOrgInfoCapability,
     response_cache_clear,
     response_cache_entries,
     response_cache_stats,
@@ -30,12 +35,14 @@ from ai_api_unified import (
 from fastapi import APIRouter, Query
 from starlette.concurrency import run_in_threadpool
 
+from .clients import get_completions_client
 from .schemas import (
     CacheClearResponse,
     CacheEntry,
     CacheResponse,
     CacheStats,
     ErrorResponse,
+    ProviderOrganizationResponse,
 )
 
 ADMIN_PREFIX: Final[str] = "/v1/admin"
@@ -98,3 +105,35 @@ async def clear_cache(
     """
     removed: int = await run_in_threadpool(response_cache_clear, operation)
     return CacheClearResponse(removed=removed, operation=operation)
+
+
+@router.get(
+    "/provider-organization",
+    responses={**_ADMIN_RESPONSES, 502: {"model": ErrorResponse}},
+    summary="The provider account an engine's calls are billed to",
+)
+async def provider_organization(
+    engine: str = Query(max_length=64, description="A completions engine."),
+) -> ProviderOrganizationResponse:
+    """Name the organization, account or project behind the service's own key.
+
+    The library asks the provider the first time and keeps the answer.
+
+    Args:
+        engine: The completions engine to ask about.
+
+    Returns:
+        ProviderOrganizationResponse: What the engine could find.
+    """
+    client = await run_in_threadpool(get_completions_client, engine, None)
+    info: AIProviderOrgInfoBase = await run_in_threadpool(client.get_org_info)
+    able: AIProviderOrgInfoCapability = await run_in_threadpool(
+        client.get_org_info_capability
+    )
+    return ProviderOrganizationResponse(
+        engine=engine,
+        org_id=info.org_id,
+        org_name=info.org_name,
+        source=info.source,
+        requirement=able.requirement,
+    )

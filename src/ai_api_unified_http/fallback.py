@@ -38,7 +38,7 @@ from ai_api_unified import (
 from ai_api_unified.thinking import AIThinkingResolution
 from ai_api_unified.util.env_settings import EnvSettings
 
-from .request_record import record_fields
+from .request_record import record_fields, served_cost
 
 # The library's settings keys for the chain and the reasons that move a
 # request. Since library 3.2.0 both live in models.json, as
@@ -229,8 +229,9 @@ def report_outcome_fields(report: AIRequestCostReport | None) -> dict[str, Any]:
     """The tier and cost fields of a stream, read from its cost report.
 
     A stream has no result envelope, so the tier and the cost come from the
-    request cost report that closes it. The answering call's cost is the
-    line item the library marked as served. The report does not carry the
+    request cost report that closes it. The answer's cost is that of every
+    call the library marked as served: a turn the provider paused and the
+    engine resumed has several. The report does not carry the
     thinking level, the classifier's confidence or a model pin, so a stream
     reports none of them. It does carry the request's record: its id, which
     model answered, and its calls.
@@ -243,12 +244,10 @@ def report_outcome_fields(report: AIRequestCostReport | None) -> dict[str, Any]:
             "usd_total": None,
             **record_fields(None),
         }
-    served: Any = next((item for item in report.calls if item.served), None)
-    served_cost: Any = served.usd_cost if served is not None else None
     return {
         "route_tier": _text_or_none(report.served_by_tier),
         "route_method": _text_or_none(report.served_by_method),
-        "usd_cost": str(served_cost) if served_cost is not None else None,
+        "usd_cost": served_cost(report.calls),
         "usd_total": report_total(report),
         **record_fields(report),
     }

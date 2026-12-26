@@ -1551,6 +1551,24 @@ class EmbeddingsRequest(TaggedRequest, CachedRequest):
     )
 
 
+class MultimodalEmbeddingRequest(TaggedRequest):
+    """Text and media to embed together, as one vector."""
+
+    engine: str = Field(
+        description=(
+            "An embeddings engine with a model that reads media; "
+            "'google-gemini' is the one that has it."
+        )
+    )
+    model: str | None = None
+    text: str | None = Field(default=None, max_length=MAX_PROMPT_CHARS)
+    attachments: list[Attachment] | None = Field(
+        default=None,
+        max_length=MAX_ATTACHMENTS,
+        description="Images, video, audio or PDFs, where the model reads them.",
+    )
+
+
 class TokenCountRequest(EngineSelection, TaggedRequest):
     prompt: str = Field(max_length=MAX_PROMPT_CHARS)
     system_prompt: str | None = Field(
@@ -1623,6 +1641,24 @@ class ModelPricing(BaseModel):
     confidence: str
     token_rates: TokenRates | None = None
     notes: str | None = None
+
+
+class EmbeddingsCapabilitiesResponse(BaseModel):
+    """What one embeddings model reads, and the sizes it takes and returns."""
+
+    engine: str
+    model: str | None = None
+    supported_data_types: list[str]
+    default_dimensions: int
+    min_dimensions: int | None = None
+    max_dimensions: int | None = None
+    recommended_dimensions: list[int] = Field(default_factory=list)
+    max_input_tokens: int | None = None
+    max_batch_size: int | None = None
+    max_images_per_request: int | None = None
+    max_video_seconds: int | None = None
+    max_audio_seconds: int | None = None
+    pricing: ModelPricing | None = None
 
 
 class ModelInfo(BaseModel):
@@ -1731,6 +1767,41 @@ class ModelCapabilities(BaseModel):
             "`store` on this engine."
         ),
     )
+    context_window_length: int | None = Field(
+        default=None, description="The most input and output tokens together."
+    )
+    knowledge_cutoff_date: str | None = None
+    reasoning: bool | None = Field(
+        default=None, description="True for a model that thinks before it answers."
+    )
+    thinking_levels: list[str] | None = Field(
+        default=None,
+        description=(
+            "The `thinking` levels the model takes exactly; another is moved "
+            "to the nearest. Without `off`, the model always thinks. Null "
+            "when it takes none."
+        ),
+    )
+    supported_data_types: list[str] | None = Field(
+        default=None, description="What it reads: text, image, pdf and the like."
+    )
+    accepts_conversation_images: bool | None = None
+    supports_streaming: bool | None = None
+    supports_tool_use: bool | None = None
+    supports_structured_output: bool | None = None
+    supports_token_counting: bool | None = Field(
+        default=None, description="Whether /v1/tokens/count works on it."
+    )
+    supports_batch: bool | None = Field(
+        default=None, description="Whether /v1/batches works on it."
+    )
+    supports_prompt_cache_hint: bool | None = Field(
+        default=None, description="Whether it acts on a request's `prompt_cache`."
+    )
+    implicit_prompt_caching: bool | None = Field(
+        default=None, description="Whether the provider caches prefixes unasked."
+    )
+    supports_data_residency_constraint: bool | None = None
 
 
 class ModelsResponse(BaseModel):
@@ -2199,6 +2270,14 @@ class SpeechRequest(TaggedRequest):
     """
 
     text: str = Field(max_length=MAX_SPEECH_CHARS)
+    engine: str | None = Field(
+        default=None,
+        max_length=64,
+        description=(
+            "The voice engine: `openai`, `google`, `azure` or `elevenlabs`. "
+            "Omit for the deployment's. It must have credentials here."
+        ),
+    )
     model: str | None = Field(
         default=None,
         max_length=200,
@@ -2908,6 +2987,23 @@ class CacheEntry(BaseModel):
 class CacheResponse(BaseModel):
     stats: CacheStats
     entries: list[CacheEntry]
+
+
+class ProviderOrganizationResponse(BaseModel):
+    """The provider account that is billed for an engine's calls."""
+
+    engine: str
+    org_id: str | None = None
+    org_name: str | None = None
+    source: str = Field(
+        description=(
+            "How it was found: `none` when the engine cannot say, else the "
+            "library's name for the lookup, such as `admin_api`."
+        )
+    )
+    requirement: str | None = Field(
+        default=None, description="What would let the engine say more, if anything."
+    )
 
 
 class CacheClearResponse(BaseModel):

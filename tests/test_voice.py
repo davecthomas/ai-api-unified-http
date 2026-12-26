@@ -494,7 +494,7 @@ class TestModelChoice:
     def _by_model(**clients: MagicMock):
         """Patch the pool to hand out one fake per model; None is the default."""
 
-        def pick(model: str | None = None, *, scope=None) -> MagicMock:
+        def pick(model: str | None = None, *, engine=None, scope=None) -> MagicMock:
             return clients[model or "default"]
 
         return patch("ai_api_unified_http.routes_v1.get_voice_client", side_effect=pick)

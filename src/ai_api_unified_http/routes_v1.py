@@ -19,14 +19,17 @@ from collections.abc import AsyncIterator, Awaitable, Iterator
 from contextlib import asynccontextmanager
 from decimal import Decimal
 from functools import partial
-from typing import Annotated, Any
+from typing import Annotated, Any, Final
 
 from ai_api_unified import (
     AIBaseImageProperties,
     AIBaseVideoProperties,
     AIBatchRequestItem,
     AIBuiltinTool,
+    AICompletionsCapabilitiesBase,
     AICompletionsPromptParamsBase,
+    AIEmbeddingsCapabilitiesBase,
+    AIEmbeddingsMultimodalParams,
     AIFactory,
     AiFallbackReason,
     AIFinishReason,
@@ -50,6 +53,7 @@ from ai_api_unified import (
     list_speech_to_text_engines,
     media_part,
 )
+from ai_api_unified.ai_base import DICT_EMBEDDINGS_MEDIA_MIME_PREFIXES
 from ai_api_unified.ai_credentials import credential_provider_for_engine
 from ai_api_unified.completions.ai_router_completions import (
     ROUTE_METHOD_OVERRIDE,
@@ -66,6 +70,7 @@ from ai_api_unified.pricing import DICT_MODEL_INFO
 from ai_api_unified.voice.ai_voice_factory import FROZENSET_MODEL_NAME_VOICE_ENGINES
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import HTTPConnection
 from starlette.responses import Response
@@ -170,6 +175,7 @@ from .schemas import (
     CompletionResponse,
     ConversationTurnRequest,
     ConversationTurnResponse,
+    EmbeddingsCapabilitiesResponse,
     EmbeddingsRequest,
     EmbeddingsResponse,
     EmbeddingVector,
@@ -181,6 +187,7 @@ from .schemas import (
     ModelInfo,
     ModelPricing,
     ModelsResponse,
+    MultimodalEmbeddingRequest,
     NotImplementedResponse,
     PromptCache,
     RunGrantSpend,
@@ -2048,6 +2055,116 @@ async def embeddings(
 
 
 @router.post(
+    "/embeddings/multimodal",
+    responses={
+        400: {"model": ErrorResponse},
+        401: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        502: {"model": ErrorResponse},
+    },
+    summary="One embedding for text and media together",
+)
+async def embeddings_multimodal(
+    http_request: Request, request: MultimodalEmbeddingRequest
+) -> EmbeddingsResponse:
+    """Embed text, images and other media as one input, giving one vector.
+
+    The vector is in the same space as the model's text embeddings, so a text
+    query finds it. The response cache does not hold these.
+    """
+    apply_request_tags(request.tags, request.purpose)
+    require_text_within_limit(request)
+    scope: ProfileScope | None = await _profile_scope(
+        http_request, request.engine, model=request.model
+    )
+    client = get_embeddings_client(request.engine, request.model, scope=scope)
+    caller: str = _caller_of(http_request)
+    media: list[tuple[bytes, str]] = [
+        await run_in_threadpool(_attachment_bytes, caller, attachment)
+        for attachment in request.attachments or []
+    ]
+    try:
+        params = AIEmbeddingsMultimodalParams(
+            text=request.text,
+            included_types=[_media_type(mime_type) for _, mime_type in media] or None,
+            included_data=[blob for blob, _ in media] or None,
+            included_mime_types=[mime_type for _, mime_type in media] or None,
+        )
+    except ValidationError as error:
+        # The messages alone: the error's own text quotes the media.
+        raise HTTPException(
+            status_code=400,
+            detail=" ".join(
+                str(item["msg"]).removeprefix("Value error, ")
+                for item in error.errors(include_input=False, include_url=False)
+            ),
+        ) from error
+    with collected_records() as collected:
+        result: dict[str, Any] = await client.agenerate_embeddings_multimodal(params)
+    vector: list[float] = _vector_from(result)
+    return EmbeddingsResponse(
+        vectors=[EmbeddingVector(index=0, embedding=vector)],
+        engine=request.engine,
+        model=request.model,
+        dimensions=len(vector),
+        **media_outcome_fields(collected),
+    )
+
+
+def _media_type(mime_type: str) -> SupportedDataType:
+    """The library's name for a kind of media, from its MIME type.
+
+    Raises:
+        HTTPException: 400 for a type no embeddings model reads.
+    """
+    for kind, prefixes in DICT_EMBEDDINGS_MEDIA_MIME_PREFIXES.items():
+        if mime_type.lower().startswith(prefixes):
+            return kind
+    raise HTTPException(
+        status_code=400,
+        detail=f"{mime_type} cannot be embedded; send an image, video, audio or PDF.",
+    )
+
+
+@router.get(
+    "/embeddings/capabilities",
+    responses={400: {"model": ErrorResponse}, 401: {"model": ErrorResponse}},
+    summary="What an embeddings model reads and returns",
+)
+async def embeddings_capabilities(
+    http_request: Request, engine: str, model: str | None = None
+) -> EmbeddingsCapabilitiesResponse:
+    """Report an embeddings model's inputs, vector sizes and limits."""
+    scope: ProfileScope | None = await _profile_scope(http_request, engine, model=model)
+    # Building a client can call the provider.
+    client = await run_in_threadpool(
+        partial(get_embeddings_client, engine, model, scope=scope)
+    )
+    capabilities: AIEmbeddingsCapabilitiesBase = client.capabilities
+    name: Any = getattr(client, "model_name", None)
+    return EmbeddingsCapabilitiesResponse(
+        engine=engine,
+        model=name if isinstance(name, str) else model,
+        supported_data_types=[kind.value for kind in capabilities.supported_data_types],
+        pricing=_model_pricing(capabilities.pricing),
+        **{
+            field: getattr(capabilities, field)
+            for field in (
+                "default_dimensions",
+                "min_dimensions",
+                "max_dimensions",
+                "recommended_dimensions",
+                "max_input_tokens",
+                "max_batch_size",
+                "max_images_per_request",
+                "max_video_seconds",
+                "max_audio_seconds",
+            )
+        },
+    )
+
+
+@router.post(
     "/tokens/count",
     responses={
         400: {"model": ErrorResponse},
@@ -2150,8 +2267,47 @@ async def models(engine: str, model: str | None = None) -> ModelsResponse:
                 if KIND_FILE_SEARCH in specs
                 else []
             ),
+            **_described_capabilities(getattr(described, "capabilities", None)),
         ),
     )
+
+
+# The library's capability fields served under their own names.
+_CAPABILITY_FIELDS: Final[tuple[str, ...]] = (
+    "context_window_length",
+    "reasoning",
+    "accepts_conversation_images",
+    "supports_streaming",
+    "supports_tool_use",
+    "supports_structured_output",
+    "supports_token_counting",
+    "supports_batch",
+    "supports_prompt_cache_hint",
+    "implicit_prompt_caching",
+    "supports_data_residency_constraint",
+)
+
+
+def _described_capabilities(capabilities: Any) -> dict[str, Any]:
+    """What the library says a completions model can do.
+
+    `supports_async` is left out: it is how a program calls the library, not
+    something a request can use. Prices are in the listed catalog entries.
+    """
+    if not isinstance(capabilities, AICompletionsCapabilitiesBase):
+        return {}
+    cutoff: Any = capabilities.knowledge_cutoff_date
+    thinking: Any = capabilities.thinking
+    return {
+        **{name: getattr(capabilities, name) for name in _CAPABILITY_FIELDS},
+        "knowledge_cutoff_date": cutoff.isoformat() if cutoff is not None else None,
+        "thinking_levels": (
+            [level.value for level in thinking.levels] if thinking is not None else None
+        ),
+        "supported_data_types": [
+            kind.value for kind in capabilities.supported_data_types
+        ],
+    }
 
 
 @router.get(
@@ -2965,14 +3121,16 @@ def _speaker(client: Any) -> str:
     return f"The {engine} speech model {model}"
 
 
-def _default_speech_model(client: Any, scope: ProfileScope | None) -> str | None:
+def _default_speech_model(
+    client: Any, scope: ProfileScope | None, engine: str | None = None
+) -> str | None:
     """The model a speech request that names none gets.
 
     That is `voice.model` or the engine's default, which only the default
     client knows. When it cannot be built, the engine's flagged default.
     """
     try:
-        return _speech_model_name(get_voice_client(None, scope=scope))
+        return _speech_model_name(get_voice_client(None, engine=engine, scope=scope))
     except Exception:  # noqa: BLE001 - the catalog of a named model still answers
         for model in getattr(client, "list_models_capabilities", None) or []:
             if getattr(model, "is_default", False):
@@ -2980,14 +3138,16 @@ def _default_speech_model(client: Any, scope: ProfileScope | None) -> str | None
         return None
 
 
-def _voice_client(model: str | None, scope: ProfileScope | None) -> Any:
+def _voice_client(
+    model: str | None, scope: ProfileScope | None, engine: str | None = None
+) -> Any:
     """The pooled voice client for a model, with a denied model refused as 403.
 
     Raises:
         HTTPException: 403 when the allow/deny lists refuse the model.
     """
     try:
-        return get_voice_client(model, scope=scope)
+        return get_voice_client(model, engine=engine, scope=scope)
     except Exception as error:
         denied: Any = model_denial(error)
         if denied is None:
@@ -3088,6 +3248,7 @@ async def voices(
     http_request: Request,
     locale: str | None = None,
     model: Annotated[str | None, Query(max_length=200)] = None,
+    engine: Annotated[str | None, Query(max_length=64)] = None,
 ) -> VoiceCatalogResponse:
     """List the voices, models and formats available, with capabilities.
 
@@ -3097,13 +3258,16 @@ async def voices(
             while reporting the true total.
         model: Describe this speech model rather than the default; one of
             the response's `models`. Its capabilities become `capabilities`.
+        engine: Describe this voice engine rather than the deployment's.
 
     Returns:
         VoiceCatalogResponse: Voices, models, formats, capabilities, and
             defaults.
     """
-    scope: ProfileScope | None = await _profile_scope(http_request, None, "voice")
-    client = _voice_client(model, scope)
+    scope: ProfileScope | None = await _profile_scope(http_request, engine, "voice")
+    # A client for an engine not used yet is built here, and building one
+    # can call the provider.
+    client = await run_in_threadpool(_voice_client, model, scope, engine)
 
     if locale:
         available: list[Any] = await run_in_threadpool(
@@ -3114,7 +3278,9 @@ async def voices(
 
     models: list[Any] = list(getattr(client, "list_models_capabilities", None) or [])
     default_model: str | None = (
-        _default_speech_model(client, scope) if model else _speech_model_name(client)
+        await run_in_threadpool(_default_speech_model, client, scope, engine)
+        if model
+        else _speech_model_name(client)
     )
     return VoiceCatalogResponse(
         engine=str(getattr(client, "engine", "")),
@@ -3243,8 +3409,12 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
         raise HTTPException(
             status_code=400, detail="text is blank: there is nothing to speak."
         )
-    scope: ProfileScope | None = await _profile_scope(http_request, None, "voice")
-    client = _voice_client(request.model, scope)
+    scope: ProfileScope | None = await _profile_scope(
+        http_request, request.engine, "voice"
+    )
+    client = await run_in_threadpool(
+        _voice_client, request.model, scope, request.engine
+    )
     capabilities: Any = _speech_capabilities(client)
     speaker: str = _speaker(client)
 

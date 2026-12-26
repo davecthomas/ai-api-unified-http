@@ -4583,6 +4583,138 @@
         "title": "EmbeddingVector",
         "type": "object"
       },
+      "EmbeddingsCapabilitiesResponse": {
+        "description": "What one embeddings model reads, and the sizes it takes and returns.",
+        "properties": {
+          "default_dimensions": {
+            "title": "Default Dimensions",
+            "type": "integer"
+          },
+          "engine": {
+            "title": "Engine",
+            "type": "string"
+          },
+          "max_audio_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Audio Seconds"
+          },
+          "max_batch_size": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Batch Size"
+          },
+          "max_dimensions": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Dimensions"
+          },
+          "max_images_per_request": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Images Per Request"
+          },
+          "max_input_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Input Tokens"
+          },
+          "max_video_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Video Seconds"
+          },
+          "min_dimensions": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Dimensions"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "pricing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelPricing"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recommended_dimensions": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Recommended Dimensions",
+            "type": "array"
+          },
+          "supported_data_types": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Supported Data Types",
+            "type": "array"
+          }
+        },
+        "required": [
+          "engine",
+          "supported_data_types",
+          "default_dimensions"
+        ],
+        "title": "EmbeddingsCapabilitiesResponse",
+        "type": "object"
+      },
       "EmbeddingsCompatRequest": {
         "additionalProperties": true,
         "description": "OpenAI's embeddings request.",
@@ -5952,6 +6084,17 @@
       "ModelCapabilities": {
         "description": "What one completions model can do on this deployment.",
         "properties": {
+          "accepts_conversation_images": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accepts Conversation Images"
+          },
           "builtin_tool_specs": {
             "additionalProperties": {
               "$ref": "#/components/schemas/BuiltinToolSpec"
@@ -5959,6 +6102,18 @@
             "description": "Built-in tools the model has and this deployment allows, by kind, for a request's `builtin_tools`. Empty when the deployment allows none (the stock models.json denies all) or the model has none. mcp appears only when the deployment names an MCP server, and file_search only when it names a store for the engine.",
             "title": "Builtin Tool Specs",
             "type": "object"
+          },
+          "context_window_length": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The most input and output tokens together.",
+            "title": "Context Window Length"
           },
           "file_search_stores": {
             "description": "The file stores a request may name in a file_search entry's `store` on this engine.",
@@ -5968,6 +6123,29 @@
             "title": "File Search Stores",
             "type": "array"
           },
+          "implicit_prompt_caching": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the provider caches prefixes unasked.",
+            "title": "Implicit Prompt Caching"
+          },
+          "knowledge_cutoff_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Knowledge Cutoff Date"
+          },
           "mcp_servers": {
             "description": "The MCP servers a request may name in an mcp entry's `server`.",
             "items": {
@@ -5975,6 +6153,128 @@
             },
             "title": "Mcp Servers",
             "type": "array"
+          },
+          "reasoning": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "True for a model that thinks before it answers.",
+            "title": "Reasoning"
+          },
+          "supported_data_types": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What it reads: text, image, pdf and the like.",
+            "title": "Supported Data Types"
+          },
+          "supports_batch": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether /v1/batches works on it.",
+            "title": "Supports Batch"
+          },
+          "supports_data_residency_constraint": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Data Residency Constraint"
+          },
+          "supports_prompt_cache_hint": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether it acts on a request's `prompt_cache`.",
+            "title": "Supports Prompt Cache Hint"
+          },
+          "supports_streaming": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Streaming"
+          },
+          "supports_structured_output": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Structured Output"
+          },
+          "supports_token_counting": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether /v1/tokens/count works on it.",
+            "title": "Supports Token Counting"
+          },
+          "supports_tool_use": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Tool Use"
+          },
+          "thinking_levels": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The `thinking` levels the model takes exactly; another is moved to the nearest. Without `off`, the model always thinks. Null when it takes none.",
+            "title": "Thinking Levels"
           }
         },
         "title": "ModelCapabilities",
@@ -6260,6 +6560,116 @@
         "title": "ModelsResponse",
         "type": "object"
       },
+      "MultimodalEmbeddingRequest": {
+        "description": "Text and media to embed together, as one vector.",
+        "properties": {
+          "attachments": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Attachment"
+                },
+                "maxItems": 8,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Images, video, audio or PDFs, where the model reads them.",
+            "title": "Attachments"
+          },
+          "engine": {
+            "description": "An embeddings engine with a model that reads media; 'google-gemini' is the one that has it.",
+            "title": "Engine",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.",
+            "examples": [
+              "summarize_ticket"
+            ],
+            "title": "Purpose"
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "maxLength": 128,
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "maxProperties": 20,
+                "propertyNames": {
+                  "pattern": "^[a-z0-9_]{1,64}$"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Your own data about this call, such as your customer, end-user or project ids, added to every log and cost event it emits as `tag_<name>` fields, so you can filter logs and split spend by it. Send opaque ids, never emails or names: values are logged as sent. At most 20 tags; names are 1 to 64 lowercase letters, digits or underscores; values are strings, numbers or booleans, at most 128 characters as text and not blank. Names the service sets itself are refused, so use your own (`customer_project`, not `project`): team, project, run_id, profile_id, credential_ref, tenant, purpose, a run grant's own tags, and the library's RESERVED_OBSERVABILITY_TAG_KEYS (caller_id, session_id, workflow_id, request_id, service, config_id, config_version, config_env, route_id, route_tier, route_method, router_role, candidate_index, model_pin, classifier_role, guardrail_check, guardrail_flags, speech_session_id). A refused tag is a 400 `invalid_tags` whose `tag` names it. Tags are never sent to the provider and are not part of the cache key.",
+            "examples": [
+              {
+                "ab_bucket": "b",
+                "attempt": 2,
+                "feature": "summaries"
+              }
+            ],
+            "title": "Tags"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "maxLength": 200000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          }
+        },
+        "required": [
+          "engine"
+        ],
+        "title": "MultimodalEmbeddingRequest",
+        "type": "object"
+      },
       "PricingUnit": {
         "description": "Canonical billing unit per modality; there is no cross-modal unit.",
         "enum": [
@@ -6300,6 +6710,60 @@
           }
         },
         "title": "PromptCache",
+        "type": "object"
+      },
+      "ProviderOrganizationResponse": {
+        "description": "The provider account that is billed for an engine's calls.",
+        "properties": {
+          "engine": {
+            "title": "Engine",
+            "type": "string"
+          },
+          "org_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Org Id"
+          },
+          "org_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Org Name"
+          },
+          "requirement": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What would let the engine say more, if anything.",
+            "title": "Requirement"
+          },
+          "source": {
+            "description": "How it was found: `none` when the engine cannot say, else the library's name for the lookup, such as `admin_api`.",
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "engine",
+          "source"
+        ],
+        "title": "ProviderOrganizationResponse",
         "type": "object"
       },
       "ReadinessResponse": {
@@ -7912,6 +8376,19 @@
             ],
             "description": "Direction for delivery, e.g. 'sound cheerful'. Refused when the model reports no emotion control.",
             "title": "Emotion Prompt"
+          },
+          "engine": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The voice engine: `openai`, `google`, `azure` or `elevenlabs`. Omit for the deployment's. It must have credentials here.",
+            "title": "Engine"
           },
           "model": {
             "anyOf": [
@@ -11616,6 +12093,82 @@
         ]
       }
     },
+    "/v1/admin/provider-organization": {
+      "get": {
+        "description": "Name the organization, account or project behind the service's own key.\n\nThe library asks the provider the first time and keeps the answer.\n\nArgs:\n    engine: The completions engine to ask about.\n\nReturns:\n    ProviderOrganizationResponse: What the engine could find.",
+        "operationId": "provider_organization_v1_admin_provider_organization_get",
+        "parameters": [
+          {
+            "description": "A completions engine.",
+            "in": "query",
+            "name": "engine",
+            "required": true,
+            "schema": {
+              "description": "A completions engine.",
+              "maxLength": 64,
+              "title": "Engine",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderOrganizationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "summary": "The provider account an engine's calls are billed to",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/v1/artifacts/{artifact_id}/content": {
       "get": {
         "description": "Stream a stored artifact, with a length and resumable ranges.\n\n`Content-Length` is always sent, which is the whole basis of a client-side\nprogress bar. `Range` is honoured, so a transfer that fails partway resumes\nrather than starting over \u2014 generation was already paid for.\n\nArgs:\n    request: The incoming request, read for the caller's label and Range.\n    artifact_id: The artifact to fetch.\n\nReturns:\n    Response: 200 with the whole artifact, or 206 with the requested range.",
@@ -12931,6 +13484,161 @@
           }
         },
         "summary": "Embedding vectors for one or more inputs"
+      }
+    },
+    "/v1/embeddings/capabilities": {
+      "get": {
+        "description": "Report an embeddings model's inputs, vector sizes and limits.",
+        "operationId": "embeddings_capabilities_v1_embeddings_capabilities_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "engine",
+            "required": true,
+            "schema": {
+              "title": "Engine",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "model",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Model"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmbeddingsCapabilitiesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "What an embeddings model reads and returns"
+      }
+    },
+    "/v1/embeddings/multimodal": {
+      "post": {
+        "description": "Embed text, images and other media as one input, giving one vector.\n\nThe vector is in the same space as the model's text embeddings, so a text\nquery finds it. The response cache does not hold these.",
+        "operationId": "embeddings_multimodal_v1_embeddings_multimodal_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MultimodalEmbeddingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmbeddingsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "summary": "One embedding for text and media together"
       }
     },
     "/v1/images": {
@@ -14631,7 +15339,7 @@
     },
     "/v1/voices": {
       "get": {
-        "description": "List the voices, models and formats available, with capabilities.\n\nArgs:\n    locale: Restrict to one locale, e.g. `en-US`. Worth using: an engine\n        may publish thousands of voices, and the response returns a page\n        while reporting the true total.\n    model: Describe this speech model rather than the default; one of\n        the response's `models`. Its capabilities become `capabilities`.\n\nReturns:\n    VoiceCatalogResponse: Voices, models, formats, capabilities, and\n        defaults.",
+        "description": "List the voices, models and formats available, with capabilities.\n\nArgs:\n    locale: Restrict to one locale, e.g. `en-US`. Worth using: an engine\n        may publish thousands of voices, and the response returns a page\n        while reporting the true total.\n    model: Describe this speech model rather than the default; one of\n        the response's `models`. Its capabilities become `capabilities`.\n    engine: Describe this voice engine rather than the deployment's.\n\nReturns:\n    VoiceCatalogResponse: Voices, models, formats, capabilities, and\n        defaults.",
         "operationId": "voices_v1_voices_get",
         "parameters": [
           {
@@ -14665,6 +15373,23 @@
                 }
               ],
               "title": "Model"
+            }
+          },
+          {
+            "in": "query",
+            "name": "engine",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Engine"
             }
           }
         ],

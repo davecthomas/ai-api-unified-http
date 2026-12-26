@@ -23,6 +23,7 @@ harmless because clients carry no state worth preserving.
 import asyncio
 import logging
 import os
+import re
 import threading
 from collections import OrderedDict
 from collections.abc import Callable
@@ -47,6 +48,10 @@ from ai_api_unified.ai_provider_exceptions import (
     AiProviderConfigurationError,
     AiProviderError,
     AiProviderRequestError,
+)
+from ai_api_unified.ai_provider_registry import (
+    AI_PROVIDER_CAPABILITY_VOICE,
+    get_ai_provider_spec,
 )
 from ai_api_unified.completions.ai_fallback_completions import (
     parse_fallback_candidates,
@@ -783,28 +788,34 @@ def get_video_client(
 
 
 def get_voice_client(
-    model: str | None = None, *, scope: "ProfileScope | None" = None
+    model: str | None = None,
+    *,
+    engine: str | None = None,
+    scope: "ProfileScope | None" = None,
 ) -> Any:
-    """Return the pooled voice client for the configured engine and a model.
+    """Return the pooled voice client for an engine and a model.
 
-    The engine is `voice.engine` from models.json (or the deprecated
-    `AI_VOICE_ENGINE`); changing it needs a restart. A client speaks with the
+    With no engine named, it is `voice.engine` from models.json (or the
+    deprecated `AI_VOICE_ENGINE`); changing it needs a restart. `voice.model`
+    applies to that engine only. A client speaks with the
     one model it was built for, so there is one client per model, never one
     whose model is switched under a request that shares it.
 
     Args:
         model: The speech model, one of the engine's models, or None for
             `voice.model` or the engine's default.
-        scope: The model profile the call runs under, or None. Under a
-            profile, the engine is the profile's `voice.engine`, and there is
-            one client per profile version, set of keys and model.
+        engine: The voice engine, or None for the profile's, else the
+            configured one.
+        scope: The model profile the call runs under, or None. There is one
+            client per profile version, set of keys, engine and model.
 
     Returns:
         Any: The pooled client, built on first use.
 
     Raises:
-        AiProviderConfigurationError: The engine has no model by that name,
-            or retired it. The handlers answer it 400.
+        AiProviderConfigurationError: There is no engine by that name, or it
+            has no model by that name or retired it. The handlers answer it
+            400.
         AiProviderCapabilityUnsupportedError: The engine decides its own
             model (azure), so a model cannot be named.
         ProviderNotConfiguredError: When no voice engine is configured, the
@@ -813,30 +824,41 @@ def get_voice_client(
             `model_denial` finds it.
         ProfileCredentialError: Under a profile, as for completions.
     """
+    if engine is not None:
+        # Refused here as the caller's mistake. Left to the factory, an
+        # unknown name reads as a deployment with no voice engine.
+        engine = engine.strip().lower()
+        get_ai_provider_spec(AI_PROVIDER_CAPABILITY_VOICE, engine)
     if scope is not None:
-        engine: str | None = scope.engine_for("voice", None)
+        chosen: str | None = scope.engine_for("voice", engine)
         return _get_profile_client(
             scope,
             "voice",
-            engine,
+            chosen,
             model,
             lambda: AIFactory.get_ai_voice_client(
-                voice_engine=engine,
+                voice_engine=chosen,
                 model_name=model,
                 config=scope.factory_config,
                 api_keys=scope.api_keys,
                 credential_id=scope.credential_id,
             ),
+            engine_named=engine is not None,
             model_named=model is not None,
         )
-    key: PoolKey = ("voice", model)
+    key: PoolKey = (f"voice:{engine}" if engine else "voice", model)
     cached: Any = _media_pool.get(key)
     if cached is not None:
         return cached
 
     # Through AIFactory rather than AIVoiceFactory: it applies the
     # deployment's allow/deny lists and model check to the voice model.
-    built: Any = _build(AIFactory.get_ai_voice_client, "voice", model_name=model)
+    built: Any = _build(
+        AIFactory.get_ai_voice_client,
+        engine or "voice",
+        model_name=model,
+        **({"voice_engine": engine} if engine else {}),
+    )
     with _pool_lock:
         return _media_pool.setdefault(key, built)
 
@@ -1073,6 +1095,11 @@ def _build(factory: Any, engine: str, **kwargs: Any) -> Any:
             str(error), engine=engine, missing_variable=missing_variable_from(error)
         ) from error
     except RuntimeError as error:
+        # The azure and elevenlabs voice engines raise this for a missing key.
+        if _MISSING_KEY.match(str(error)):
+            raise ProviderNotConfiguredError(
+                str(error), engine=engine, missing_variable=missing_variable_from(error)
+            ) from error
         if not _is_model_not_found(error):
             raise
         raise AiProviderRequestError(
@@ -1090,12 +1117,15 @@ def _is_build_404(error: BaseException) -> bool:
 
 
 # The factory arguments through which a request names its engine.
+_MISSING_KEY: Final[re.Pattern[str]] = re.compile(r"[A-Z][A-Z0-9_]+ is not set\b")
+
 _ENGINE_ARGUMENTS: Final[tuple[str, ...]] = (
     "completions_engine",
     "embedding_engine",
     "classifier_engine",
     "video_engine",
     "speech_to_speech_engine",
+    "voice_engine",
 )
 
 
