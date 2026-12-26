@@ -2560,8 +2560,9 @@ paged, because one engine publishes several thousand.
 `openai`, `google`, `azure` or `elevenlabs`. `GET /v1/voices?engine=<engine>`
 describes one. Without it the deployment's `voice.engine` speaks, and
 `voice.model` applies to that engine alone. An engine whose key the
-deployment does not hold (`ELEVEN_LABS_API_KEY` for `elevenlabs`,
-`MICROSOFT_COGNITIVE_SERVICES_API_KEY` for `azure`) answers 503
+deployment does not hold (`ELEVEN_LABS_API_KEY` for `elevenlabs`;
+`MICROSOFT_COGNITIVE_SERVICES_API_KEY` and
+`MICROSOFT_COGNITIVE_SERVICES_REGION` for `azure`) answers 503
 `provider_not_configured`.
 
 **Models.** From 1.46.0 (ai-api-unified 4.13.0) `models` lists the engine's
