@@ -1363,8 +1363,25 @@ export interface components {
             processing_count?: number | null;
             /** Provider Batch Id */
             provider_batch_id?: string | null;
+            /**
+             * Provider Metadata
+             * @description What else the provider reported about the batch, as the library passes it on. The keys are the provider's and can change.
+             */
+            provider_metadata?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Provider Model Name
+             * @description The model the provider ran the batch on, when it named one.
+             */
+            provider_model_name?: string | null;
             /** Request Count */
             request_count?: number | null;
+            /**
+             * Request Id
+             * @description The request's id, also in the `X-Request-Id` response header. It is `request_id` in the request's `ai_api_request_cost` event in the cost file and `tag_request_id` on each call's `ai_api_call_cost` event, so keep it beside what the call was for. A caller with a service API key chooses it by sending `X-Request-Id`; otherwise the service makes one.
+             */
+            request_id?: string | null;
             /**
              * Status
              * @description One of: in_progress, canceling, ended, failed, expired, canceled. Results are available once the status is ended.
@@ -1377,6 +1394,13 @@ export interface components {
             submitted_at_utc?: string | null;
             /** Succeeded Count */
             succeeded_count?: number | null;
+            /**
+             * Thinking
+             * @description By `custom_id`: the thinking level each request asked for and the one it was sent with. Filled by the submit call; a later status call has none, since the provider does not keep it.
+             */
+            thinking?: {
+                [key: string]: components["schemas"]["ThinkingResolution"];
+            };
         };
         /**
          * BatchRequestItem
@@ -1399,6 +1423,11 @@ export interface components {
             prompt_cache?: components["schemas"]["PromptCache"] | null;
             /** System Prompt */
             system_prompt?: string | null;
+            /**
+             * Thinking
+             * @description This request's thinking level; omit it for the deployment's. The answer's `thinking` says, by `custom_id`, the level each request was sent with.
+             */
+            thinking?: ("off" | "minimal" | "low" | "medium" | "high" | "max") | null;
         };
         /**
          * BatchResultItem
@@ -1412,6 +1441,13 @@ export interface components {
             custom_id: string;
             /** Error Message */
             error_message?: string | null;
+            /**
+             * Provider Metadata
+             * @description What else the provider reported about this request, as the library passes it on. The keys are the provider's and can change.
+             */
+            provider_metadata?: {
+                [key: string]: unknown;
+            };
             /**
              * Status
              * @description One of: succeeded, errored, canceled, expired.
@@ -1434,6 +1470,11 @@ export interface components {
             engine: string;
             /** Model */
             model?: string | null;
+            /**
+             * Request Id
+             * @description The request's id, also in the `X-Request-Id` response header. It is `request_id` in the request's `ai_api_request_cost` event in the cost file and `tag_request_id` on each call's `ai_api_call_cost` event, so keep it beside what the call was for. A caller with a service API key chooses it by sending `X-Request-Id`; otherwise the service makes one.
+             */
+            request_id?: string | null;
             /** Results */
             results: components["schemas"]["BatchResultItem"][];
         };
@@ -1455,6 +1496,12 @@ export interface components {
              * @description Model name; omit to use the engine's default model.
              */
             model?: string | null;
+            /**
+             * Purpose
+             * @description What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.
+             * @example summarize_ticket
+             */
+            purpose?: string | null;
             /**
              * Requests
              * @description Prompts to run; each needs a custom_id unique within the batch.
@@ -1892,6 +1939,12 @@ export interface components {
             /** @description Ask the provider to cache the system prompt and tool definitions for reuse. Engines without a cache control ignore it. */
             prompt_cache?: components["schemas"]["PromptCache"] | null;
             /**
+             * Purpose
+             * @description What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.
+             * @example summarize_ticket
+             */
+            purpose?: string | null;
+            /**
              * Request Timeout Seconds
              * @description Timeout for each provider attempt, in seconds. Must be above 0. Retries and fallbacks each get their own, so the whole request can take longer. On the Bedrock engines it is the read timeout of the AWS connection. Omit it for the provider SDK's own timeout.
              */
@@ -1933,6 +1986,11 @@ export interface components {
          */
         CompletionResponse: {
             /**
+             * Billed Calls
+             * @description How many of `calls` the provider reported usage for.
+             */
+            billed_calls?: number | null;
+            /**
              * Builtin Tool Calls
              * @description Each use of a provider-run built-in tool, in order.
              */
@@ -1956,10 +2014,25 @@ export interface components {
              */
             cache_hit: boolean;
             /**
+             * Calls
+             * @description Every provider call the request made, in order. Empty on a cache hit, which made none.
+             */
+            calls?: components["schemas"]["RequestCall"][];
+            /**
              * Engine
              * @description Engine that served the request.
              */
             engine: string;
+            /**
+             * Estimated Calls
+             * @description How many calls were priced from estimated tokens, as a stream closed before the provider reported its usage is.
+             */
+            estimated_calls?: number | null;
+            /**
+             * Failed Calls
+             * @description How many of `calls` ended in an error.
+             */
+            failed_calls?: number | null;
             /**
              * Guardrail Flags
              * @description Names of the deployment's guardrail checks that fired with action 'flag' on this call, on the request or the answer. The call went through; a check set to block answers 422 guardrail_blocked instead. Empty when no check fired or guardrails are off.
@@ -1970,6 +2043,51 @@ export interface components {
              * @description Model that served the request, or null for the engine default.
              */
             model?: string | null;
+            /**
+             * Model Pin
+             * @description The `engine:model` the call was pinned to; null when it was not.
+             */
+            model_pin?: string | null;
+            /**
+             * Provider
+             * @description The vendor whose model answered: openai, anthropic, google, ...
+             */
+            provider?: string | null;
+            /**
+             * Provider Reported Model
+             * @description The exact model the provider named in the answer, such as the dated version behind an alias. `model` is the one asked for. Null when the provider named none: Bedrock, and every image, video, voice and classification call. Never a copy of `model`, so null means unknown.
+             */
+            provider_reported_model?: string | null;
+            /**
+             * Provider Response Id
+             * @description The provider's own id for the answer; on Bedrock, the AWS request id. Null when the provider gave none.
+             */
+            provider_response_id?: string | null;
+            /**
+             * Request Elapsed Ms
+             * @description How long the request was open in the library, in milliseconds: every attempt, fallback and classifier call included.
+             */
+            request_elapsed_ms?: number | null;
+            /**
+             * Request Id
+             * @description The request's id, also in the `X-Request-Id` response header. It is `request_id` in the request's `ai_api_request_cost` event in the cost file and `tag_request_id` on each call's `ai_api_call_cost` event, so keep it beside what the call was for. A caller with a service API key chooses it by sending `X-Request-Id`; otherwise the service makes one.
+             */
+            request_id?: string | null;
+            /**
+             * Request Operation
+             * @description The record's `operation`: the library call that was made, such as `asend_conversation`. Null without a record.
+             */
+            request_operation?: string | null;
+            /**
+             * Request Started At Utc
+             * @description When the library opened the request, ISO 8601 UTC.
+             */
+            request_started_at_utc?: string | null;
+            /**
+             * Route Confidence
+             * @description The router classifier's confidence in the tier it picked, from 0 to 1. Null when the request was not routed, the classifier did not run, or it reported none.
+             */
+            route_confidence?: number | null;
             /**
              * Route Method
              * @description How the tier was chosen: 'classifier'; 'low_confidence' or 'default' when the classifier was unsure or unavailable; 'floor' or 'ceiling' when a limit moved the pick; 'pinned' or 'override' when the request fixed the tier. Null when the request was not routed.
@@ -2001,8 +2119,20 @@ export interface components {
              * @description The thinking level the model ran with, after the nearest-level rule. Null when the model has no thinking control.
              */
             thinking?: string | null;
+            /** @description The level asked for beside the one applied, and why they differ. Null on a stream of `/v1/completions`, whose record does not carry it. */
+            thinking_resolution?: components["schemas"]["ThinkingResolution"] | null;
+            /**
+             * Unpriced Calls
+             * @description How many billed calls have an amount the library could not price. Above zero, the request's totals are null.
+             */
+            unpriced_calls?: number | null;
             /** @description Token counts of the call that answered. */
             usage?: components["schemas"]["TokenUsage"];
+            /**
+             * Usd Classifier
+             * @description What the router's classifier calls cost in USD, as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.
+             */
+            usd_classifier?: string | null;
             /**
              * Usd Cost
              * @description Cost of this call in USD, priced from the usage above plus any built-in tool fee, or null when the model carries no token rates in the registry or a built-in tool it used has no price on record. A string for the same reason the rates are strings: these are decimal money values, and binary floating point cannot hold them exactly. Null is not zero — null means the price is unknown, and a call that genuinely cost nothing reports a numeric zero.
@@ -2018,6 +2148,11 @@ export interface components {
              * @description Everything this request cost in USD, as a decimal string: the answering call, the router's classifier call, and any attempts that failed before it. `usd_cost` is the answering call alone. Null when any call in the request was unpriced.
              */
             usd_total?: string | null;
+            /**
+             * Usd Wasted
+             * @description What was billed for answers the request did not return, such as an attempt before a fallback, in USD as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.
+             */
+            usd_wasted?: string | null;
         };
         /** ConversationTurnRequest */
         ConversationTurnRequest: {
@@ -2059,6 +2194,12 @@ export interface components {
             model?: string | null;
             /** @description Ask the provider to cache the system prompt and tool definitions for reuse. Engines without a cache control ignore it. */
             prompt_cache?: components["schemas"]["PromptCache"] | null;
+            /**
+             * Purpose
+             * @description What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.
+             * @example summarize_ticket
+             */
+            purpose?: string | null;
             /**
              * Request Timeout Seconds
              * @description Timeout for each provider attempt, in seconds. Must be above 0. Retries and fallbacks each get their own, so the whole request can take longer. On the Bedrock engines it is the read timeout of the AWS connection. Omit it for the provider SDK's own timeout.
@@ -2118,6 +2259,11 @@ export interface components {
          */
         ConversationTurnResponse: {
             /**
+             * Billed Calls
+             * @description How many of `calls` the provider reported usage for.
+             */
+            billed_calls?: number | null;
+            /**
              * Builtin Tool Calls
              * @description Each use of a provider-run built-in tool, in order.
              */
@@ -2141,12 +2287,27 @@ export interface components {
              */
             cache_hit: boolean;
             /**
+             * Calls
+             * @description Every provider call the request made, in order. Empty on a cache hit, which made none.
+             */
+            calls?: components["schemas"]["RequestCall"][];
+            /**
              * Conversation Token
              * @description Opaque. Echo back verbatim as previous_turn_token on the next turn. Never parse it; the encoding is an implementation detail that changes between service versions.
              */
             conversation_token?: string | null;
             /** Engine */
             engine: string;
+            /**
+             * Estimated Calls
+             * @description How many calls were priced from estimated tokens, as a stream closed before the provider reported its usage is.
+             */
+            estimated_calls?: number | null;
+            /**
+             * Failed Calls
+             * @description How many of `calls` ended in an error.
+             */
+            failed_calls?: number | null;
             /**
              * Finish Reason
              * @description One of: complete, length, tool_use, refusal, paused. 'paused' (Claude with built-in tools): the provider paused a long tool run. Send the conversation again with this turn's conversation_token as the last message and no new user message to continue it.
@@ -2164,6 +2325,51 @@ export interface components {
             guardrail_flags?: string[];
             /** Model */
             model?: string | null;
+            /**
+             * Model Pin
+             * @description The `engine:model` the call was pinned to; null when it was not.
+             */
+            model_pin?: string | null;
+            /**
+             * Provider
+             * @description The vendor whose model answered: openai, anthropic, google, ...
+             */
+            provider?: string | null;
+            /**
+             * Provider Reported Model
+             * @description The exact model the provider named in the answer, such as the dated version behind an alias. `model` is the one asked for. Null when the provider named none: Bedrock, and every image, video, voice and classification call. Never a copy of `model`, so null means unknown.
+             */
+            provider_reported_model?: string | null;
+            /**
+             * Provider Response Id
+             * @description The provider's own id for the answer; on Bedrock, the AWS request id. Null when the provider gave none.
+             */
+            provider_response_id?: string | null;
+            /**
+             * Request Elapsed Ms
+             * @description How long the request was open in the library, in milliseconds: every attempt, fallback and classifier call included.
+             */
+            request_elapsed_ms?: number | null;
+            /**
+             * Request Id
+             * @description The request's id, also in the `X-Request-Id` response header. It is `request_id` in the request's `ai_api_request_cost` event in the cost file and `tag_request_id` on each call's `ai_api_call_cost` event, so keep it beside what the call was for. A caller with a service API key chooses it by sending `X-Request-Id`; otherwise the service makes one.
+             */
+            request_id?: string | null;
+            /**
+             * Request Operation
+             * @description The record's `operation`: the library call that was made, such as `asend_conversation`. Null without a record.
+             */
+            request_operation?: string | null;
+            /**
+             * Request Started At Utc
+             * @description When the library opened the request, ISO 8601 UTC.
+             */
+            request_started_at_utc?: string | null;
+            /**
+             * Route Confidence
+             * @description The router classifier's confidence in the tier it picked, from 0 to 1. Null when the request was not routed, the classifier did not run, or it reported none.
+             */
+            route_confidence?: number | null;
             /**
              * Route Method
              * @description How the tier was chosen: 'classifier'; 'low_confidence' or 'default' when the classifier was unsure or unavailable; 'floor' or 'ceiling' when a limit moved the pick; 'pinned' or 'override' when the request fixed the tier. Null when the request was not routed.
@@ -2196,6 +2402,8 @@ export interface components {
              * @description The thinking level the model ran with, after the nearest-level rule. Null when the model has no thinking control.
              */
             thinking?: string | null;
+            /** @description The level asked for beside the one applied, and why they differ. Null on a stream of `/v1/completions`, whose record does not carry it. */
+            thinking_resolution?: components["schemas"]["ThinkingResolution"] | null;
             /**
              * Thinking Text
              * @description The model's reasoning for the turn, when the request set include_thinking and the provider returned some; else null.
@@ -2203,7 +2411,17 @@ export interface components {
             thinking_text?: string | null;
             /** Tool Calls */
             tool_calls?: components["schemas"]["ToolCall"][];
+            /**
+             * Unpriced Calls
+             * @description How many billed calls have an amount the library could not price. Above zero, the request's totals are null.
+             */
+            unpriced_calls?: number | null;
             usage: components["schemas"]["TokenUsage"];
+            /**
+             * Usd Classifier
+             * @description What the router's classifier calls cost in USD, as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.
+             */
+            usd_classifier?: string | null;
             /**
              * Usd Cost
              * @description Cost of this call in USD, priced from the usage above plus any built-in tool fee, or null when the model carries no token rates in the registry or a built-in tool it used has no price on record. A string for the same reason the rates are strings: these are decimal money values, and binary floating point cannot hold them exactly. Null is not zero — null means the price is unknown, and a call that genuinely cost nothing reports a numeric zero.
@@ -2219,6 +2437,11 @@ export interface components {
              * @description Everything this request cost in USD, as a decimal string: the answering call, the router's classifier call, and any attempts that failed before it. `usd_cost` is the answering call alone. Null when any call in the request was unpriced.
              */
             usd_total?: string | null;
+            /**
+             * Usd Wasted
+             * @description What was billed for answers the request did not return, such as an attempt before a fallback, in USD as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.
+             */
+            usd_wasted?: string | null;
         };
         /**
          * CostCounters
@@ -2354,6 +2577,12 @@ export interface components {
             /** Model */
             model?: string | null;
             /**
+             * Purpose
+             * @description What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.
+             * @example summarize_ticket
+             */
+            purpose?: string | null;
+            /**
              * Tags
              * @description Your own data about this call, such as your customer, end-user or project ids, added to every log and cost event it emits as `tag_<name>` fields, so you can filter logs and split spend by it. Send opaque ids, never emails or names: values are logged as sent. At most 20 tags; names are 1 to 64 lowercase letters, digits or underscores; values are strings, numbers or booleans, at most 128 characters as text and not blank. Names the service sets itself are refused, so use your own (`customer_project`, not `project`): team, project, run_id, profile_id, credential_ref, tenant, purpose, a run grant's own tags, and the library's RESERVED_OBSERVABILITY_TAG_KEYS (caller_id, session_id, workflow_id, request_id, service, config_id, config_version, config_env, route_id, route_tier, route_method, router_role, candidate_index, model_pin, classifier_role, guardrail_check, guardrail_flags, speech_session_id). A refused tag is a 400 `invalid_tags` whose `tag` names it. Tags are never sent to the provider and are not part of the cache key.
              * @example {
@@ -2369,14 +2598,94 @@ export interface components {
         /** EmbeddingsResponse */
         EmbeddingsResponse: {
             /**
+             * Billed Calls
+             * @description How many of `calls` the provider reported usage for.
+             */
+            billed_calls?: number | null;
+            /**
+             * Calls
+             * @description Every provider call the request made, in order. Empty on a cache hit, which made none.
+             */
+            calls?: components["schemas"]["RequestCall"][];
+            /**
              * Dimensions
              * @description Length of each vector, when any were returned.
              */
             dimensions?: number | null;
             /** Engine */
             engine: string;
+            /**
+             * Estimated Calls
+             * @description How many calls were priced from estimated tokens, as a stream closed before the provider reported its usage is.
+             */
+            estimated_calls?: number | null;
+            /**
+             * Failed Calls
+             * @description How many of `calls` ended in an error.
+             */
+            failed_calls?: number | null;
             /** Model */
             model?: string | null;
+            /**
+             * Provider
+             * @description The vendor whose model answered: openai, anthropic, google, ...
+             */
+            provider?: string | null;
+            /**
+             * Provider Reported Model
+             * @description The exact model the provider named in the answer, such as the dated version behind an alias. `model` is the one asked for. Null when the provider named none: Bedrock, and every image, video, voice and classification call. Never a copy of `model`, so null means unknown.
+             */
+            provider_reported_model?: string | null;
+            /**
+             * Provider Response Id
+             * @description The provider's own id for the answer; on Bedrock, the AWS request id. Null when the provider gave none.
+             */
+            provider_response_id?: string | null;
+            /**
+             * Request Elapsed Ms
+             * @description How long the request was open in the library, in milliseconds: every attempt, fallback and classifier call included.
+             */
+            request_elapsed_ms?: number | null;
+            /**
+             * Request Id
+             * @description The request's id, also in the `X-Request-Id` response header. It is `request_id` in the request's `ai_api_request_cost` event in the cost file and `tag_request_id` on each call's `ai_api_call_cost` event, so keep it beside what the call was for. A caller with a service API key chooses it by sending `X-Request-Id`; otherwise the service makes one.
+             */
+            request_id?: string | null;
+            /**
+             * Request Operation
+             * @description The record's `operation`: the library call that was made, such as `asend_conversation`. Null without a record.
+             */
+            request_operation?: string | null;
+            /**
+             * Request Started At Utc
+             * @description When the library opened the request, ISO 8601 UTC.
+             */
+            request_started_at_utc?: string | null;
+            /**
+             * Unpriced Calls
+             * @description How many billed calls have an amount the library could not price. Above zero, the request's totals are null.
+             */
+            unpriced_calls?: number | null;
+            /**
+             * Usd Classifier
+             * @description What the router's classifier calls cost in USD, as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.
+             */
+            usd_classifier?: string | null;
+            /**
+             * Usd Cost
+             * @description What the answering call cost in USD, as a decimal string. "0" for an answer served from the response cache. Null when the model is unpriced or the provider reported nothing to price.
+             */
+            usd_cost?: string | null;
+            /**
+             * Usd Total
+             * @description Everything the request spent in USD, as a decimal string: `usd_cost` plus any attempt that was billed and not used. Null when any call was unpriced.
+             */
+            usd_total?: string | null;
+            /**
+             * Usd Wasted
+             * @description What was billed for answers the request did not return, such as an attempt before a fallback, in USD as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.
+             */
+            usd_wasted?: string | null;
             /** Vectors */
             vectors: components["schemas"]["EmbeddingVector"][];
         };
@@ -2461,6 +2770,11 @@ export interface components {
              */
             provider_status?: number | null;
             /**
+             * Request Id
+             * @description The request's id, also in the `X-Request-Id` response header. When the request reached a provider call, it is `request_id` in the `ai_api_request_cost` event that says what the failed request cost. A request refused before any provider call has no event; the id still names it in the service's logs.
+             */
+            request_id?: string | null;
+            /**
              * Tag
              * @description On invalid_tags, the tag that broke a rule; absent when the tags as a whole did (too many, or not an object).
              */
@@ -2520,6 +2834,12 @@ export interface components {
             /** Prompt */
             prompt: string;
             /**
+             * Purpose
+             * @description What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.
+             * @example summarize_ticket
+             */
+            purpose?: string | null;
+            /**
              * Quality
              * @description Provider quality hint.
              * @default medium
@@ -2547,10 +2867,90 @@ export interface components {
         ImageResponse: {
             /** Artifacts */
             artifacts: components["schemas"]["ArtifactRef"][];
+            /**
+             * Billed Calls
+             * @description How many of `calls` the provider reported usage for.
+             */
+            billed_calls?: number | null;
+            /**
+             * Calls
+             * @description Every provider call the request made, in order. Empty on a cache hit, which made none.
+             */
+            calls?: components["schemas"]["RequestCall"][];
             /** Engine */
             engine?: string | null;
+            /**
+             * Estimated Calls
+             * @description How many calls were priced from estimated tokens, as a stream closed before the provider reported its usage is.
+             */
+            estimated_calls?: number | null;
+            /**
+             * Failed Calls
+             * @description How many of `calls` ended in an error.
+             */
+            failed_calls?: number | null;
             /** Model */
             model?: string | null;
+            /**
+             * Provider
+             * @description The vendor whose model answered: openai, anthropic, google, ...
+             */
+            provider?: string | null;
+            /**
+             * Provider Reported Model
+             * @description The exact model the provider named in the answer, such as the dated version behind an alias. `model` is the one asked for. Null when the provider named none: Bedrock, and every image, video, voice and classification call. Never a copy of `model`, so null means unknown.
+             */
+            provider_reported_model?: string | null;
+            /**
+             * Provider Response Id
+             * @description The provider's own id for the answer; on Bedrock, the AWS request id. Null when the provider gave none.
+             */
+            provider_response_id?: string | null;
+            /**
+             * Request Elapsed Ms
+             * @description How long the request was open in the library, in milliseconds: every attempt, fallback and classifier call included.
+             */
+            request_elapsed_ms?: number | null;
+            /**
+             * Request Id
+             * @description The request's id, also in the `X-Request-Id` response header. It is `request_id` in the request's `ai_api_request_cost` event in the cost file and `tag_request_id` on each call's `ai_api_call_cost` event, so keep it beside what the call was for. A caller with a service API key chooses it by sending `X-Request-Id`; otherwise the service makes one.
+             */
+            request_id?: string | null;
+            /**
+             * Request Operation
+             * @description The record's `operation`: the library call that was made, such as `asend_conversation`. Null without a record.
+             */
+            request_operation?: string | null;
+            /**
+             * Request Started At Utc
+             * @description When the library opened the request, ISO 8601 UTC.
+             */
+            request_started_at_utc?: string | null;
+            /**
+             * Unpriced Calls
+             * @description How many billed calls have an amount the library could not price. Above zero, the request's totals are null.
+             */
+            unpriced_calls?: number | null;
+            /**
+             * Usd Classifier
+             * @description What the router's classifier calls cost in USD, as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.
+             */
+            usd_classifier?: string | null;
+            /**
+             * Usd Cost
+             * @description What the answering call cost in USD, as a decimal string. "0" for an answer served from the response cache. Null when the model is unpriced or the provider reported nothing to price.
+             */
+            usd_cost?: string | null;
+            /**
+             * Usd Total
+             * @description Everything the request spent in USD, as a decimal string: `usd_cost` plus any attempt that was billed and not used. Null when any call was unpriced.
+             */
+            usd_total?: string | null;
+            /**
+             * Usd Wasted
+             * @description What was billed for answers the request did not return, such as an attempt before a fallback, in USD as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.
+             */
+            usd_wasted?: string | null;
         };
         /**
          * JobResponse
@@ -2561,10 +2961,25 @@ export interface components {
          *     estimate from elapsed time is offered rather than nothing, and is labelled
          *     so a caller can present it honestly. An estimate never reaches 100 — only
          *     the job finishing sets that.
+         *
+         *     `request_id` is the id of the request that created the job, on every
+         *     read of it. The job's provider calls are recorded under that id. The
+         *     cost fields fill in as those calls finish: null while the job is queued,
+         *     and complete once it is ready or failed.
          */
         JobResponse: {
             /** Artifacts */
             artifacts?: components["schemas"]["ArtifactRef"][];
+            /**
+             * Billed Calls
+             * @description How many of `calls` the provider reported usage for.
+             */
+            billed_calls?: number | null;
+            /**
+             * Calls
+             * @description Every provider call the request made, in order. Empty on a cache hit, which made none.
+             */
+            calls?: components["schemas"]["RequestCall"][];
             /** Engine */
             engine?: string | null;
             /** Error */
@@ -2574,6 +2989,16 @@ export interface components {
              * @description True when percent is derived from elapsed time, not reported.
              */
             estimated: boolean;
+            /**
+             * Estimated Calls
+             * @description How many calls were priced from estimated tokens, as a stream closed before the provider reported its usage is.
+             */
+            estimated_calls?: number | null;
+            /**
+             * Failed Calls
+             * @description How many of `calls` ended in an error.
+             */
+            failed_calls?: number | null;
             /** Job Id */
             job_id: string;
             /** Model */
@@ -2584,10 +3009,70 @@ export interface components {
              */
             percent: number;
             /**
+             * Provider
+             * @description The vendor whose model answered: openai, anthropic, google, ...
+             */
+            provider?: string | null;
+            /**
+             * Provider Reported Model
+             * @description The exact model the provider named in the answer, such as the dated version behind an alias. `model` is the one asked for. Null when the provider named none: Bedrock, and every image, video, voice and classification call. Never a copy of `model`, so null means unknown.
+             */
+            provider_reported_model?: string | null;
+            /**
+             * Provider Response Id
+             * @description The provider's own id for the answer; on Bedrock, the AWS request id. Null when the provider gave none.
+             */
+            provider_response_id?: string | null;
+            /**
+             * Request Elapsed Ms
+             * @description How long the request was open in the library, in milliseconds: every attempt, fallback and classifier call included.
+             */
+            request_elapsed_ms?: number | null;
+            /**
+             * Request Id
+             * @description The request's id, also in the `X-Request-Id` response header. It is `request_id` in the request's `ai_api_request_cost` event in the cost file and `tag_request_id` on each call's `ai_api_call_cost` event, so keep it beside what the call was for. A caller with a service API key chooses it by sending `X-Request-Id`; otherwise the service makes one.
+             */
+            request_id?: string | null;
+            /**
+             * Request Operation
+             * @description The record's `operation`: the library call that was made, such as `asend_conversation`. Null without a record.
+             */
+            request_operation?: string | null;
+            /**
+             * Request Started At Utc
+             * @description When the library opened the request, ISO 8601 UTC.
+             */
+            request_started_at_utc?: string | null;
+            /**
              * Status
              * @description One of: queued, generating, ready, failed.
              */
             status: string;
+            /**
+             * Unpriced Calls
+             * @description How many billed calls have an amount the library could not price. Above zero, the request's totals are null.
+             */
+            unpriced_calls?: number | null;
+            /**
+             * Usd Classifier
+             * @description What the router's classifier calls cost in USD, as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.
+             */
+            usd_classifier?: string | null;
+            /**
+             * Usd Cost
+             * @description What the answering call cost in USD, as a decimal string. "0" for an answer served from the response cache. Null when the model is unpriced or the provider reported nothing to price.
+             */
+            usd_cost?: string | null;
+            /**
+             * Usd Total
+             * @description Everything the request spent in USD, as a decimal string: `usd_cost` plus any attempt that was billed and not used. Null when any call was unpriced.
+             */
+            usd_total?: string | null;
+            /**
+             * Usd Wasted
+             * @description What was billed for answers the request did not return, such as an attempt before a fallback, in USD as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.
+             */
+            usd_wasted?: string | null;
         };
         /**
          * ModelCapabilities
@@ -2621,6 +3106,21 @@ export interface components {
          *     names its replacement.
          */
         ModelInfo: {
+            /**
+             * Description
+             * @description What the model is for, as text to show a person; the same text `GET /v1/catalog` gives. The wording changes between library versions, so show it and do not match on it.
+             */
+            description?: string | null;
+            /**
+             * Description Source
+             * @description `published` when the description is quoted from the page at `description_url`, usually the provider's; `library` when it is the library's sentence for the model's capability.
+             */
+            description_source?: string | null;
+            /**
+             * Description Url
+             * @description The page a published description is quoted from, else null.
+             */
+            description_url?: string | null;
             /** Model */
             model: string;
             pricing?: components["schemas"]["ModelPricing"] | null;
@@ -2798,6 +3298,89 @@ export interface components {
             status: "ready" | "not_ready";
         };
         /**
+         * RequestCall
+         * @description One provider call a request made, as its cost event lists it.
+         *
+         *     A request can make several: an attempt that failed, each fallback, the
+         *     router's classifier. The fields are the ones in the `calls` list of the
+         *     request's `ai_api_request_cost` event, plus `provider`. A field the
+         *     library adds to that list is served here too.
+         */
+        RequestCall: {
+            /**
+             * Call Id
+             * @description The id of the call's own `ai_api_call_cost` event.
+             */
+            call_id: string;
+            /**
+             * Error Type
+             * @description The exception's class name when the call failed. Never its message.
+             */
+            error_type?: string | null;
+            /** Fallback Reason */
+            fallback_reason?: string | null;
+            /** Input Tokens */
+            input_tokens?: number | null;
+            /**
+             * Model
+             * @description The model asked for.
+             */
+            model?: string | null;
+            /**
+             * Outcome
+             * @description `ok` or `error`.
+             */
+            outcome: string;
+            /** Output Tokens */
+            output_tokens?: number | null;
+            /** Pricing Effective Date */
+            pricing_effective_date?: string | null;
+            /** Pricing Source */
+            pricing_source?: string | null;
+            /**
+             * Provider
+             * @description The vendor: openai, anthropic, google, ...
+             */
+            provider?: string | null;
+            /**
+             * Provider Engine
+             * @description The engine the call was made on.
+             */
+            provider_engine: string;
+            /**
+             * Provider Reported Model
+             * @description The exact model the provider named in its answer. Null when it named none or the call failed; never a copy of `model`.
+             */
+            provider_reported_model?: string | null;
+            /**
+             * Provider Response Id
+             * @description The provider's own id for the answer. Null when it gave none or the call failed.
+             */
+            provider_response_id?: string | null;
+            /** Reasoning Tokens */
+            reasoning_tokens?: number | null;
+            /**
+             * Role
+             * @description `classifier` for the router's classifier call, else `attempt`.
+             */
+            role: string;
+            /** Route Tier */
+            route_tier?: string | null;
+            /**
+             * Served
+             * @description True for the call whose answer the request returned.
+             * @default false
+             */
+            served: boolean;
+            /**
+             * Usd Cost
+             * @description The call's cost in USD as a decimal string. Null when it failed unbilled, the model is unpriced, or no usage was reported.
+             */
+            usd_cost?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * ResponsesRequest
          * @description OpenAI's Responses request. Unknown fields are allowed through, so a
          *     newer harmless field does not break a client.
@@ -2862,6 +3445,12 @@ export interface components {
                 [key: string]: unknown;
             } | null;
             /**
+             * Purpose
+             * @description What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.
+             * @example summarize_ticket
+             */
+            purpose?: string | null;
+            /**
              * Router
              * @description The router document, as `router` in models.json: tiers with their candidates, default_tier, and the classifier. Candidates are returned as given and never run, so they may name engines the service does not have.
              */
@@ -2884,8 +3473,22 @@ export interface components {
         /**
          * RouteResponse
          * @description Where the router sends the request, and what classifying cost.
+         *
+         *     No model answers on this route, so the record's answering-call fields
+         *     (`provider`, `provider_reported_model`, `provider_response_id`) are
+         *     null; `calls` lists the classifier's calls.
          */
         RouteResponse: {
+            /**
+             * Billed Calls
+             * @description How many of `calls` the provider reported usage for.
+             */
+            billed_calls?: number | null;
+            /**
+             * Calls
+             * @description Every provider call the request made, in order. Empty on a cache hit, which made none.
+             */
+            calls?: components["schemas"]["RequestCall"][];
             /**
              * Candidates
              * @description The tier's candidates in order, as engine:model strings.
@@ -2904,10 +3507,55 @@ export interface components {
             /** Config Id */
             config_id?: string | null;
             /**
+             * Estimated Calls
+             * @description How many calls were priced from estimated tokens, as a stream closed before the provider reported its usage is.
+             */
+            estimated_calls?: number | null;
+            /**
+             * Failed Calls
+             * @description How many of `calls` ended in an error.
+             */
+            failed_calls?: number | null;
+            /**
              * Method
              * @description How the tier was chosen: classifier, low_confidence, floor, ceiling, override, or default.
              */
             method: string;
+            /**
+             * Provider
+             * @description The vendor whose model answered: openai, anthropic, google, ...
+             */
+            provider?: string | null;
+            /**
+             * Provider Reported Model
+             * @description The exact model the provider named in the answer, such as the dated version behind an alias. `model` is the one asked for. Null when the provider named none: Bedrock, and every image, video, voice and classification call. Never a copy of `model`, so null means unknown.
+             */
+            provider_reported_model?: string | null;
+            /**
+             * Provider Response Id
+             * @description The provider's own id for the answer; on Bedrock, the AWS request id. Null when the provider gave none.
+             */
+            provider_response_id?: string | null;
+            /**
+             * Request Elapsed Ms
+             * @description How long the request was open in the library, in milliseconds: every attempt, fallback and classifier call included.
+             */
+            request_elapsed_ms?: number | null;
+            /**
+             * Request Id
+             * @description The request's id, also in the `X-Request-Id` response header. It is `request_id` in the request's `ai_api_request_cost` event in the cost file and `tag_request_id` on each call's `ai_api_call_cost` event, so keep it beside what the call was for. A caller with a service API key chooses it by sending `X-Request-Id`; otherwise the service makes one.
+             */
+            request_id?: string | null;
+            /**
+             * Request Operation
+             * @description The record's `operation`: the library call that was made, such as `asend_conversation`. Null without a record.
+             */
+            request_operation?: string | null;
+            /**
+             * Request Started At Utc
+             * @description When the library opened the request, ISO 8601 UTC.
+             */
+            request_started_at_utc?: string | null;
             /**
              * Thinking
              * @description The tier's thinking level, else the router's.
@@ -2919,10 +3567,25 @@ export interface components {
              */
             tier: string | null;
             /**
+             * Unpriced Calls
+             * @description How many billed calls have an amount the library could not price. Above zero, the request's totals are null.
+             */
+            unpriced_calls?: number | null;
+            /**
+             * Usd Classifier
+             * @description What the router's classifier calls cost in USD, as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.
+             */
+            usd_classifier?: string | null;
+            /**
              * Usd Cost
              * @description What the classifier calls cost, every attempt included.
              */
             usd_cost: string;
+            /**
+             * Usd Wasted
+             * @description What was billed for answers the request did not return, such as an attempt before a fallback, in USD as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.
+             */
+            usd_wasted?: string | null;
         };
         /**
          * RunGrantRequest
@@ -3085,6 +3748,12 @@ export interface components {
              */
             model?: string | null;
             /**
+             * Purpose
+             * @description What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.
+             * @example summarize_ticket
+             */
+            purpose?: string | null;
+            /**
              * Speaking Rate
              * @default 1
              */
@@ -3124,6 +3793,16 @@ export interface components {
             /** Audio Format */
             audio_format?: string | null;
             /**
+             * Billed Calls
+             * @description How many of `calls` the provider reported usage for.
+             */
+            billed_calls?: number | null;
+            /**
+             * Calls
+             * @description Every provider call the request made, in order. Empty on a cache hit, which made none.
+             */
+            calls?: components["schemas"]["RequestCall"][];
+            /**
              * Duration Seconds
              * @description Length of the clip, when the engine can measure it.
              */
@@ -3131,10 +3810,80 @@ export interface components {
             /** Engine */
             engine: string;
             /**
+             * Estimated Calls
+             * @description How many calls were priced from estimated tokens, as a stream closed before the provider reported its usage is.
+             */
+            estimated_calls?: number | null;
+            /**
+             * Failed Calls
+             * @description How many of `calls` ended in an error.
+             */
+            failed_calls?: number | null;
+            /**
              * Model
              * @description The speech model that spoke the clip.
              */
             model?: string | null;
+            /**
+             * Provider
+             * @description The vendor whose model answered: openai, anthropic, google, ...
+             */
+            provider?: string | null;
+            /**
+             * Provider Reported Model
+             * @description The exact model the provider named in the answer, such as the dated version behind an alias. `model` is the one asked for. Null when the provider named none: Bedrock, and every image, video, voice and classification call. Never a copy of `model`, so null means unknown.
+             */
+            provider_reported_model?: string | null;
+            /**
+             * Provider Response Id
+             * @description The provider's own id for the answer; on Bedrock, the AWS request id. Null when the provider gave none.
+             */
+            provider_response_id?: string | null;
+            /**
+             * Request Elapsed Ms
+             * @description How long the request was open in the library, in milliseconds: every attempt, fallback and classifier call included.
+             */
+            request_elapsed_ms?: number | null;
+            /**
+             * Request Id
+             * @description The request's id, also in the `X-Request-Id` response header. It is `request_id` in the request's `ai_api_request_cost` event in the cost file and `tag_request_id` on each call's `ai_api_call_cost` event, so keep it beside what the call was for. A caller with a service API key chooses it by sending `X-Request-Id`; otherwise the service makes one.
+             */
+            request_id?: string | null;
+            /**
+             * Request Operation
+             * @description The record's `operation`: the library call that was made, such as `asend_conversation`. Null without a record.
+             */
+            request_operation?: string | null;
+            /**
+             * Request Started At Utc
+             * @description When the library opened the request, ISO 8601 UTC.
+             */
+            request_started_at_utc?: string | null;
+            /**
+             * Unpriced Calls
+             * @description How many billed calls have an amount the library could not price. Above zero, the request's totals are null.
+             */
+            unpriced_calls?: number | null;
+            /**
+             * Usd Classifier
+             * @description What the router's classifier calls cost in USD, as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.
+             */
+            usd_classifier?: string | null;
+            /**
+             * Usd Cost
+             * @description What the answering call cost in USD, as a decimal string. "0" for an answer served from the response cache. Null when the model is unpriced or the provider reported nothing to price.
+             */
+            usd_cost?: string | null;
+            /**
+             * Usd Total
+             * @description Everything the request spent in USD, as a decimal string: `usd_cost` plus any attempt that was billed and not used. Null when any call was unpriced.
+             */
+            usd_total?: string | null;
+            /**
+             * Usd Wasted
+             * @description What was billed for answers the request did not return, such as an attempt before a fallback, in USD as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.
+             */
+            usd_wasted?: string | null;
             /** Voice Id */
             voice_id?: string | null;
         };
@@ -3300,6 +4049,12 @@ export interface components {
             /** @description Ask the provider to cache the system prompt and tool definitions for reuse. Engines without a cache control ignore it. */
             prompt_cache?: components["schemas"]["PromptCache"] | null;
             /**
+             * Purpose
+             * @description What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.
+             * @example summarize_ticket
+             */
+            purpose?: string | null;
+            /**
              * Request Timeout Seconds
              * @description Timeout for each provider attempt, in seconds. Must be above 0. Retries and fallbacks each get their own, so the whole request can take longer. On the Bedrock engines it is the read timeout of the AWS connection. Omit it for the provider SDK's own timeout.
              */
@@ -3351,11 +4106,21 @@ export interface components {
          */
         StructuredResponse: {
             /**
+             * Billed Calls
+             * @description How many of `calls` the provider reported usage for.
+             */
+            billed_calls?: number | null;
+            /**
              * Cache Hit
              * @description True when the response cache answered and no provider was called; `usd_cost` is then "0" and `usd_saved` is what the original call cost.
              * @default false
              */
             cache_hit: boolean;
+            /**
+             * Calls
+             * @description Every provider call the request made, in order. Empty on a cache hit, which made none.
+             */
+            calls?: components["schemas"]["RequestCall"][];
             /**
              * Data
              * @description Parsed object, or null when finish_reason is not 'complete'.
@@ -3365,6 +4130,16 @@ export interface components {
             } | null;
             /** Engine */
             engine: string;
+            /**
+             * Estimated Calls
+             * @description How many calls were priced from estimated tokens, as a stream closed before the provider reported its usage is.
+             */
+            estimated_calls?: number | null;
+            /**
+             * Failed Calls
+             * @description How many of `calls` ended in an error.
+             */
+            failed_calls?: number | null;
             /**
              * Finish Reason
              * @description One of: complete, length, tool_use, refusal.
@@ -3378,10 +4153,55 @@ export interface components {
             /** Model */
             model?: string | null;
             /**
+             * Model Pin
+             * @description The `engine:model` the call was pinned to; null when it was not.
+             */
+            model_pin?: string | null;
+            /**
+             * Provider
+             * @description The vendor whose model answered: openai, anthropic, google, ...
+             */
+            provider?: string | null;
+            /**
+             * Provider Reported Model
+             * @description The exact model the provider named in the answer, such as the dated version behind an alias. `model` is the one asked for. Null when the provider named none: Bedrock, and every image, video, voice and classification call. Never a copy of `model`, so null means unknown.
+             */
+            provider_reported_model?: string | null;
+            /**
+             * Provider Response Id
+             * @description The provider's own id for the answer; on Bedrock, the AWS request id. Null when the provider gave none.
+             */
+            provider_response_id?: string | null;
+            /**
              * Raw Text
              * @description Model output before parsing, for diagnosing a null data field.
              */
             raw_text: string;
+            /**
+             * Request Elapsed Ms
+             * @description How long the request was open in the library, in milliseconds: every attempt, fallback and classifier call included.
+             */
+            request_elapsed_ms?: number | null;
+            /**
+             * Request Id
+             * @description The request's id, also in the `X-Request-Id` response header. It is `request_id` in the request's `ai_api_request_cost` event in the cost file and `tag_request_id` on each call's `ai_api_call_cost` event, so keep it beside what the call was for. A caller with a service API key chooses it by sending `X-Request-Id`; otherwise the service makes one.
+             */
+            request_id?: string | null;
+            /**
+             * Request Operation
+             * @description The record's `operation`: the library call that was made, such as `asend_conversation`. Null without a record.
+             */
+            request_operation?: string | null;
+            /**
+             * Request Started At Utc
+             * @description When the library opened the request, ISO 8601 UTC.
+             */
+            request_started_at_utc?: string | null;
+            /**
+             * Route Confidence
+             * @description The router classifier's confidence in the tier it picked, from 0 to 1. Null when the request was not routed, the classifier did not run, or it reported none.
+             */
+            route_confidence?: number | null;
             /**
              * Route Method
              * @description How the tier was chosen: 'classifier'; 'low_confidence' or 'default' when the classifier was unsure or unavailable; 'floor' or 'ceiling' when a limit moved the pick; 'pinned' or 'override' when the request fixed the tier. Null when the request was not routed.
@@ -3405,7 +4225,19 @@ export interface components {
              * @description The thinking level the model ran with, after the nearest-level rule. Null when the model has no thinking control.
              */
             thinking?: string | null;
+            /** @description The level asked for beside the one applied, and why they differ. Null on a stream of `/v1/completions`, whose record does not carry it. */
+            thinking_resolution?: components["schemas"]["ThinkingResolution"] | null;
+            /**
+             * Unpriced Calls
+             * @description How many billed calls have an amount the library could not price. Above zero, the request's totals are null.
+             */
+            unpriced_calls?: number | null;
             usage: components["schemas"]["TokenUsage"];
+            /**
+             * Usd Classifier
+             * @description What the router's classifier calls cost in USD, as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.
+             */
+            usd_classifier?: string | null;
             /**
              * Usd Cost
              * @description Cost of this call in USD, priced from the usage above plus any built-in tool fee, or null when the model carries no token rates in the registry or a built-in tool it used has no price on record. A string for the same reason the rates are strings: these are decimal money values, and binary floating point cannot hold them exactly. Null is not zero — null means the price is unknown, and a call that genuinely cost nothing reports a numeric zero.
@@ -3421,6 +4253,11 @@ export interface components {
              * @description Everything this request cost in USD, as a decimal string: the answering call, the router's classifier call, and any attempts that failed before it. `usd_cost` is the answering call alone. Null when any call in the request was unpriced.
              */
             usd_total?: string | null;
+            /**
+             * Usd Wasted
+             * @description What was billed for answers the request did not return, such as an attempt before a fallback, in USD as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.
+             */
+            usd_wasted?: string | null;
         };
         /**
          * TemperatureResolution
@@ -3440,6 +4277,32 @@ export interface components {
             /** Requested */
             requested: number;
         };
+        /**
+         * ThinkingResolution
+         * @description The thinking level a call asked for and the one the engine applied.
+         */
+        ThinkingResolution: {
+            /**
+             * Applied
+             * @description The level sent; null when the model has no thinking control.
+             */
+            applied?: string | null;
+            /**
+             * Exact
+             * @description True when `applied` is `requested`.
+             */
+            exact: boolean;
+            /**
+             * Reason
+             * @description Why they differ: unsupported_level, no_thinking_control, or an engine's own reason such as forced_tool_choice.
+             */
+            reason?: string | null;
+            /**
+             * Requested
+             * @description The level from the request, or the deployment's when it set none.
+             */
+            requested: string;
+        };
         /** TokenCountRequest */
         TokenCountRequest: {
             /**
@@ -3454,6 +4317,12 @@ export interface components {
             model?: string | null;
             /** Prompt */
             prompt: string;
+            /**
+             * Purpose
+             * @description What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.
+             * @example summarize_ticket
+             */
+            purpose?: string | null;
             /**
              * Tags
              * @description Your own data about this call, such as your customer, end-user or project ids, added to every log and cost event it emits as `tag_<name>` fields, so you can filter logs and split spend by it. Send opaque ids, never emails or names: values are logged as sent. At most 20 tags; names are 1 to 64 lowercase letters, digits or underscores; values are strings, numbers or booleans, at most 128 characters as text and not blank. Names the service sets itself are refused, so use your own (`customer_project`, not `project`): team, project, run_id, profile_id, credential_ref, tenant, purpose, a run grant's own tags, and the library's RESERVED_OBSERVABILITY_TAG_KEYS (caller_id, session_id, workflow_id, request_id, service, config_id, config_version, config_env, route_id, route_tier, route_method, router_role, candidate_index, model_pin, classifier_role, guardrail_check, guardrail_flags, speech_session_id). A refused tag is a 400 `invalid_tags` whose `tag` names it. Tags are never sent to the provider and are not part of the cache key.
@@ -3473,6 +4342,11 @@ export interface components {
             engine: string;
             /** Model */
             model?: string | null;
+            /**
+             * Request Id
+             * @description The request's id, also in the `X-Request-Id` response header. It is `request_id` in the request's `ai_api_request_cost` event in the cost file and `tag_request_id` on each call's `ai_api_call_cost` event, so keep it beside what the call was for. A caller with a service API key chooses it by sending `X-Request-Id`; otherwise the service makes one.
+             */
+            request_id?: string | null;
             /**
              * Token Count
              * @description Provider-side count for the prompt.
@@ -3542,6 +4416,11 @@ export interface components {
             input_tokens?: number | null;
             /** Output Tokens */
             output_tokens?: number | null;
+            /**
+             * Reasoning Tokens
+             * @description Tokens the model spent thinking, when the provider reports them apart. Already counted in output_tokens.
+             */
+            reasoning_tokens?: number | null;
             /** Total Tokens */
             total_tokens?: number | null;
         };
@@ -3653,6 +4532,12 @@ export interface components {
              */
             mime_type: string;
             /**
+             * Purpose
+             * @description What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.
+             * @example summarize_ticket
+             */
+            purpose?: string | null;
+            /**
              * Tags
              * @description Your own data about this call, such as your customer, end-user or project ids, added to every log and cost event it emits as `tag_<name>` fields, so you can filter logs and split spend by it. Send opaque ids, never emails or names: values are logged as sent. At most 20 tags; names are 1 to 64 lowercase letters, digits or underscores; values are strings, numbers or booleans, at most 128 characters as text and not blank. Names the service sets itself are refused, so use your own (`customer_project`, not `project`): team, project, run_id, profile_id, credential_ref, tenant, purpose, a run grant's own tags, and the library's RESERVED_OBSERVABILITY_TAG_KEYS (caller_id, session_id, workflow_id, request_id, service, config_id, config_version, config_env, route_id, route_tier, route_method, router_role, candidate_index, model_pin, classifier_role, guardrail_check, guardrail_flags, speech_session_id). A refused tag is a 400 `invalid_tags` whose `tag` names it. Tags are never sent to the provider and are not part of the cache key.
              * @example {
@@ -3668,6 +4553,10 @@ export interface components {
         /**
          * TranscriptionResponse
          * @description The transcript and which engine and model produced it.
+         *
+         *     Each engine tried is a provider call under the one `request_id`, so
+         *     `calls` lists the failed attempts too and `usd_total` counts any that
+         *     were billed.
          */
         TranscriptionResponse: {
             /** Attempts */
@@ -3679,16 +4568,96 @@ export interface components {
              * @description Audio length, when the provider reports it.
              */
             audio_seconds?: number | null;
+            /**
+             * Billed Calls
+             * @description How many of `calls` the provider reported usage for.
+             */
+            billed_calls?: number | null;
+            /**
+             * Calls
+             * @description Every provider call the request made, in order. Empty on a cache hit, which made none.
+             */
+            calls?: components["schemas"]["RequestCall"][];
             /** Engine */
             engine: string;
+            /**
+             * Estimated Calls
+             * @description How many calls were priced from estimated tokens, as a stream closed before the provider reported its usage is.
+             */
+            estimated_calls?: number | null;
+            /**
+             * Failed Calls
+             * @description How many of `calls` ended in an error.
+             */
+            failed_calls?: number | null;
             /** Input Tokens */
             input_tokens?: number | null;
             /** Model */
             model: string;
             /** Output Tokens */
             output_tokens?: number | null;
+            /**
+             * Provider
+             * @description The vendor whose model answered: openai, anthropic, google, ...
+             */
+            provider?: string | null;
+            /**
+             * Provider Reported Model
+             * @description The exact model the provider named in the answer, such as the dated version behind an alias. `model` is the one asked for. Null when the provider named none: Bedrock, and every image, video, voice and classification call. Never a copy of `model`, so null means unknown.
+             */
+            provider_reported_model?: string | null;
+            /**
+             * Provider Response Id
+             * @description The provider's own id for the answer; on Bedrock, the AWS request id. Null when the provider gave none.
+             */
+            provider_response_id?: string | null;
+            /**
+             * Request Elapsed Ms
+             * @description How long the request was open in the library, in milliseconds: every attempt, fallback and classifier call included.
+             */
+            request_elapsed_ms?: number | null;
+            /**
+             * Request Id
+             * @description The request's id, also in the `X-Request-Id` response header. It is `request_id` in the request's `ai_api_request_cost` event in the cost file and `tag_request_id` on each call's `ai_api_call_cost` event, so keep it beside what the call was for. A caller with a service API key chooses it by sending `X-Request-Id`; otherwise the service makes one.
+             */
+            request_id?: string | null;
+            /**
+             * Request Operation
+             * @description The record's `operation`: the library call that was made, such as `asend_conversation`. Null without a record.
+             */
+            request_operation?: string | null;
+            /**
+             * Request Started At Utc
+             * @description When the library opened the request, ISO 8601 UTC.
+             */
+            request_started_at_utc?: string | null;
             /** Text */
             text: string;
+            /**
+             * Unpriced Calls
+             * @description How many billed calls have an amount the library could not price. Above zero, the request's totals are null.
+             */
+            unpriced_calls?: number | null;
+            /**
+             * Usd Classifier
+             * @description What the router's classifier calls cost in USD, as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.
+             */
+            usd_classifier?: string | null;
+            /**
+             * Usd Cost
+             * @description What the answering call cost in USD, as a decimal string. "0" for an answer served from the response cache. Null when the model is unpriced or the provider reported nothing to price.
+             */
+            usd_cost?: string | null;
+            /**
+             * Usd Total
+             * @description Everything the request spent in USD, as a decimal string: `usd_cost` plus any attempt that was billed and not used. Null when any call was unpriced.
+             */
+            usd_total?: string | null;
+            /**
+             * Usd Wasted
+             * @description What was billed for answers the request did not return, such as an attempt before a fallback, in USD as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.
+             */
+            usd_wasted?: string | null;
         };
         /**
          * UserTokenRequest
@@ -3796,6 +4765,12 @@ export interface components {
             output_format: string;
             /** Prompt */
             prompt: string;
+            /**
+             * Purpose
+             * @description What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.
+             * @example summarize_ticket
+             */
+            purpose?: string | null;
             /** Resolution */
             resolution?: string | null;
             /** Seed */

@@ -32,6 +32,7 @@ from .artifacts import (
     write_job,
 )
 from .errors import public_error_text, scrub_secrets
+from .request_record import CollectedRecords, collected_records, media_outcome_fields
 
 logger: Final[logging.Logger] = logging.getLogger(__name__)
 
@@ -98,9 +99,29 @@ def run_video_job(
         prompt: What to generate.
         properties: The library's video properties object.
     """
+    with collected_records() as collected:
+        _run_video_job(caller, record, client, prompt, properties, collected)
+
+
+def _run_video_job(
+    caller: str,
+    record: JobRecord,
+    client: Any,
+    prompt: str,
+    properties: Any,
+    collected: CollectedRecords,
+) -> None:
+    """The job itself, inside the block that collects its calls' records."""
+
+    def save() -> None:
+        """Write the job with what its calls have cost so far."""
+        if collected.reports:
+            record.outcome = media_outcome_fields(collected)
+        write_job(caller, record)
+
     started: float = time.time()
     record.status = "generating"
-    write_job(caller, record)
+    save()
 
     try:
         submitted: Any = client.submit_video_generation(prompt, properties)
@@ -112,7 +133,7 @@ def run_video_job(
                 reported if reported is not None else estimated_percent(started)
             )
             record.estimated = reported is None
-            write_job(caller, record)
+            save()
 
             status: str = str(
                 getattr(getattr(provider_job, "status", None), "value", "")
@@ -132,7 +153,7 @@ def run_video_job(
                 getattr(provider_job, "error_message", None)
                 or f"Provider reported the job as {status}."
             )
-            write_job(caller, record)
+            save()
             return
 
         result: Any = client.download_video_result(provider_job)
@@ -159,10 +180,10 @@ def run_video_job(
             record.status = "ready"
             record.percent = 100.0
             record.estimated = False
-        write_job(caller, record)
+        save()
 
     except Exception as error:
         logger.exception("video job %s failed", record.job_id)
         record.status = "failed"
         record.error = public_error_text(error)
-        write_job(caller, record)
+        save()

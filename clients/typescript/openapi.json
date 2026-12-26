@@ -720,6 +720,24 @@
             ],
             "title": "Provider Batch Id"
           },
+          "provider_metadata": {
+            "additionalProperties": true,
+            "description": "What else the provider reported about the batch, as the library passes it on. The keys are the provider's and can change.",
+            "title": "Provider Metadata",
+            "type": "object"
+          },
+          "provider_model_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The model the provider ran the batch on, when it named one.",
+            "title": "Provider Model Name"
+          },
           "request_count": {
             "anyOf": [
               {
@@ -730,6 +748,18 @@
               }
             ],
             "title": "Request Count"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The request's id, also in the `X-Request-Id` response header. It is `request_id` in the request's `ai_api_request_cost` event in the cost file and `tag_request_id` on each call's `ai_api_call_cost` event, so keep it beside what the call was for. A caller with a service API key chooses it by sending `X-Request-Id`; otherwise the service makes one.",
+            "title": "Request Id"
           },
           "status": {
             "description": "One of: in_progress, canceling, ended, failed, expired, canceled. Results are available once the status is ended.",
@@ -758,6 +788,14 @@
               }
             ],
             "title": "Succeeded Count"
+          },
+          "thinking": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ThinkingResolution"
+            },
+            "description": "By `custom_id`: the thinking level each request asked for and the one it was sent with. Filled by the submit call; a later status call has none, since the provider does not keep it.",
+            "title": "Thinking",
+            "type": "object"
           }
         },
         "required": [
@@ -815,6 +853,26 @@
               }
             ],
             "title": "System Prompt"
+          },
+          "thinking": {
+            "anyOf": [
+              {
+                "enum": [
+                  "off",
+                  "minimal",
+                  "low",
+                  "medium",
+                  "high",
+                  "max"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "This request's thinking level; omit it for the deployment's. The answer's `thinking` says, by `custom_id`, the level each request was sent with.",
+            "title": "Thinking"
           }
         },
         "required": [
@@ -841,6 +899,12 @@
               }
             ],
             "title": "Error Message"
+          },
+          "provider_metadata": {
+            "additionalProperties": true,
+            "description": "What else the provider reported about this request, as the library passes it on. The keys are the provider's and can change.",
+            "title": "Provider Metadata",
+            "type": "object"
           },
           "status": {
             "description": "One of: succeeded, errored, canceled, expired.",
@@ -892,6 +956,18 @@
             ],
             "title": "Model"
           },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The request's id, also in the `X-Request-Id` response header. It is `request_id` in the request's `ai_api_request_cost` event in the cost file and `tag_request_id` on each call's `ai_api_call_cost` event, so keep it beside what the call was for. A caller with a service API key chooses it by sending `X-Request-Id`; otherwise the service makes one.",
+            "title": "Request Id"
+          },
           "results": {
             "items": {
               "$ref": "#/components/schemas/BatchResultItem"
@@ -927,6 +1003,22 @@
             ],
             "description": "Model name; omit to use the engine's default model.",
             "title": "Model"
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.",
+            "examples": [
+              "summarize_ticket"
+            ],
+            "title": "Purpose"
           },
           "requests": {
             "description": "Prompts to run; each needs a custom_id unique within the batch.",
@@ -1956,6 +2048,22 @@
             ],
             "description": "Ask the provider to cache the system prompt and tool definitions for reuse. Engines without a cache control ignore it."
           },
+          "purpose": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.",
+            "examples": [
+              "summarize_ticket"
+            ],
+            "title": "Purpose"
+          },
           "request_timeout_seconds": {
             "anyOf": [
               {
@@ -2058,6 +2166,18 @@
       "CompletionResponse": {
         "description": "Buffered completion result.\n\nSent with the library's `asend_prompt_with_result`, whose envelope says\nwhich engine and model answered and what the call used, so this response\ncarries usage and cost like `/v1/structured` and `/v1/conversations/turn`.\nThere is no finish reason: the text call does not report one.",
         "properties": {
+          "billed_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many of `calls` the provider reported usage for.",
+            "title": "Billed Calls"
+          },
           "builtin_tool_calls": {
             "description": "Each use of a provider-run built-in tool, in order.",
             "items": {
@@ -2092,10 +2212,42 @@
             "title": "Cache Hit",
             "type": "boolean"
           },
+          "calls": {
+            "description": "Every provider call the request made, in order. Empty on a cache hit, which made none.",
+            "items": {
+              "$ref": "#/components/schemas/RequestCall"
+            },
+            "title": "Calls",
+            "type": "array"
+          },
           "engine": {
             "description": "Engine that served the request.",
             "title": "Engine",
             "type": "string"
+          },
+          "estimated_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many calls were priced from estimated tokens, as a stream closed before the provider reported its usage is.",
+            "title": "Estimated Calls"
+          },
+          "failed_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many of `calls` ended in an error.",
+            "title": "Failed Calls"
           },
           "guardrail_flags": {
             "description": "Names of the deployment's guardrail checks that fired with action 'flag' on this call, on the request or the answer. The call went through; a check set to block answers 422 guardrail_blocked instead. Empty when no check fired or guardrails are off.",
@@ -2116,6 +2268,114 @@
             ],
             "description": "Model that served the request, or null for the engine default.",
             "title": "Model"
+          },
+          "model_pin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The `engine:model` the call was pinned to; null when it was not.",
+            "title": "Model Pin"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The vendor whose model answered: openai, anthropic, google, ...",
+            "title": "Provider"
+          },
+          "provider_reported_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The exact model the provider named in the answer, such as the dated version behind an alias. `model` is the one asked for. Null when the provider named none: Bedrock, and every image, video, voice and classification call. Never a copy of `model`, so null means unknown.",
+            "title": "Provider Reported Model"
+          },
+          "provider_response_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The provider's own id for the answer; on Bedrock, the AWS request id. Null when the provider gave none.",
+            "title": "Provider Response Id"
+          },
+          "request_elapsed_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long the request was open in the library, in milliseconds: every attempt, fallback and classifier call included.",
+            "title": "Request Elapsed Ms"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The request's id, also in the `X-Request-Id` response header. It is `request_id` in the request's `ai_api_request_cost` event in the cost file and `tag_request_id` on each call's `ai_api_call_cost` event, so keep it beside what the call was for. A caller with a service API key chooses it by sending `X-Request-Id`; otherwise the service makes one.",
+            "title": "Request Id"
+          },
+          "request_operation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The record's `operation`: the library call that was made, such as `asend_conversation`. Null without a record.",
+            "title": "Request Operation"
+          },
+          "request_started_at_utc": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the library opened the request, ISO 8601 UTC.",
+            "title": "Request Started At Utc"
+          },
+          "route_confidence": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The router classifier's confidence in the tier it picked, from 0 to 1. Null when the request was not routed, the classifier did not run, or it reported none.",
+            "title": "Route Confidence"
           },
           "route_method": {
             "anyOf": [
@@ -2172,9 +2432,44 @@
             "description": "The thinking level the model ran with, after the nearest-level rule. Null when the model has no thinking control.",
             "title": "Thinking"
           },
+          "thinking_resolution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ThinkingResolution"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The level asked for beside the one applied, and why they differ. Null on a stream of `/v1/completions`, whose record does not carry it."
+          },
+          "unpriced_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many billed calls have an amount the library could not price. Above zero, the request's totals are null.",
+            "title": "Unpriced Calls"
+          },
           "usage": {
             "$ref": "#/components/schemas/TokenUsage",
             "description": "Token counts of the call that answered."
+          },
+          "usd_classifier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the router's classifier calls cost in USD, as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.",
+            "title": "Usd Classifier"
           },
           "usd_cost": {
             "anyOf": [
@@ -2211,6 +2506,18 @@
             ],
             "description": "Everything this request cost in USD, as a decimal string: the answering call, the router's classifier call, and any attempts that failed before it. `usd_cost` is the answering call alone. Null when any call in the request was unpriced.",
             "title": "Usd Total"
+          },
+          "usd_wasted": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What was billed for answers the request did not return, such as an attempt before a fallback, in USD as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.",
+            "title": "Usd Wasted"
           }
         },
         "required": [
@@ -2327,6 +2634,22 @@
               }
             ],
             "description": "Ask the provider to cache the system prompt and tool definitions for reuse. Engines without a cache control ignore it."
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.",
+            "examples": [
+              "summarize_ticket"
+            ],
+            "title": "Purpose"
           },
           "request_timeout_seconds": {
             "anyOf": [
@@ -2479,6 +2802,18 @@
       "ConversationTurnResponse": {
         "description": "One assistant turn.\n\n`conversation_token` is opaque. Store it and echo it back on the next turn\nwithout inspecting it: it carries provider-specific content whose shape\nchanges with the engine and the library version, and parsing it would turn\na provider's internal representation into this service's contract.",
         "properties": {
+          "billed_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many of `calls` the provider reported usage for.",
+            "title": "Billed Calls"
+          },
           "builtin_tool_calls": {
             "description": "Each use of a provider-run built-in tool, in order.",
             "items": {
@@ -2513,6 +2848,14 @@
             "title": "Cache Hit",
             "type": "boolean"
           },
+          "calls": {
+            "description": "Every provider call the request made, in order. Empty on a cache hit, which made none.",
+            "items": {
+              "$ref": "#/components/schemas/RequestCall"
+            },
+            "title": "Calls",
+            "type": "array"
+          },
           "conversation_token": {
             "anyOf": [
               {
@@ -2528,6 +2871,30 @@
           "engine": {
             "title": "Engine",
             "type": "string"
+          },
+          "estimated_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many calls were priced from estimated tokens, as a stream closed before the provider reported its usage is.",
+            "title": "Estimated Calls"
+          },
+          "failed_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many of `calls` ended in an error.",
+            "title": "Failed Calls"
           },
           "finish_reason": {
             "description": "One of: complete, length, tool_use, refusal, paused. 'paused' (Claude with built-in tools): the provider paused a long tool run. Send the conversation again with this turn's conversation_token as the last message and no new user message to continue it.",
@@ -2560,6 +2927,114 @@
               }
             ],
             "title": "Model"
+          },
+          "model_pin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The `engine:model` the call was pinned to; null when it was not.",
+            "title": "Model Pin"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The vendor whose model answered: openai, anthropic, google, ...",
+            "title": "Provider"
+          },
+          "provider_reported_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The exact model the provider named in the answer, such as the dated version behind an alias. `model` is the one asked for. Null when the provider named none: Bedrock, and every image, video, voice and classification call. Never a copy of `model`, so null means unknown.",
+            "title": "Provider Reported Model"
+          },
+          "provider_response_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The provider's own id for the answer; on Bedrock, the AWS request id. Null when the provider gave none.",
+            "title": "Provider Response Id"
+          },
+          "request_elapsed_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long the request was open in the library, in milliseconds: every attempt, fallback and classifier call included.",
+            "title": "Request Elapsed Ms"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The request's id, also in the `X-Request-Id` response header. It is `request_id` in the request's `ai_api_request_cost` event in the cost file and `tag_request_id` on each call's `ai_api_call_cost` event, so keep it beside what the call was for. A caller with a service API key chooses it by sending `X-Request-Id`; otherwise the service makes one.",
+            "title": "Request Id"
+          },
+          "request_operation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The record's `operation`: the library call that was made, such as `asend_conversation`. Null without a record.",
+            "title": "Request Operation"
+          },
+          "request_started_at_utc": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the library opened the request, ISO 8601 UTC.",
+            "title": "Request Started At Utc"
+          },
+          "route_confidence": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The router classifier's confidence in the tier it picked, from 0 to 1. Null when the request was not routed, the classifier did not run, or it reported none.",
+            "title": "Route Confidence"
           },
           "route_method": {
             "anyOf": [
@@ -2644,6 +3119,17 @@
             "description": "The thinking level the model ran with, after the nearest-level rule. Null when the model has no thinking control.",
             "title": "Thinking"
           },
+          "thinking_resolution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ThinkingResolution"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The level asked for beside the one applied, and why they differ. Null on a stream of `/v1/completions`, whose record does not carry it."
+          },
           "thinking_text": {
             "anyOf": [
               {
@@ -2663,8 +3149,32 @@
             "title": "Tool Calls",
             "type": "array"
           },
+          "unpriced_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many billed calls have an amount the library could not price. Above zero, the request's totals are null.",
+            "title": "Unpriced Calls"
+          },
           "usage": {
             "$ref": "#/components/schemas/TokenUsage"
+          },
+          "usd_classifier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the router's classifier calls cost in USD, as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.",
+            "title": "Usd Classifier"
           },
           "usd_cost": {
             "anyOf": [
@@ -2701,6 +3211,18 @@
             ],
             "description": "Everything this request cost in USD, as a decimal string: the answering call, the router's classifier call, and any attempts that failed before it. `usd_cost` is the answering call alone. Null when any call in the request was unpriced.",
             "title": "Usd Total"
+          },
+          "usd_wasted": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What was billed for answers the request did not return, such as an attempt before a fallback, in USD as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.",
+            "title": "Usd Wasted"
           }
         },
         "required": [
@@ -2977,6 +3499,22 @@
             ],
             "title": "Model"
           },
+          "purpose": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.",
+            "examples": [
+              "summarize_ticket"
+            ],
+            "title": "Purpose"
+          },
           "tags": {
             "anyOf": [
               {
@@ -3027,6 +3565,26 @@
       },
       "EmbeddingsResponse": {
         "properties": {
+          "billed_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many of `calls` the provider reported usage for.",
+            "title": "Billed Calls"
+          },
+          "calls": {
+            "description": "Every provider call the request made, in order. Empty on a cache hit, which made none.",
+            "items": {
+              "$ref": "#/components/schemas/RequestCall"
+            },
+            "title": "Calls",
+            "type": "array"
+          },
           "dimensions": {
             "anyOf": [
               {
@@ -3043,6 +3601,30 @@
             "title": "Engine",
             "type": "string"
           },
+          "estimated_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many calls were priced from estimated tokens, as a stream closed before the provider reported its usage is.",
+            "title": "Estimated Calls"
+          },
+          "failed_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many of `calls` ended in an error.",
+            "title": "Failed Calls"
+          },
           "model": {
             "anyOf": [
               {
@@ -3053,6 +3635,150 @@
               }
             ],
             "title": "Model"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The vendor whose model answered: openai, anthropic, google, ...",
+            "title": "Provider"
+          },
+          "provider_reported_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The exact model the provider named in the answer, such as the dated version behind an alias. `model` is the one asked for. Null when the provider named none: Bedrock, and every image, video, voice and classification call. Never a copy of `model`, so null means unknown.",
+            "title": "Provider Reported Model"
+          },
+          "provider_response_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The provider's own id for the answer; on Bedrock, the AWS request id. Null when the provider gave none.",
+            "title": "Provider Response Id"
+          },
+          "request_elapsed_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long the request was open in the library, in milliseconds: every attempt, fallback and classifier call included.",
+            "title": "Request Elapsed Ms"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The request's id, also in the `X-Request-Id` response header. It is `request_id` in the request's `ai_api_request_cost` event in the cost file and `tag_request_id` on each call's `ai_api_call_cost` event, so keep it beside what the call was for. A caller with a service API key chooses it by sending `X-Request-Id`; otherwise the service makes one.",
+            "title": "Request Id"
+          },
+          "request_operation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The record's `operation`: the library call that was made, such as `asend_conversation`. Null without a record.",
+            "title": "Request Operation"
+          },
+          "request_started_at_utc": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the library opened the request, ISO 8601 UTC.",
+            "title": "Request Started At Utc"
+          },
+          "unpriced_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many billed calls have an amount the library could not price. Above zero, the request's totals are null.",
+            "title": "Unpriced Calls"
+          },
+          "usd_classifier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the router's classifier calls cost in USD, as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.",
+            "title": "Usd Classifier"
+          },
+          "usd_cost": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the answering call cost in USD, as a decimal string. \"0\" for an answer served from the response cache. Null when the model is unpriced or the provider reported nothing to price.",
+            "title": "Usd Cost"
+          },
+          "usd_total": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Everything the request spent in USD, as a decimal string: `usd_cost` plus any attempt that was billed and not used. Null when any call was unpriced.",
+            "title": "Usd Total"
+          },
+          "usd_wasted": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What was billed for answers the request did not return, such as an attempt before a fallback, in USD as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.",
+            "title": "Usd Wasted"
           },
           "vectors": {
             "items": {
@@ -3222,6 +3948,18 @@
             "description": "HTTP status reported by the provider, when one was reported.",
             "title": "Provider Status"
           },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The request's id, also in the `X-Request-Id` response header. When the request reached a provider call, it is `request_id` in the `ai_api_request_cost` event that says what the failed request cost. A request refused before any provider call has no event; the id still names it in the service's logs.",
+            "title": "Request Id"
+          },
           "tag": {
             "anyOf": [
               {
@@ -3344,6 +4082,22 @@
             "title": "Prompt",
             "type": "string"
           },
+          "purpose": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.",
+            "examples": [
+              "summarize_ticket"
+            ],
+            "title": "Purpose"
+          },
           "quality": {
             "default": "medium",
             "description": "Provider quality hint.",
@@ -3420,6 +4174,26 @@
             "title": "Artifacts",
             "type": "array"
           },
+          "billed_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many of `calls` the provider reported usage for.",
+            "title": "Billed Calls"
+          },
+          "calls": {
+            "description": "Every provider call the request made, in order. Empty on a cache hit, which made none.",
+            "items": {
+              "$ref": "#/components/schemas/RequestCall"
+            },
+            "title": "Calls",
+            "type": "array"
+          },
           "engine": {
             "anyOf": [
               {
@@ -3431,6 +4205,30 @@
             ],
             "title": "Engine"
           },
+          "estimated_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many calls were priced from estimated tokens, as a stream closed before the provider reported its usage is.",
+            "title": "Estimated Calls"
+          },
+          "failed_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many of `calls` ended in an error.",
+            "title": "Failed Calls"
+          },
           "model": {
             "anyOf": [
               {
@@ -3441,6 +4239,150 @@
               }
             ],
             "title": "Model"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The vendor whose model answered: openai, anthropic, google, ...",
+            "title": "Provider"
+          },
+          "provider_reported_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The exact model the provider named in the answer, such as the dated version behind an alias. `model` is the one asked for. Null when the provider named none: Bedrock, and every image, video, voice and classification call. Never a copy of `model`, so null means unknown.",
+            "title": "Provider Reported Model"
+          },
+          "provider_response_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The provider's own id for the answer; on Bedrock, the AWS request id. Null when the provider gave none.",
+            "title": "Provider Response Id"
+          },
+          "request_elapsed_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long the request was open in the library, in milliseconds: every attempt, fallback and classifier call included.",
+            "title": "Request Elapsed Ms"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The request's id, also in the `X-Request-Id` response header. It is `request_id` in the request's `ai_api_request_cost` event in the cost file and `tag_request_id` on each call's `ai_api_call_cost` event, so keep it beside what the call was for. A caller with a service API key chooses it by sending `X-Request-Id`; otherwise the service makes one.",
+            "title": "Request Id"
+          },
+          "request_operation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The record's `operation`: the library call that was made, such as `asend_conversation`. Null without a record.",
+            "title": "Request Operation"
+          },
+          "request_started_at_utc": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the library opened the request, ISO 8601 UTC.",
+            "title": "Request Started At Utc"
+          },
+          "unpriced_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many billed calls have an amount the library could not price. Above zero, the request's totals are null.",
+            "title": "Unpriced Calls"
+          },
+          "usd_classifier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the router's classifier calls cost in USD, as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.",
+            "title": "Usd Classifier"
+          },
+          "usd_cost": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the answering call cost in USD, as a decimal string. \"0\" for an answer served from the response cache. Null when the model is unpriced or the provider reported nothing to price.",
+            "title": "Usd Cost"
+          },
+          "usd_total": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Everything the request spent in USD, as a decimal string: `usd_cost` plus any attempt that was billed and not used. Null when any call was unpriced.",
+            "title": "Usd Total"
+          },
+          "usd_wasted": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What was billed for answers the request did not return, such as an attempt before a fallback, in USD as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.",
+            "title": "Usd Wasted"
           }
         },
         "required": [
@@ -3450,13 +4392,33 @@
         "type": "object"
       },
       "JobResponse": {
-        "description": "A generation job's progress.\n\n`percent` is a number a UI can render directly. `estimated` says whether it\nwas measured or derived: providers do not all report progress, so an\nestimate from elapsed time is offered rather than nothing, and is labelled\nso a caller can present it honestly. An estimate never reaches 100 \u2014 only\nthe job finishing sets that.",
+        "description": "A generation job's progress.\n\n`percent` is a number a UI can render directly. `estimated` says whether it\nwas measured or derived: providers do not all report progress, so an\nestimate from elapsed time is offered rather than nothing, and is labelled\nso a caller can present it honestly. An estimate never reaches 100 \u2014 only\nthe job finishing sets that.\n\n`request_id` is the id of the request that created the job, on every\nread of it. The job's provider calls are recorded under that id. The\ncost fields fill in as those calls finish: null while the job is queued,\nand complete once it is ready or failed.",
         "properties": {
           "artifacts": {
             "items": {
               "$ref": "#/components/schemas/ArtifactRef"
             },
             "title": "Artifacts",
+            "type": "array"
+          },
+          "billed_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many of `calls` the provider reported usage for.",
+            "title": "Billed Calls"
+          },
+          "calls": {
+            "description": "Every provider call the request made, in order. Empty on a cache hit, which made none.",
+            "items": {
+              "$ref": "#/components/schemas/RequestCall"
+            },
+            "title": "Calls",
             "type": "array"
           },
           "engine": {
@@ -3486,6 +4448,30 @@
             "title": "Estimated",
             "type": "boolean"
           },
+          "estimated_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many calls were priced from estimated tokens, as a stream closed before the provider reported its usage is.",
+            "title": "Estimated Calls"
+          },
+          "failed_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many of `calls` ended in an error.",
+            "title": "Failed Calls"
+          },
           "job_id": {
             "title": "Job Id",
             "type": "string"
@@ -3506,10 +4492,154 @@
             "title": "Percent",
             "type": "number"
           },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The vendor whose model answered: openai, anthropic, google, ...",
+            "title": "Provider"
+          },
+          "provider_reported_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The exact model the provider named in the answer, such as the dated version behind an alias. `model` is the one asked for. Null when the provider named none: Bedrock, and every image, video, voice and classification call. Never a copy of `model`, so null means unknown.",
+            "title": "Provider Reported Model"
+          },
+          "provider_response_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The provider's own id for the answer; on Bedrock, the AWS request id. Null when the provider gave none.",
+            "title": "Provider Response Id"
+          },
+          "request_elapsed_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long the request was open in the library, in milliseconds: every attempt, fallback and classifier call included.",
+            "title": "Request Elapsed Ms"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The request's id, also in the `X-Request-Id` response header. It is `request_id` in the request's `ai_api_request_cost` event in the cost file and `tag_request_id` on each call's `ai_api_call_cost` event, so keep it beside what the call was for. A caller with a service API key chooses it by sending `X-Request-Id`; otherwise the service makes one.",
+            "title": "Request Id"
+          },
+          "request_operation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The record's `operation`: the library call that was made, such as `asend_conversation`. Null without a record.",
+            "title": "Request Operation"
+          },
+          "request_started_at_utc": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the library opened the request, ISO 8601 UTC.",
+            "title": "Request Started At Utc"
+          },
           "status": {
             "description": "One of: queued, generating, ready, failed.",
             "title": "Status",
             "type": "string"
+          },
+          "unpriced_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many billed calls have an amount the library could not price. Above zero, the request's totals are null.",
+            "title": "Unpriced Calls"
+          },
+          "usd_classifier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the router's classifier calls cost in USD, as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.",
+            "title": "Usd Classifier"
+          },
+          "usd_cost": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the answering call cost in USD, as a decimal string. \"0\" for an answer served from the response cache. Null when the model is unpriced or the provider reported nothing to price.",
+            "title": "Usd Cost"
+          },
+          "usd_total": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Everything the request spent in USD, as a decimal string: `usd_cost` plus any attempt that was billed and not used. Null when any call was unpriced.",
+            "title": "Usd Total"
+          },
+          "usd_wasted": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What was billed for answers the request did not return, such as an attempt before a fallback, in USD as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.",
+            "title": "Usd Wasted"
           }
         },
         "required": [
@@ -3555,6 +4685,42 @@
       "ModelInfo": {
         "description": "Catalog entry for one model.\n\n`status` and `sunset_date` are the fields worth reading before pinning a\nmodel: the library refuses retired models outright, and a deprecated one\nnames its replacement.",
         "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the model is for, as text to show a person; the same text `GET /v1/catalog` gives. The wording changes between library versions, so show it and do not match on it.",
+            "title": "Description"
+          },
+          "description_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`published` when the description is quoted from the page at `description_url`, usually the provider's; `library` when it is the library's sentence for the model's capability.",
+            "title": "Description Source"
+          },
+          "description_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The page a published description is quoted from, else null.",
+            "title": "Description Url"
+          },
           "model": {
             "title": "Model",
             "type": "string"
@@ -3870,6 +5036,195 @@
         "title": "ReadinessResponse",
         "type": "object"
       },
+      "RequestCall": {
+        "additionalProperties": true,
+        "description": "One provider call a request made, as its cost event lists it.\n\nA request can make several: an attempt that failed, each fallback, the\nrouter's classifier. The fields are the ones in the `calls` list of the\nrequest's `ai_api_request_cost` event, plus `provider`. A field the\nlibrary adds to that list is served here too.",
+        "properties": {
+          "call_id": {
+            "description": "The id of the call's own `ai_api_call_cost` event.",
+            "title": "Call Id",
+            "type": "string"
+          },
+          "error_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The exception's class name when the call failed. Never its message.",
+            "title": "Error Type"
+          },
+          "fallback_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fallback Reason"
+          },
+          "input_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Tokens"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The model asked for.",
+            "title": "Model"
+          },
+          "outcome": {
+            "description": "`ok` or `error`.",
+            "title": "Outcome",
+            "type": "string"
+          },
+          "output_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Tokens"
+          },
+          "pricing_effective_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pricing Effective Date"
+          },
+          "pricing_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pricing Source"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The vendor: openai, anthropic, google, ...",
+            "title": "Provider"
+          },
+          "provider_engine": {
+            "description": "The engine the call was made on.",
+            "title": "Provider Engine",
+            "type": "string"
+          },
+          "provider_reported_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The exact model the provider named in its answer. Null when it named none or the call failed; never a copy of `model`.",
+            "title": "Provider Reported Model"
+          },
+          "provider_response_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The provider's own id for the answer. Null when it gave none or the call failed.",
+            "title": "Provider Response Id"
+          },
+          "reasoning_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning Tokens"
+          },
+          "role": {
+            "description": "`classifier` for the router's classifier call, else `attempt`.",
+            "title": "Role",
+            "type": "string"
+          },
+          "route_tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Route Tier"
+          },
+          "served": {
+            "default": false,
+            "description": "True for the call whose answer the request returned.",
+            "title": "Served",
+            "type": "boolean"
+          },
+          "usd_cost": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The call's cost in USD as a decimal string. Null when it failed unbilled, the model is unpriced, or no usage was reported.",
+            "title": "Usd Cost"
+          }
+        },
+        "required": [
+          "call_id",
+          "role",
+          "provider_engine",
+          "outcome"
+        ],
+        "title": "RequestCall",
+        "type": "object"
+      },
       "ResponsesRequest": {
         "additionalProperties": true,
         "description": "OpenAI's Responses request. Unknown fields are allowed through, so a\nnewer harmless field does not break a client.",
@@ -4065,6 +5420,22 @@
             "description": "Routing options such as route, route_floor, and route_ceiling, as the library accepts them.",
             "title": "Provider Options"
           },
+          "purpose": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.",
+            "examples": [
+              "summarize_ticket"
+            ],
+            "title": "Purpose"
+          },
           "router": {
             "additionalProperties": true,
             "description": "The router document, as `router` in models.json: tiers with their candidates, default_tier, and the classifier. Candidates are returned as given and never run, so they may name engines the service does not have.",
@@ -4120,8 +5491,28 @@
         "type": "object"
       },
       "RouteResponse": {
-        "description": "Where the router sends the request, and what classifying cost.",
+        "description": "Where the router sends the request, and what classifying cost.\n\nNo model answers on this route, so the record's answering-call fields\n(`provider`, `provider_reported_model`, `provider_response_id`) are\nnull; `calls` lists the classifier's calls.",
         "properties": {
+          "billed_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many of `calls` the provider reported usage for.",
+            "title": "Billed Calls"
+          },
+          "calls": {
+            "description": "Every provider call the request made, in order. Empty on a cache hit, which made none.",
+            "items": {
+              "$ref": "#/components/schemas/RequestCall"
+            },
+            "title": "Calls",
+            "type": "array"
+          },
           "candidates": {
             "description": "The tier's candidates in order, as engine:model strings.",
             "items": {
@@ -4165,10 +5556,118 @@
             ],
             "title": "Config Id"
           },
+          "estimated_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many calls were priced from estimated tokens, as a stream closed before the provider reported its usage is.",
+            "title": "Estimated Calls"
+          },
+          "failed_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many of `calls` ended in an error.",
+            "title": "Failed Calls"
+          },
           "method": {
             "description": "How the tier was chosen: classifier, low_confidence, floor, ceiling, override, or default.",
             "title": "Method",
             "type": "string"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The vendor whose model answered: openai, anthropic, google, ...",
+            "title": "Provider"
+          },
+          "provider_reported_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The exact model the provider named in the answer, such as the dated version behind an alias. `model` is the one asked for. Null when the provider named none: Bedrock, and every image, video, voice and classification call. Never a copy of `model`, so null means unknown.",
+            "title": "Provider Reported Model"
+          },
+          "provider_response_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The provider's own id for the answer; on Bedrock, the AWS request id. Null when the provider gave none.",
+            "title": "Provider Response Id"
+          },
+          "request_elapsed_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long the request was open in the library, in milliseconds: every attempt, fallback and classifier call included.",
+            "title": "Request Elapsed Ms"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The request's id, also in the `X-Request-Id` response header. It is `request_id` in the request's `ai_api_request_cost` event in the cost file and `tag_request_id` on each call's `ai_api_call_cost` event, so keep it beside what the call was for. A caller with a service API key chooses it by sending `X-Request-Id`; otherwise the service makes one.",
+            "title": "Request Id"
+          },
+          "request_operation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The record's `operation`: the library call that was made, such as `asend_conversation`. Null without a record.",
+            "title": "Request Operation"
+          },
+          "request_started_at_utc": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the library opened the request, ISO 8601 UTC.",
+            "title": "Request Started At Utc"
           },
           "thinking": {
             "anyOf": [
@@ -4194,10 +5693,46 @@
             "description": "The tier picked.",
             "title": "Tier"
           },
+          "unpriced_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many billed calls have an amount the library could not price. Above zero, the request's totals are null.",
+            "title": "Unpriced Calls"
+          },
+          "usd_classifier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the router's classifier calls cost in USD, as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.",
+            "title": "Usd Classifier"
+          },
           "usd_cost": {
             "description": "What the classifier calls cost, every attempt included.",
             "title": "Usd Cost",
             "type": "string"
+          },
+          "usd_wasted": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What was billed for answers the request did not return, such as an attempt before a fallback, in USD as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.",
+            "title": "Usd Wasted"
           }
         },
         "required": [
@@ -4494,6 +6029,22 @@
             "description": "A `models.name` from /v1/voices; omit for `default_model`. A name the engine does not list is refused with a 400, and one the deployment's allow/deny lists refuse with a 403. The azure engine chooses its own model and refuses this field.",
             "title": "Model"
           },
+          "purpose": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.",
+            "examples": [
+              "summarize_ticket"
+            ],
+            "title": "Purpose"
+          },
           "speaking_rate": {
             "default": 1.0,
             "exclusiveMinimum": 0.0,
@@ -4588,6 +6139,26 @@
             ],
             "title": "Audio Format"
           },
+          "billed_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many of `calls` the provider reported usage for.",
+            "title": "Billed Calls"
+          },
+          "calls": {
+            "description": "Every provider call the request made, in order. Empty on a cache hit, which made none.",
+            "items": {
+              "$ref": "#/components/schemas/RequestCall"
+            },
+            "title": "Calls",
+            "type": "array"
+          },
           "duration_seconds": {
             "anyOf": [
               {
@@ -4604,6 +6175,30 @@
             "title": "Engine",
             "type": "string"
           },
+          "estimated_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many calls were priced from estimated tokens, as a stream closed before the provider reported its usage is.",
+            "title": "Estimated Calls"
+          },
+          "failed_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many of `calls` ended in an error.",
+            "title": "Failed Calls"
+          },
           "model": {
             "anyOf": [
               {
@@ -4615,6 +6210,150 @@
             ],
             "description": "The speech model that spoke the clip.",
             "title": "Model"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The vendor whose model answered: openai, anthropic, google, ...",
+            "title": "Provider"
+          },
+          "provider_reported_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The exact model the provider named in the answer, such as the dated version behind an alias. `model` is the one asked for. Null when the provider named none: Bedrock, and every image, video, voice and classification call. Never a copy of `model`, so null means unknown.",
+            "title": "Provider Reported Model"
+          },
+          "provider_response_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The provider's own id for the answer; on Bedrock, the AWS request id. Null when the provider gave none.",
+            "title": "Provider Response Id"
+          },
+          "request_elapsed_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long the request was open in the library, in milliseconds: every attempt, fallback and classifier call included.",
+            "title": "Request Elapsed Ms"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The request's id, also in the `X-Request-Id` response header. It is `request_id` in the request's `ai_api_request_cost` event in the cost file and `tag_request_id` on each call's `ai_api_call_cost` event, so keep it beside what the call was for. A caller with a service API key chooses it by sending `X-Request-Id`; otherwise the service makes one.",
+            "title": "Request Id"
+          },
+          "request_operation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The record's `operation`: the library call that was made, such as `asend_conversation`. Null without a record.",
+            "title": "Request Operation"
+          },
+          "request_started_at_utc": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the library opened the request, ISO 8601 UTC.",
+            "title": "Request Started At Utc"
+          },
+          "unpriced_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many billed calls have an amount the library could not price. Above zero, the request's totals are null.",
+            "title": "Unpriced Calls"
+          },
+          "usd_classifier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the router's classifier calls cost in USD, as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.",
+            "title": "Usd Classifier"
+          },
+          "usd_cost": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the answering call cost in USD, as a decimal string. \"0\" for an answer served from the response cache. Null when the model is unpriced or the provider reported nothing to price.",
+            "title": "Usd Cost"
+          },
+          "usd_total": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Everything the request spent in USD, as a decimal string: `usd_cost` plus any attempt that was billed and not used. Null when any call was unpriced.",
+            "title": "Usd Total"
+          },
+          "usd_wasted": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What was billed for answers the request did not return, such as an attempt before a fallback, in USD as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.",
+            "title": "Usd Wasted"
           },
           "voice_id": {
             "anyOf": [
@@ -5049,6 +6788,22 @@
             ],
             "description": "Ask the provider to cache the system prompt and tool definitions for reuse. Engines without a cache control ignore it."
           },
+          "purpose": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.",
+            "examples": [
+              "summarize_ticket"
+            ],
+            "title": "Purpose"
+          },
           "request_timeout_seconds": {
             "anyOf": [
               {
@@ -5181,11 +6936,31 @@
       "StructuredResponse": {
         "description": "Schema-validated structured output.\n\n`data` is null whenever `finish_reason` is not `complete`: the model was\ncut off by the token budget or refused. Read `finish_reason` before `data`,\nor a truncated response is indistinguishable from an empty result.",
         "properties": {
+          "billed_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many of `calls` the provider reported usage for.",
+            "title": "Billed Calls"
+          },
           "cache_hit": {
             "default": false,
             "description": "True when the response cache answered and no provider was called; `usd_cost` is then \"0\" and `usd_saved` is what the original call cost.",
             "title": "Cache Hit",
             "type": "boolean"
+          },
+          "calls": {
+            "description": "Every provider call the request made, in order. Empty on a cache hit, which made none.",
+            "items": {
+              "$ref": "#/components/schemas/RequestCall"
+            },
+            "title": "Calls",
+            "type": "array"
           },
           "data": {
             "anyOf": [
@@ -5203,6 +6978,30 @@
           "engine": {
             "title": "Engine",
             "type": "string"
+          },
+          "estimated_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many calls were priced from estimated tokens, as a stream closed before the provider reported its usage is.",
+            "title": "Estimated Calls"
+          },
+          "failed_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many of `calls` ended in an error.",
+            "title": "Failed Calls"
           },
           "finish_reason": {
             "description": "One of: complete, length, tool_use, refusal.",
@@ -5228,10 +7027,118 @@
             ],
             "title": "Model"
           },
+          "model_pin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The `engine:model` the call was pinned to; null when it was not.",
+            "title": "Model Pin"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The vendor whose model answered: openai, anthropic, google, ...",
+            "title": "Provider"
+          },
+          "provider_reported_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The exact model the provider named in the answer, such as the dated version behind an alias. `model` is the one asked for. Null when the provider named none: Bedrock, and every image, video, voice and classification call. Never a copy of `model`, so null means unknown.",
+            "title": "Provider Reported Model"
+          },
+          "provider_response_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The provider's own id for the answer; on Bedrock, the AWS request id. Null when the provider gave none.",
+            "title": "Provider Response Id"
+          },
           "raw_text": {
             "description": "Model output before parsing, for diagnosing a null data field.",
             "title": "Raw Text",
             "type": "string"
+          },
+          "request_elapsed_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long the request was open in the library, in milliseconds: every attempt, fallback and classifier call included.",
+            "title": "Request Elapsed Ms"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The request's id, also in the `X-Request-Id` response header. It is `request_id` in the request's `ai_api_request_cost` event in the cost file and `tag_request_id` on each call's `ai_api_call_cost` event, so keep it beside what the call was for. A caller with a service API key chooses it by sending `X-Request-Id`; otherwise the service makes one.",
+            "title": "Request Id"
+          },
+          "request_operation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The record's `operation`: the library call that was made, such as `asend_conversation`. Null without a record.",
+            "title": "Request Operation"
+          },
+          "request_started_at_utc": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the library opened the request, ISO 8601 UTC.",
+            "title": "Request Started At Utc"
+          },
+          "route_confidence": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The router classifier's confidence in the tier it picked, from 0 to 1. Null when the request was not routed, the classifier did not run, or it reported none.",
+            "title": "Route Confidence"
           },
           "route_method": {
             "anyOf": [
@@ -5286,8 +7193,43 @@
             "description": "The thinking level the model ran with, after the nearest-level rule. Null when the model has no thinking control.",
             "title": "Thinking"
           },
+          "thinking_resolution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ThinkingResolution"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The level asked for beside the one applied, and why they differ. Null on a stream of `/v1/completions`, whose record does not carry it."
+          },
+          "unpriced_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many billed calls have an amount the library could not price. Above zero, the request's totals are null.",
+            "title": "Unpriced Calls"
+          },
           "usage": {
             "$ref": "#/components/schemas/TokenUsage"
+          },
+          "usd_classifier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the router's classifier calls cost in USD, as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.",
+            "title": "Usd Classifier"
           },
           "usd_cost": {
             "anyOf": [
@@ -5324,6 +7266,18 @@
             ],
             "description": "Everything this request cost in USD, as a decimal string: the answering call, the router's classifier call, and any attempts that failed before it. `usd_cost` is the answering call alone. Null when any call in the request was unpriced.",
             "title": "Usd Total"
+          },
+          "usd_wasted": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What was billed for answers the request did not return, such as an attempt before a fallback, in USD as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.",
+            "title": "Usd Wasted"
           }
         },
         "required": [
@@ -5373,6 +7327,51 @@
         "title": "TemperatureResolution",
         "type": "object"
       },
+      "ThinkingResolution": {
+        "description": "The thinking level a call asked for and the one the engine applied.",
+        "properties": {
+          "applied": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The level sent; null when the model has no thinking control.",
+            "title": "Applied"
+          },
+          "exact": {
+            "description": "True when `applied` is `requested`.",
+            "title": "Exact",
+            "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why they differ: unsupported_level, no_thinking_control, or an engine's own reason such as forced_tool_choice.",
+            "title": "Reason"
+          },
+          "requested": {
+            "description": "The level from the request, or the deployment's when it set none.",
+            "title": "Requested",
+            "type": "string"
+          }
+        },
+        "required": [
+          "requested",
+          "exact"
+        ],
+        "title": "ThinkingResolution",
+        "type": "object"
+      },
       "TokenCountRequest": {
         "properties": {
           "engine": {
@@ -5396,6 +7395,22 @@
             "maxLength": 200000,
             "title": "Prompt",
             "type": "string"
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.",
+            "examples": [
+              "summarize_ticket"
+            ],
+            "title": "Purpose"
           },
           "tags": {
             "anyOf": [
@@ -5461,6 +7476,18 @@
               }
             ],
             "title": "Model"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The request's id, also in the `X-Request-Id` response header. It is `request_id` in the request's `ai_api_request_cost` event in the cost file and `tag_request_id` on each call's `ai_api_call_cost` event, so keep it beside what the call was for. A caller with a service API key chooses it by sending `X-Request-Id`; otherwise the service makes one.",
+            "title": "Request Id"
           },
           "token_count": {
             "description": "Provider-side count for the prompt.",
@@ -5639,6 +7666,18 @@
               }
             ],
             "title": "Output Tokens"
+          },
+          "reasoning_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Tokens the model spent thinking, when the provider reports them apart. Already counted in output_tokens.",
+            "title": "Reasoning Tokens"
           },
           "total_tokens": {
             "anyOf": [
@@ -5846,6 +7885,22 @@
             "title": "Mime Type",
             "type": "string"
           },
+          "purpose": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.",
+            "examples": [
+              "summarize_ticket"
+            ],
+            "title": "Purpose"
+          },
           "tags": {
             "anyOf": [
               {
@@ -5895,7 +7950,7 @@
         "type": "object"
       },
       "TranscriptionResponse": {
-        "description": "The transcript and which engine and model produced it.",
+        "description": "The transcript and which engine and model produced it.\n\nEach engine tried is a provider call under the one `request_id`, so\n`calls` lists the failed attempts too and `usd_total` counts any that\nwere billed.",
         "properties": {
           "attempts": {
             "items": {
@@ -5927,9 +7982,53 @@
             "description": "Audio length, when the provider reports it.",
             "title": "Audio Seconds"
           },
+          "billed_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many of `calls` the provider reported usage for.",
+            "title": "Billed Calls"
+          },
+          "calls": {
+            "description": "Every provider call the request made, in order. Empty on a cache hit, which made none.",
+            "items": {
+              "$ref": "#/components/schemas/RequestCall"
+            },
+            "title": "Calls",
+            "type": "array"
+          },
           "engine": {
             "title": "Engine",
             "type": "string"
+          },
+          "estimated_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many calls were priced from estimated tokens, as a stream closed before the provider reported its usage is.",
+            "title": "Estimated Calls"
+          },
+          "failed_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many of `calls` ended in an error.",
+            "title": "Failed Calls"
           },
           "input_tokens": {
             "anyOf": [
@@ -5957,9 +8056,153 @@
             ],
             "title": "Output Tokens"
           },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The vendor whose model answered: openai, anthropic, google, ...",
+            "title": "Provider"
+          },
+          "provider_reported_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The exact model the provider named in the answer, such as the dated version behind an alias. `model` is the one asked for. Null when the provider named none: Bedrock, and every image, video, voice and classification call. Never a copy of `model`, so null means unknown.",
+            "title": "Provider Reported Model"
+          },
+          "provider_response_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The provider's own id for the answer; on Bedrock, the AWS request id. Null when the provider gave none.",
+            "title": "Provider Response Id"
+          },
+          "request_elapsed_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long the request was open in the library, in milliseconds: every attempt, fallback and classifier call included.",
+            "title": "Request Elapsed Ms"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The request's id, also in the `X-Request-Id` response header. It is `request_id` in the request's `ai_api_request_cost` event in the cost file and `tag_request_id` on each call's `ai_api_call_cost` event, so keep it beside what the call was for. A caller with a service API key chooses it by sending `X-Request-Id`; otherwise the service makes one.",
+            "title": "Request Id"
+          },
+          "request_operation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The record's `operation`: the library call that was made, such as `asend_conversation`. Null without a record.",
+            "title": "Request Operation"
+          },
+          "request_started_at_utc": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the library opened the request, ISO 8601 UTC.",
+            "title": "Request Started At Utc"
+          },
           "text": {
             "title": "Text",
             "type": "string"
+          },
+          "unpriced_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many billed calls have an amount the library could not price. Above zero, the request's totals are null.",
+            "title": "Unpriced Calls"
+          },
+          "usd_classifier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the router's classifier calls cost in USD, as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.",
+            "title": "Usd Classifier"
+          },
+          "usd_cost": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the answering call cost in USD, as a decimal string. \"0\" for an answer served from the response cache. Null when the model is unpriced or the provider reported nothing to price.",
+            "title": "Usd Cost"
+          },
+          "usd_total": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Everything the request spent in USD, as a decimal string: `usd_cost` plus any attempt that was billed and not used. Null when any call was unpriced.",
+            "title": "Usd Total"
+          },
+          "usd_wasted": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What was billed for answers the request did not return, such as an attempt before a fallback, in USD as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.",
+            "title": "Usd Wasted"
           }
         },
         "required": [
@@ -6244,6 +8487,22 @@
             "maxLength": 200000,
             "title": "Prompt",
             "type": "string"
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.",
+            "examples": [
+              "summarize_ticket"
+            ],
+            "title": "Purpose"
           },
           "resolution": {
             "anyOf": [
@@ -6647,7 +8906,7 @@
   "info": {
     "description": "HTTP interface to the ai-api-unified Python library. Breaking API changes bump the URI version (/v1 -> /v2); the service itself follows semantic versioning independently.",
     "title": "ai-api-unified-http",
-    "version": "3.5.0"
+    "version": "3.6.0"
   },
   "openapi": "3.1.0",
   "paths": {

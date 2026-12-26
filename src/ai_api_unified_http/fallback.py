@@ -38,6 +38,8 @@ from ai_api_unified import (
 from ai_api_unified.thinking import AIThinkingResolution
 from ai_api_unified.util.env_settings import EnvSettings
 
+from .request_record import record_fields
+
 # The library's settings keys for the chain and the reasons that move a
 # request. Since library 3.2.0 both live in models.json, as
 # `completions.fallbacks` and `completions.fallback_on`; these environment
@@ -175,22 +177,46 @@ def outcome_fields(result: Any) -> dict[str, Any]:
             fields reads as an unrouted call with no thinking or total.
 
     Returns:
-        dict[str, Any]: `route_tier`, `route_method`, `thinking`, and
-            `usd_total`.
+        dict[str, Any]: `route_tier`, `route_method`, `route_confidence`,
+            `model_pin`, `thinking`, `thinking_resolution`, `usd_total`, and
+            the fields of the request's record (see `record_fields`).
     """
     thinking: Any = getattr(result, "thinking", None)
-    applied: Any = (
-        thinking.applied if isinstance(thinking, AIThinkingResolution) else None
-    )
+    resolved: bool = isinstance(thinking, AIThinkingResolution)
+    applied: Any = thinking.applied if resolved else None
+    confidence: Any = getattr(result, "route_confidence", None)
+    record: dict[str, Any] = record_fields(result)
+    # The envelope names the vendor itself; the record's served call is the
+    # fallback for a result that does not.
+    vendor: str | None = _text_or_none(getattr(result, "provider", None))
+    if vendor is not None:
+        record["provider"] = vendor
     return {
         "route_tier": _text_or_none(getattr(result, "route_tier", None)),
         "route_method": _text_or_none(getattr(result, "route_method", None)),
+        "route_confidence": (
+            float(confidence)
+            if isinstance(confidence, (int, float)) and not isinstance(confidence, bool)
+            else None
+        ),
+        "model_pin": _text_or_none(getattr(result, "model_pin", None)),
         "thinking": applied.value if applied is not None else None,
+        "thinking_resolution": (
+            {
+                "requested": thinking.requested.value,
+                "applied": applied.value if applied is not None else None,
+                "exact": thinking.exact,
+                "reason": thinking.reason,
+            }
+            if resolved
+            else None
+        ),
         "usd_total": (
             "0"
             if getattr(result, "cache_hit", False) is True
             else report_total(getattr(result, "cost", None))
         ),
+        **record,
     }
 
 
@@ -200,7 +226,9 @@ def report_outcome_fields(report: AIRequestCostReport | None) -> dict[str, Any]:
     A stream has no result envelope, so the tier and the cost come from the
     request cost report that closes it. The answering call's cost is the
     line item the library marked as served. The report does not carry the
-    thinking level, so a stream does not report one.
+    thinking level, the classifier's confidence or a model pin, so a stream
+    reports none of them. It does carry the request's record: its id, which
+    model answered, and its calls.
     """
     if report is None:
         return {
@@ -208,6 +236,7 @@ def report_outcome_fields(report: AIRequestCostReport | None) -> dict[str, Any]:
             "route_method": None,
             "usd_cost": None,
             "usd_total": None,
+            **record_fields(None),
         }
     served: Any = next((item for item in report.calls if item.served), None)
     served_cost: Any = served.usd_cost if served is not None else None
@@ -216,6 +245,7 @@ def report_outcome_fields(report: AIRequestCostReport | None) -> dict[str, Any]:
         "route_method": _text_or_none(report.served_by_method),
         "usd_cost": str(served_cost) if served_cost is not None else None,
         "usd_total": report_total(report),
+        **record_fields(report),
     }
 
 

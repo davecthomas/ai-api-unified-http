@@ -1,4 +1,4 @@
-# ai-api-unified-http 3.5.0
+# ai-api-unified-http 3.6.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -547,6 +547,9 @@ curl -H "Authorization: Bearer $KEY" -d '{"engine": "claude", "prompt": "hi",
   `router_role`, `candidate_index`, `model_pin`, `classifier_role`,
   `guardrail_check`, `guardrail_flags`, `speech_session_id`). Use a name of
   your own, such as `customer_project`.
+- **What a call is for has its own field.** From 3.6.0 send `purpose` beside
+  `tags`, not as a tag; see
+  [The request id and record of an answer](#the-request-id-and-record-of-an-answer).
 - **A refused tag is a 400** `invalid_tags`, checked before anything is
   spent. The body's `tag` names the tag at fault; it is absent when the tags
   as a whole are wrong (more than 20).
@@ -742,6 +745,14 @@ same as `model`". What each engine reports:
 | Other embeddings, classification, images, video, voice | null | null |
 
 Neither field holds prompt or answer text.
+
+From 3.6.0 (library 4.27.0) the `request_id` of these events is the HTTP
+request's id: the one in the `X-Request-Id` response header and in the
+answer's `request_id`, and the caller's own when a service key sent one. Each
+`ai_api_call_cost` event has it as `tag_request_id`, and a response cache
+hit's event has it too. Before 3.6.0 the library made the id and no answer
+returned it. A routed call keeps the router's id as `tag_route_id`. See
+[The request id and record of an answer](#the-request-id-and-record-of-an-answer).
 
 ### OpenTelemetry
 
@@ -1139,10 +1150,14 @@ standard runners on public repositories.
 
 ### Errors
 
-Every error body has a machine-readable `error` code and a `detail` message:
+Every error body has a machine-readable `error` code and a `detail` message.
+From 3.6.0 it also has the request's `request_id`, the same id as the
+`X-Request-Id` response header (see
+[The request id and record of an answer](#the-request-id-and-record-of-an-answer)):
 
 ```json
-{"error": "not_found", "detail": "No model profile 'user-42'."}
+{"error": "not_found", "detail": "No model profile 'user-42'.",
+ "request_id": "5f0c1d6e2b7a4c0f9a3e8d1b6c4f2a70"}
 ```
 
 Many errors carry a more specific code, listed with their endpoint, such as
@@ -1390,6 +1405,131 @@ is priced at the fallback's rates, not the requested model's.
 A call that used [built-in tools](#built-in-tools) adds their fee to
 `usd_cost`, and reports it alone in `builtin_tool_usd`. A tool with no per-use
 price on record makes both null.
+
+### The request id and record of an answer
+
+From 3.6.0 (library 4.27.0) every request has an id, and every answer that
+called a provider says which model answered and what each call cost.
+
+**The id.** Every response carries it in the `X-Request-Id` header: a 200, a
+401, a 500, and a stream, where it is sent before the first event. A browser
+page can read it. Every JSON answer and every error body has it as
+`request_id` too. It is the `request_id` of the request's
+`ai_api_request_cost` event in the [cost file](#middleware-and-cost-events),
+and `tag_request_id` on each call's `ai_api_call_cost` event. Keep it beside
+whatever the call was for, and you can later find what that answer cost and
+which model gave it.
+
+```bash
+curl -i -H "Authorization: Bearer $KEY" -H "X-Request-Id: decision:8841" \
+  -d '{"engine": "claude", "prompt": "hi"}' "$BASE/v1/completions"
+# X-Request-Id: decision:8841
+# {"text": "...", "request_id": "decision:8841",
+#  "provider": "anthropic", "model": "claude-sonnet-5-6",
+#  "provider_reported_model": "claude-sonnet-5-6-20261101",
+#  "provider_response_id": "msg_01...", "usd_cost": "0.0038", "usd_total": "0.0038",
+#  "calls": [{"call_id": "...", "provider_engine": "claude", "served": true, ...}], ...}
+# cost file: {"event": "ai_api_request_cost", "request_id": "decision:8841", ...}
+```
+
+- **Choosing the id.** Send your own in `X-Request-Id` and the service uses
+  it. It must start with a letter or digit and hold at most 128 letters,
+  digits, `.`, `_`, `:` or `-`. Any other value is ignored, and the service
+  makes an id (32 hex characters); the response header always says which id
+  was used. Making it unique is up to you: two requests sent with one id
+  write two records with that id.
+- **Who may choose it.** A caller with a service API key. A
+  [run grant](#run-grants) key and a [user token](#user-tokens-one-user-from-a-browser)
+  cannot: each is handed to code the application does not run, and one that
+  could choose the id could write its spend under another request's. Their
+  header is ignored and they get the service's id.
+- **A request that never reached a provider** (a 401, a 422, a refused tag)
+  has an id and no cost event. The id still names it in the service's logs:
+  an unhandled 500 logs its traceback under the same id.
+- **One request can write several records.** Speech to text that tries a
+  second engine, and a video job's submit and download, are separate library
+  requests. They carry the same id, and the answer reads them as one.
+- **A video job** keeps the id of the request that created it. Every read of
+  the job returns that id as `request_id`, while the read's own
+  `X-Request-Id` header is the read's.
+- **A speech-to-speech session** has one id for the whole session, in its
+  `session.started` frame. A service key chooses it by sending
+  `X-Request-Id` with the handshake. The session's own cost event is found
+  by `session_id`.
+- **The OpenAI-compatible routes** return the id in the `X-Request-Id`
+  header and keep OpenAI's body shape.
+
+**Which model answered.** `model` is the model asked for.
+`provider_reported_model` is the exact model the provider named in its
+answer, such as the dated version behind an alias, and `provider_response_id`
+is the provider's own id for the answer (on Bedrock, the AWS request id).
+Both are null when the provider reported none, and `model` is never copied
+into them; the table under
+[Middleware and cost events](#middleware-and-cost-events) says which engine
+reports what. `provider` is the vendor.
+
+**Every call.** `calls` lists each provider call the request made, in order:
+an attempt that failed, each fallback, the router's classifier. Each has
+what the cost event has for it (`call_id`, `role`, `provider_engine`, `model`,
+`provider_reported_model`, `provider_response_id`, `outcome`, `error_type`,
+`fallback_reason`, tokens, `usd_cost`, `served`), plus `provider`. A failed
+call has its error's class name and never its message. `usd_wasted` is what
+was billed for answers that were not returned, and `usd_classifier` is the
+router's classifier calls; both are part of `usd_total`.
+
+The record's own facts are there as well: `request_operation` (the library
+call made), `request_started_at_utc`, `request_elapsed_ms`, and the counts
+`billed_calls`, `failed_calls`, `unpriced_calls` and `estimated_calls`. An
+estimated call was priced from estimated tokens, as a stream closed before
+the provider reported its usage is. The record's status is not repeated: an
+answer is a request that ended `ok`, and a failed one is an error body.
+
+The record holds no prompt text, no answer text and no exception message.
+It does not repeat your own labels (caller, session, workflow, tags): you
+sent them, and a run grant's sandbox must not read the labels its issuer put
+on the grant.
+
+| Answer | Carries |
+|---|---|
+| `/v1/completions`, `/v1/structured`, `/v1/conversations/turn`, and the `done` event of their streams | the id, which model answered, `calls`, `usd_cost`, `usd_total`, `usd_wasted`, `usd_classifier` |
+| `/v1/embeddings`, `/v1/images`, `/v1/speech`, `/v1/transcriptions` | the same, with `usd_cost` and `usd_total` from the library's record |
+| `/v1/videos` and `/v1/videos/{id}` | the same, for the job; the cost fills in as the job's calls finish |
+| `/v1/route` | the id and the classifier's `calls`; no model answers |
+| `/v1/tokens/count`, `/v1/batches` and its status and results | the id |
+| An error body | the id |
+
+**Cost where there is no token usage.** Embeddings, images, speech,
+transcription and video return `usd_cost` (the answering call) and
+`usd_total` (everything the request spent) from 3.6.0. The amounts are the
+library's own, from its record; the service prices nothing here. Both are
+`"0"` for an answer served from the [response cache](#response-cache). Each
+is null when the model has no price on record or the provider reported
+nothing to price, never `0`.
+
+**More about how a call ran.** Completions, structured output and
+conversation turns also return, from 3.6.0:
+
+- `usage.reasoning_tokens`: tokens the model spent thinking, when the
+  provider reports them apart. They are already counted in `output_tokens`.
+- `route_confidence`: the router classifier's confidence in the tier it
+  picked, from 0 to 1.
+- `model_pin`: the `engine:model` the call was pinned to, when it was.
+- `thinking_resolution`: the level asked for beside the one applied
+  (`requested`, `applied`, `exact`, `reason`). `thinking` stays the applied
+  level alone.
+
+A stream of `/v1/completions` has the id and the record in its `done` event,
+and no `route_confidence`, `model_pin` or `thinking_resolution`: the library
+gives those on a result, and that stream has none. A streamed conversation
+turn has them all.
+
+**What a call is for.** Every route that calls a model takes an optional
+`purpose`, the library's per-call purpose hint: a short fixed label such as
+`summarize_ticket`. It becomes the top-level `purpose` field of the call's
+cost events, so spend can be split by it. At most 128 characters, not blank.
+Only a service API key may set it; from a run grant key or a user token it
+is a 400 `invalid_tags` whose `tag` is `purpose`. It is never sent to the
+provider.
 
 ### Difficulty routing
 
@@ -2399,7 +2539,17 @@ item's `status` before its `text`.
 Results carry `usage` and no `usd_cost`. `usage` includes cache reads and
 writes when the provider reports them, which a cached Anthropic batch does. The registry's token rates are
 interactive rates, and batch bills at the provider's batch rate, so a figure
-computed here would overstate the real cost.
+computed here would overstate the real cost. The library writes no cost
+record for a batch call either, so a batch answer has a `request_id` and no
+`calls`.
+
+From 3.6.0 a request in a batch takes its own `thinking` level, and the
+submit answer's `thinking` says, by `custom_id`, the level each request asked
+for and the one it was sent with. A later status call has none: the provider
+does not keep it. A batch also returns `provider_model_name`, the model the
+provider ran it on, and `provider_metadata`, whatever else the provider
+reported, on the batch and on each result. Its keys are the provider's and
+can change; a value JSON cannot carry is given as text.
 
 The library's blocking `run_batch` is not exposed. Behind an HTTP endpoint it
 would hold a connection open for hours and lose everything if it dropped.
@@ -2428,6 +2578,12 @@ Google has retired: they were advertised here while a call to one answered 404.
 Pricing rates are strings. They are decimal money values, and binary floating
 point cannot hold them exactly: `0.075` arriving as `0.07499999999999999` would
 be wrong in a field used to compute cost.
+
+From 3.6.0 each `catalog` entry has `description`, `description_source` and
+`description_url`: the text [`GET /v1/catalog`](#the-librarys-whole-catalog)
+gives for the model, to show a person. `published` means it is quoted from
+the page at `description_url`; `library` means it is the library's sentence
+for the model's capability. Show it and do not match on it.
 
 `capabilities` describes one model, named in `model`: the engine's default, or
 the one `?model=<name>` asks for. It is one model because the library reports
@@ -2462,7 +2618,7 @@ such as Voyage. For what one engine offers this deployment now, use
 
 ```bash
 curl "$BASE/v1/catalog" -H "Authorization: Bearer $KEY"
-# {"library_version": "4.26.0",
+# {"library_version": "4.27.0",
 #  "engines": [{"capability": "completions", "engine": "claude", "provider": "anthropic",
 #               "default_model": "...", "has_known_models": true, "models": ["..."], "alias_of": null}, ...],
 #  "models": [{"provider": "openai", "model": "gpt-6-luna", "status": "active",
@@ -2474,7 +2630,7 @@ curl "$BASE/v1/catalog" -H "Authorization: Bearer $KEY"
 #                        "output_usd_per_1m_tokens": "0.50"}, ...],
 #              "capabilities": ["completions", "classification"]}, ...],
 #  "descriptions_checked_on": "2026-12-25",
-#  "service_version": "3.5.0"}
+#  "service_version": "3.6.0"}
 ```
 
 - **Descriptions.** From 3.4.0 (library 4.24.0) each model has a
@@ -2488,8 +2644,8 @@ curl "$BASE/v1/catalog" -H "Authorization: Bearer $KEY"
   quote on its page. A quote is the publisher's own words, so a claim such as
   "most capable" can be older than the provider's newest model. The wording
   changes between library versions, so show it and do not match on it.
-  `GET /v1/models` does not carry descriptions; join on `provider` and
-  `model`.
+  From 3.6.0 each `catalog` entry of `GET /v1/models` carries the same
+  `description`, `description_source` and `description_url`.
 - **Lifecycle.** Read `status`, `sunset_date` and `recommended_replacement`
   from the top-level `models`, which includes retired models. An engine's own
   `models` leaves most of them out. On an `active` model, `sunset_date` is the
@@ -2515,7 +2671,7 @@ The image prints the same document with no server, no keys and no network, so
 a deployment check can read it before a deploy:
 
 ```bash
-docker run --rm --network none ghcr.io/davecthomas/ai-api-unified-http:3.5.0 \
+docker run --rm --network none ghcr.io/davecthomas/ai-api-unified-http:3.6.0 \
   python -m ai_api_unified_http.catalog > catalog.json
 ```
 

@@ -89,7 +89,7 @@ from .builtin_tools import (
     tool_engine,
     with_builtin_fee,
 )
-from .catalog import CatalogResponse, catalog_json
+from .catalog import CatalogResponse, catalog_json, described_models
 from .clients import (
     get_completions_client,
     get_embeddings_client,
@@ -122,6 +122,12 @@ from .history_items import HistoryItemError, require_known_items
 from .jobs import run_video_job
 from .media_limits import TextTooLargeError, check_text_within_limit
 from .profiles import ProfileScope, issuer_of, resolve_profile
+from .request_record import (
+    collected_records,
+    current_request_id,
+    media_outcome_fields,
+    request_id_of,
+)
 from .request_tags import apply_request_tags
 from .run_grants import (
     RunGrant,
@@ -715,8 +721,14 @@ def _usage(usage: Any) -> TokenUsage:
         cache_write_1h_tokens=getattr(usage, "cache_write_1h_tokens", None),
         cache_write_30m_tokens=getattr(usage, "cache_write_30m_tokens", None),
         cache_write_12h_tokens=getattr(usage, "cache_write_12h_tokens", None),
+        reasoning_tokens=_count_or_none(getattr(usage, "reasoning_tokens", None)),
         total_tokens=usage.total_tokens,
     )
+
+
+def _count_or_none(value: Any) -> int | None:
+    """A token count the library reported; a test double's stand-in reads as none."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def _cache_fields(result: Any) -> dict[str, Any]:
@@ -1204,7 +1216,13 @@ def _vector_from(result: dict[str, Any]) -> list[float]:
 
 
 def _model_info(info: Any) -> ModelInfo:
-    """Convert a registry entry into the response model."""
+    """Convert a registry entry into the response model.
+
+    The description is the catalog's, so this route and `GET /v1/catalog`
+    say the same thing about a model.
+    """
+    described: Any = described_models().get((info.provider, info.model))
+    source: Any = getattr(described, "description_source", None)
     return ModelInfo(
         provider=info.provider,
         model=info.model,
@@ -1212,6 +1230,9 @@ def _model_info(info: Any) -> ModelInfo:
         sunset_date=info.sunset_date.isoformat() if info.sunset_date else None,
         recommended_replacement=info.recommended_replacement,
         pricing=_model_pricing(info.pricing),
+        description=getattr(described, "description", None) or None,
+        description_source=getattr(source, "value", source),
+        description_url=getattr(described, "description_url", None),
     )
 
 
@@ -1327,7 +1348,7 @@ async def completions(
         CompletionResponse | StreamingResponse: The completion text, or an SSE
             stream when `stream` is true.
     """
-    apply_request_tags(request.tags)
+    apply_request_tags(request.tags, request.purpose)
     require_text_within_limit(request)
     scope: ProfileScope | None = await _profile_scope(
         http_request, request.engine, model=request.model
@@ -1465,7 +1486,7 @@ async def structured(
         StructuredResponse: Parsed data with the finish reason and usage. Data
             is null on any finish reason other than `complete`.
     """
-    apply_request_tags(request.tags)
+    apply_request_tags(request.tags, request.purpose)
     require_text_within_limit(request)
     if request.prompt is None and not request.messages:
         raise HTTPException(
@@ -1566,7 +1587,7 @@ async def conversation_turn(
         ConversationTurnResponse: The assistant turn, any tool calls the caller
             must execute, and the token to echo back next turn.
     """
-    apply_request_tags(request.tags)
+    apply_request_tags(request.tags, request.purpose)
     require_text_within_limit(request)
     grant: RunGrant | None = getattr(http_request.state, "run_grant", None)
     engine: str | None = grant.engine if grant is not None else request.engine
@@ -1913,7 +1934,7 @@ async def embeddings(
     Returns:
         EmbeddingsResponse: One vector per input, index-paired to the inputs.
     """
-    apply_request_tags(request.tags)
+    apply_request_tags(request.tags, request.purpose)
     if not request.inputs:
         raise HTTPException(status_code=400, detail="inputs must not be empty.")
 
@@ -1921,9 +1942,10 @@ async def embeddings(
         http_request, request.engine, model=request.model
     )
     client = get_embeddings_client(request.engine, request.model, scope=scope)
-    results: list[dict[str, Any]] = await _embed_batch(
-        client, request.inputs, request.input_type
-    )
+    with collected_records() as collected:
+        results: list[dict[str, Any]] = await _embed_batch(
+            client, request.inputs, request.input_type
+        )
 
     vectors: list[EmbeddingVector] = [
         EmbeddingVector(index=index, embedding=_vector_from(result))
@@ -1934,6 +1956,7 @@ async def embeddings(
         engine=request.engine,
         model=request.model,
         dimensions=len(vectors[0].embedding) if vectors else None,
+        **media_outcome_fields(collected),
     )
 
 
@@ -1960,14 +1983,17 @@ async def token_count(
     Returns:
         TokenCountResponse: The provider-side token count.
     """
-    apply_request_tags(request.tags)
+    apply_request_tags(request.tags, request.purpose)
     scope: ProfileScope | None = await _profile_scope(
         http_request, request.engine, model=request.model
     )
     client = get_completions_client(request.engine, request.model, scope=scope)
     count: int = await run_in_threadpool(client.count_tokens, request.prompt)
     return TokenCountResponse(
-        token_count=count, engine=request.engine, model=request.model
+        token_count=count,
+        engine=request.engine,
+        model=request.model,
+        request_id=request_id_of(),
     )
 
 
@@ -2130,7 +2156,49 @@ def _batch_job(
         ended_at_utc=job.ended_at_utc.isoformat() if job.ended_at_utc else None,
         engine=engine,
         model=model,
+        provider_model_name=getattr(job, "provider_model_name", None),
+        thinking={
+            str(custom_id): _thinking_resolution(resolution)
+            for custom_id, resolution in (getattr(job, "thinking", None) or {}).items()
+        },
+        provider_metadata=_provider_metadata(job),
+        request_id=request_id_of(),
     )
+
+
+def _thinking_resolution(resolution: Any) -> dict[str, Any]:
+    """A library thinking resolution as the response's fields."""
+    applied: Any = resolution.applied
+    return {
+        "requested": resolution.requested.value,
+        "applied": applied.value if applied is not None else None,
+        "exact": resolution.exact,
+        "reason": resolution.reason,
+    }
+
+
+def _provider_metadata(source: Any) -> dict[str, Any]:
+    """What else a provider reported, safe to send as JSON.
+
+    The library passes it on unread. A value JSON cannot carry becomes its
+    text, and every string is cleaned of the service's own keys, since a
+    provider can echo one.
+    """
+    metadata: Any = getattr(source, "provider_metadata", None)
+    if not isinstance(metadata, dict) or not metadata:
+        return {}
+    return {str(key): _json_safe(value) for key, value in metadata.items()}
+
+
+def _json_safe(value: Any) -> Any:
+    """A value as JSON can carry it, with the service's secrets removed."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, dict):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [_json_safe(item) for item in value]
+    return scrub_secrets(str(value))
 
 
 @router.post(
@@ -2162,7 +2230,7 @@ async def submit_batch(
             when the service has no secret to stamp the batch id with, checked
             before anything is submitted.
     """
-    apply_request_tags(request.tags)
+    apply_request_tags(request.tags, request.purpose)
     if not batch_ids_on():
         raise HTTPException(status_code=503, detail=str(BatchIdsNotConfiguredError()))
     if not request.requests:
@@ -2189,6 +2257,7 @@ async def submit_batch(
             system_prompt=item.system_prompt,
             max_response_tokens=item.max_response_tokens,
             prompt_cache=_cache_hint(item.prompt_cache),
+            thinking=_thinking_level(item.thinking),
         )
         for item in request.requests
     ]
@@ -2289,9 +2358,11 @@ async def get_batch_results(
                         item, "provider_cache_write_12h_tokens", None
                     ),
                 ),
+                provider_metadata=_provider_metadata(item),
             )
             for item in items
         ],
+        request_id=request_id_of(),
         engine=engine,
         model=model,
     )
@@ -2383,6 +2454,8 @@ def _job_response(record: JobRecord, refs: list[ArtifactRef]) -> JobResponse:
         error=scrub_secrets(record.error) if record.error else None,
         engine=record.engine,
         model=record.model,
+        # The job's own request, not the one reading it.
+        **{**(record.outcome or {}), "request_id": record.request_id},
     )
 
 
@@ -2429,7 +2502,7 @@ async def images(request: Request, body: ImageRequest) -> ImageResponse:
     Returns:
         ImageResponse: One reference per generated image.
     """
-    apply_request_tags(body.tags)
+    apply_request_tags(body.tags, body.purpose)
     scope: ProfileScope | None = await _profile_scope(request, None, "images")
     client = get_images_client(body.model, scope=scope)
     properties = AIBaseImageProperties(
@@ -2442,9 +2515,10 @@ async def images(request: Request, body: ImageRequest) -> ImageResponse:
     )
     # Generation blocks and is the slow part of this call, so it runs on a
     # worker thread rather than on the event loop.
-    blobs: list[bytes] = await run_in_threadpool(
-        client.generate_images, body.prompt, properties
-    )
+    with collected_records() as collected:
+        blobs: list[bytes] = await run_in_threadpool(
+            client.generate_images, body.prompt, properties
+        )
 
     caller: str = _caller_of(request)
     requested: str = _IMAGE_MIME_TYPES.get(
@@ -2463,7 +2537,9 @@ async def images(request: Request, body: ImageRequest) -> ImageResponse:
             )
         )
         refs.append(_artifact_ref(stored))
-    return ImageResponse(artifacts=refs, model=body.model)
+    return ImageResponse(
+        artifacts=refs, model=body.model, **media_outcome_fields(collected)
+    )
 
 
 @router.post(
@@ -2489,7 +2565,7 @@ async def create_video(request: Request, body: VideoRequest) -> JobResponse:
     Returns:
         JobResponse: The job, queued.
     """
-    apply_request_tags(body.tags)
+    apply_request_tags(body.tags, body.purpose)
     scope: ProfileScope | None = await _profile_scope(request, body.engine, "videos")
     client = get_video_client(body.engine, body.model, scope=scope)
     properties = AIBaseVideoProperties(
@@ -2503,7 +2579,11 @@ async def create_video(request: Request, body: VideoRequest) -> JobResponse:
     )
     caller: str = _caller_of(request)
     record = JobRecord(
-        job_id=new_id(), status="queued", engine=body.engine, model=body.model
+        job_id=new_id(),
+        status="queued",
+        engine=body.engine,
+        model=body.model,
+        request_id=current_request_id(),
     )
     await run_in_threadpool(partial(write_job, caller, record))
 
@@ -2979,7 +3059,7 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
     Returns:
         SpeechResponse: A reference to the stored clip.
     """
-    apply_request_tags(request.tags)
+    apply_request_tags(request.tags, request.purpose)
     # The library refuses blank text with a plain ValueError, which would
     # reach the caller as a 500.
     if not request.text.strip():
@@ -3037,34 +3117,35 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
         http_request, len(request.text) + len(request.emotion_prompt or "")
     ):
         # Synthesis blocks and is the slow part, so it runs on a worker thread.
-        if request.emotion_prompt:
-            audio: bytes = await run_in_threadpool(
-                in_own_tmp,
-                partial(
-                    client.text_to_voice_with_emotion_prompt,
-                    emotion_prompt=request.emotion_prompt,
-                    text_to_convert=request.text,
-                    voice=voice,
-                    audio_format=audio_format,
-                    speaking_rate=request.speaking_rate,
-                ),
-            )
-        else:
-            # Keyword-only: the concrete providers narrow the base signature and
-            # accept nothing positionally.
-            # pydub's temporary files go in a directory removed with the call
-            # (speech_tmp.py).
-            audio = await run_in_threadpool(
-                in_own_tmp,
-                partial(
-                    client.text_to_voice,
-                    text_to_convert=request.text,
-                    voice=voice,
-                    audio_format=audio_format,
-                    speaking_rate=request.speaking_rate,
-                    use_ssml=request.use_ssml,
-                ),
-            )
+        with collected_records() as collected:
+            if request.emotion_prompt:
+                audio: bytes = await run_in_threadpool(
+                    in_own_tmp,
+                    partial(
+                        client.text_to_voice_with_emotion_prompt,
+                        emotion_prompt=request.emotion_prompt,
+                        text_to_convert=request.text,
+                        voice=voice,
+                        audio_format=audio_format,
+                        speaking_rate=request.speaking_rate,
+                    ),
+                )
+            else:
+                # Keyword-only: the concrete providers narrow the base
+                # signature and accept nothing positionally.
+                # pydub's temporary files go in a directory removed with the
+                # call (speech_tmp.py).
+                audio = await run_in_threadpool(
+                    in_own_tmp,
+                    partial(
+                        client.text_to_voice,
+                        text_to_convert=request.text,
+                        voice=voice,
+                        audio_format=audio_format,
+                        speaking_rate=request.speaking_rate,
+                        use_ssml=request.use_ssml,
+                    ),
+                )
 
         if not audio:
             raise HTTPException(
@@ -3111,6 +3192,7 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
         voice_id=getattr(voice, "voice_id", None),
         audio_format=getattr(audio_format, "key", None),
         duration_seconds=duration,
+        **media_outcome_fields(collected),
     )
 
 
@@ -3236,7 +3318,7 @@ async def transcriptions(
         HTTPException: 400 for bad audio, an unknown engine, or a profile with
             no key for any engine; 502 when every engine failed.
     """
-    apply_request_tags(request.tags)
+    apply_request_tags(request.tags, request.purpose)
     scope: ProfileScope | None = await _profile_scope(http_request, None, "voice")
     engines: list[str] = _transcription_engines(scope, request.engines)
     if not engines:
@@ -3261,9 +3343,12 @@ async def transcriptions(
         for engine in engines
     ]
     try:
-        result: AISpeechToTextResult = await aspeech_to_text_with_fallback(
-            audio, request.mime_type, candidates, language=request.language
-        )
+        # Each engine tried is its own library request, all under this HTTP
+        # request's id; the answer reads them as one.
+        with collected_records() as collected:
+            result: AISpeechToTextResult = await aspeech_to_text_with_fallback(
+                audio, request.mime_type, candidates, language=request.language
+            )
     except AiSpeechToTextInputError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     except AiSpeechToTextFallbackError as error:
@@ -3279,4 +3364,5 @@ async def transcriptions(
         input_tokens=result.input_tokens,
         output_tokens=result.output_tokens,
         attempts=[_public_attempt(attempt) for attempt in result.attempts],
+        **media_outcome_fields(collected),
     )

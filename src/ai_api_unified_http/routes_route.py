@@ -22,6 +22,7 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from .profiles import ProfileScope
+from .request_record import collected_records, record_fields
 from .request_tags import apply_request_tags
 from .routes_v1 import _profile_scope
 from .schemas import ErrorResponse, RouteRequest, RouteResponse
@@ -117,7 +118,7 @@ async def route(http_request: Request, request: RouteRequest) -> RouteResponse:
     cannot be built or reached is not an error: the request goes to
     default_tier, and `method` says so.
     """
-    apply_request_tags(request.tags)
+    apply_request_tags(request.tags, request.purpose)
     if _names_sandbox(request.provider_options):
         # The library would open that provider sandbox for the call, and the
         # provider key is shared: another caller's id would reach its files.
@@ -136,9 +137,10 @@ async def route(http_request: Request, request: RouteRequest) -> RouteResponse:
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     try:
-        decision: Any = await classifier.aclassify_route(
-            request.prompt, provider_options=request.provider_options
-        )
+        with collected_records() as collected:
+            decision: Any = await classifier.aclassify_route(
+                request.prompt, provider_options=request.provider_options
+            )
     except ValueError as error:
         # A route, floor, or ceiling naming no tier.
         raise HTTPException(status_code=400, detail=str(error)) from error
@@ -162,4 +164,5 @@ async def route(http_request: Request, request: RouteRequest) -> RouteResponse:
         ),
         usd_cost=str(decision.classifier_usd),
         config_id=decision.config_id,
+        **record_fields(collected),
     )

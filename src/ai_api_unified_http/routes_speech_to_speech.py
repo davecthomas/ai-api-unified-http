@@ -75,6 +75,11 @@ from .rate_limit import (
     window_seconds,
 )
 from .request_limits import max_request_bytes
+from .request_record import (
+    adopt_caller_request_id,
+    current_request_id,
+    request_id_bound,
+)
 from .request_tags import apply_request_tags
 from .routes_v1 import _model_pricing, _profile_scope, _token_rates
 from .schemas import (
@@ -256,7 +261,8 @@ async def _refusal_for(
         return SessionRefusedError(
             CLOSE_BAD_REQUEST, "invalid_session_config", str(error)
         )
-    request_id: str = uuid.uuid4().hex[:12]
+    # The session's own id, the one session.started gave the client.
+    request_id: str = current_request_id() or uuid.uuid4().hex
     logger.error(
         "unhandled error in a speech-to-speech session [request_id=%s]",
         request_id,
@@ -646,9 +652,12 @@ class _SpeechSocket:
             # Before anything that can spend: every cost event from here on,
             # the session's own included, names this caller.
             context = set_observability_context(**observability_context_for(self._ws))
+            # Who is asking is known now: a service key may name the
+            # session's request id and state its purpose.
+            adopt_caller_request_id(self._ws)
             # The client's tags join it for the whole session. A refused tag
             # closes with 4400 invalid_tags before anything is spent.
-            apply_request_tags(start.tags)
+            apply_request_tags(start.tags, start.purpose)
             await self._count_session()
             scope: ProfileScope | None = await _profile_scope(
                 self._ws, start.engine, "speech_to_speech"
@@ -667,8 +676,11 @@ class _SpeechSocket:
                 client.capabilities.max_session_seconds
             )
             slot = await self._take_slot(limit_seconds)
-            session: AISpeechToSpeechSession = await client.open_session(config)
-            await self._converse(client, session, config, limit_seconds)
+            # One id for the whole session, as an HTTP request has one: any
+            # request record the library opens during it carries this id.
+            with request_id_bound(self._ws):
+                session: AISpeechToSpeechSession = await client.open_session(config)
+                await self._converse(client, session, config, limit_seconds)
         except SessionRefusedError as refused:
             await self._refuse(refused)
         except Exception as error:  # noqa: BLE001 - see _SpeechSocket
@@ -817,6 +829,7 @@ class _SpeechSocket:
             await self._send(
                 SessionStartedFrame(
                     session_id=session.session_id,
+                    request_id=current_request_id(),
                     model=str(client.model),
                     engine=client.PROVIDER_ENGINE_TOKEN,
                     input_sample_rate_hertz=config.input_format.sample_rate_hertz,

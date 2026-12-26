@@ -977,6 +977,62 @@ class TestCost:
         assert (error["code"], close_code) == ("invalid_tags", 4400)
         assert fake.sessions == []
 
+    def test_the_session_has_one_request_id(self, client: TestClient) -> None:
+        with _connect(client, authorization=_bearer()) as ws:
+            started = _start(ws)
+            ws.send_json({"type": "session.end"})
+            _ended(ws)
+        assert len(started["request_id"]) == 32
+
+    def test_a_service_key_names_the_sessions_request_id(
+        self, client: TestClient
+    ) -> None:
+        headers: dict[str, str] = {
+            "authorization": _bearer(),
+            "x-request-id": "voice:call-9",
+        }
+        with client.websocket_connect(SOCKET, headers=headers) as ws:
+            started = _start(ws)
+            ws.send_json({"type": "session.end"})
+            _ended(ws)
+        assert started["request_id"] == "voice:call-9"
+
+    def test_a_user_token_cannot_name_the_request_id(self, client: TestClient) -> None:
+        token: str = _mint(client, ["speech_to_speech"])
+        headers: dict[str, str] = {"x-request-id": "someone-elses"}
+        with client.websocket_connect(SOCKET, headers=headers) as ws:
+            started = _start(ws, authorization=_bearer(token))
+            ws.send_json({"type": "session.end"})
+            _ended(ws)
+        assert started["request_id"] != "someone-elses"
+        assert len(started["request_id"]) == 32
+
+    def test_the_start_frames_purpose_is_on_the_sessions_cost_row(
+        self, client: TestClient, cost_rows: _Captured
+    ) -> None:
+        with _connect(client, authorization=_bearer()) as ws:
+            _start(ws, purpose="support_call")
+            ws.send_json({"type": "session.end"})
+            _ended(ws)
+        [row] = _request_costs(cost_rows)
+        assert row["purpose"] == "support_call"
+
+    def test_a_user_token_cannot_state_a_purpose(
+        self, client: TestClient, fake: FakeSpeechClient
+    ) -> None:
+        token: str = _mint(client, ["speech_to_speech"])
+        with _connect(client) as ws:
+            ws.send_json(
+                {
+                    "type": "session.start",
+                    "authorization": _bearer(token),
+                    "purpose": "support_call",
+                }
+            )
+            error, close_code = _refused(ws)
+        assert (error["code"], close_code) == ("invalid_tags", 4400)
+        assert fake.sessions == []
+
 
 # --- Logs --------------------------------------------------------------------------
 

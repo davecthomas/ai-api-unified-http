@@ -1,7 +1,7 @@
 [project]
 name = "ai_api_unified_http"
 
-version = "3.5.0" # keep in sync with src/ai_api_unified_http/__version__.py and the README.md title
+version = "3.6.0" # keep in sync with src/ai_api_unified_http/__version__.py and the README.md title
 description = "HTTP service exposing ai-api-unified to non-Python apps"
 authors = [{ name = "Dave Thomas", email = "davidcthomas@gmail.com" }]
 license = "MIT"
@@ -14,7 +14,7 @@ dependencies = [
     # construction with "requires optional extra". middleware-pii-redaction is
     # required by hard requirement 2, which puts every call through the
     # library's redaction and observability middleware.
-    "ai-api-unified[anthropic,azure_openai,bedrock,bedrock_speech,google-gemini,middleware-pii-redaction,openai,openai_speech,otel,voice] (==4.26.0)",
+    "ai-api-unified[anthropic,azure_openai,bedrock,bedrock_speech,google-gemini,middleware-pii-redaction,openai,openai_speech,otel,voice] (==4.27.0)",
     # The OpenAI Realtime speech models (library 4.14.0) return raw audio;
     # the voice extra's pydub encodes it to MP3, Opus, AAC or FLAC with an
     # ffmpeg binary, which this wheel carries. The Dockerfile puts it on PATH

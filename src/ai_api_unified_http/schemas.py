@@ -13,6 +13,8 @@ from typing import Annotated, Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, WithJsonSchema, field_validator
 
+from .request_record import current_request_id
+
 # Ceilings on caller-supplied collections and text.
 #
 # These are part of the API contract rather than deployment configuration, and
@@ -108,6 +110,20 @@ class TaggedRequest(BaseModel):
             "sent to the provider and are not part of the cache key."
         ),
         examples=[{"feature": "summaries", "ab_bucket": "b", "attempt": 2}],
+    )
+    purpose: str | None = Field(
+        default=None,
+        max_length=128,
+        description=(
+            "What this call is for, such as `summarize_ticket`: the "
+            "library's per-call purpose hint. It is the top-level `purpose` "
+            "field of the call's cost events, so spend can be split by it. "
+            "A short fixed label, not free text: at most 128 characters, not "
+            "blank. Only a service API key may set it; from a run grant key "
+            "or a user token it is a 400 `invalid_tags` whose `tag` is "
+            "`purpose`. Never sent to the provider."
+        ),
+        examples=["summarize_ticket"],
     )
 
 
@@ -622,10 +638,227 @@ class TokenUsage(BaseModel):
             "above it. Already counted in input_tokens."
         ),
     )
+    reasoning_tokens: int | None = Field(
+        default=None,
+        description=(
+            "Tokens the model spent thinking, when the provider reports them "
+            "apart. Already counted in output_tokens."
+        ),
+    )
     total_tokens: int | None = None
 
 
-class CallOutcome(BaseModel):
+class RequestCall(BaseModel):
+    """One provider call a request made, as its cost event lists it.
+
+    A request can make several: an attempt that failed, each fallback, the
+    router's classifier. The fields are the ones in the `calls` list of the
+    request's `ai_api_request_cost` event, plus `provider`. A field the
+    library adds to that list is served here too.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    call_id: str = Field(
+        description="The id of the call's own `ai_api_call_cost` event."
+    )
+    role: str = Field(
+        description="`classifier` for the router's classifier call, else `attempt`."
+    )
+    provider: str | None = Field(
+        default=None, description="The vendor: openai, anthropic, google, ..."
+    )
+    provider_engine: str = Field(description="The engine the call was made on.")
+    model: str | None = Field(default=None, description="The model asked for.")
+    provider_reported_model: str | None = Field(
+        default=None,
+        description=(
+            "The exact model the provider named in its answer. Null when it "
+            "named none or the call failed; never a copy of `model`."
+        ),
+    )
+    provider_response_id: str | None = Field(
+        default=None,
+        description=(
+            "The provider's own id for the answer. Null when it gave none or "
+            "the call failed."
+        ),
+    )
+    route_tier: str | None = None
+    outcome: str = Field(description="`ok` or `error`.")
+    error_type: str | None = Field(
+        default=None,
+        description="The exception's class name when the call failed. Never its message.",
+    )
+    fallback_reason: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    reasoning_tokens: int | None = None
+    usd_cost: str | None = Field(
+        default=None,
+        description=(
+            "The call's cost in USD as a decimal string. Null when it failed "
+            "unbilled, the model is unpriced, or no usage was reported."
+        ),
+    )
+    pricing_source: str | None = None
+    pricing_effective_date: str | None = None
+    served: bool = Field(
+        default=False,
+        description="True for the call whose answer the request returned.",
+    )
+
+
+REQUEST_ID_DESCRIPTION: Final[str] = (
+    "The request's id, also in the `X-Request-Id` response header. It is "
+    "`request_id` in the request's `ai_api_request_cost` event in the cost "
+    "file and `tag_request_id` on each call's `ai_api_call_cost` event, so "
+    "keep it beside what the call was for. A caller with a service API key "
+    "chooses it by sending `X-Request-Id`; otherwise the service makes one."
+)
+
+
+class RequestRecord(BaseModel):
+    """The request's record: its id, which model answered, and its calls.
+
+    The library writes this record to the cost file as one
+    `ai_api_request_cost` event. It holds no prompt text, no answer text and
+    no exception message.
+    """
+
+    request_id: str | None = Field(default=None, description=REQUEST_ID_DESCRIPTION)
+    provider: str | None = Field(
+        default=None,
+        description="The vendor whose model answered: openai, anthropic, google, ...",
+    )
+    provider_reported_model: str | None = Field(
+        default=None,
+        description=(
+            "The exact model the provider named in the answer, such as the "
+            "dated version behind an alias. `model` is the one asked for. "
+            "Null when the provider named none: Bedrock, and every image, "
+            "video, voice and classification call. Never a copy of `model`, "
+            "so null means unknown."
+        ),
+    )
+    provider_response_id: str | None = Field(
+        default=None,
+        description=(
+            "The provider's own id for the answer; on Bedrock, the AWS "
+            "request id. Null when the provider gave none."
+        ),
+    )
+    usd_classifier: str | None = Field(
+        default=None,
+        description=(
+            "What the router's classifier calls cost in USD, as a decimal "
+            "string; part of `usd_total`. Null without a record or when a "
+            "call was unpriced."
+        ),
+    )
+    usd_wasted: str | None = Field(
+        default=None,
+        description=(
+            "What was billed for answers the request did not return, such as "
+            "an attempt before a fallback, in USD as a decimal string; part "
+            "of `usd_total`. Null without a record or when a call was "
+            "unpriced."
+        ),
+    )
+    calls: list[RequestCall] = Field(
+        default_factory=list,
+        description=(
+            "Every provider call the request made, in order. Empty on a "
+            "cache hit, which made none."
+        ),
+    )
+    request_operation: str | None = Field(
+        default=None,
+        description=(
+            "The record's `operation`: the library call that was made, such "
+            "as `asend_conversation`. Null without a record."
+        ),
+    )
+    request_started_at_utc: str | None = Field(
+        default=None,
+        description="When the library opened the request, ISO 8601 UTC.",
+    )
+    request_elapsed_ms: float | None = Field(
+        default=None,
+        description=(
+            "How long the request was open in the library, in milliseconds: "
+            "every attempt, fallback and classifier call included."
+        ),
+    )
+    billed_calls: int | None = Field(
+        default=None,
+        description="How many of `calls` the provider reported usage for.",
+    )
+    failed_calls: int | None = Field(
+        default=None, description="How many of `calls` ended in an error."
+    )
+    unpriced_calls: int | None = Field(
+        default=None,
+        description=(
+            "How many billed calls have an amount the library could not "
+            "price. Above zero, the request's totals are null."
+        ),
+    )
+    estimated_calls: int | None = Field(
+        default=None,
+        description=(
+            "How many calls were priced from estimated tokens, as a stream "
+            "closed before the provider reported its usage is."
+        ),
+    )
+
+
+class MediaOutcome(RequestRecord):
+    """The record and cost of an answer that carries no token usage.
+
+    The amounts are the library's own, from the request's record. The
+    service prices nothing here.
+    """
+
+    usd_cost: str | None = Field(
+        default=None,
+        description=(
+            'What the answering call cost in USD, as a decimal string. "0" '
+            "for an answer served from the response cache. Null when the "
+            "model is unpriced or the provider reported nothing to price."
+        ),
+    )
+    usd_total: str | None = Field(
+        default=None,
+        description=(
+            "Everything the request spent in USD, as a decimal string: "
+            "`usd_cost` plus any attempt that was billed and not used. Null "
+            "when any call was unpriced."
+        ),
+    )
+
+
+class ThinkingResolution(BaseModel):
+    """The thinking level a call asked for and the one the engine applied."""
+
+    requested: str = Field(
+        description="The level from the request, or the deployment's when it set none."
+    )
+    applied: str | None = Field(
+        default=None,
+        description="The level sent; null when the model has no thinking control.",
+    )
+    exact: bool = Field(description="True when `applied` is `requested`.")
+    reason: str | None = Field(
+        default=None,
+        description=(
+            "Why they differ: unsupported_level, no_thinking_control, or an "
+            "engine's own reason such as forced_tool_choice."
+        ),
+    )
+
+
+class CallOutcome(RequestRecord):
     """How a model call was routed and run, and everything it cost."""
 
     route_tier: str | None = Field(
@@ -646,11 +879,31 @@ class CallOutcome(BaseModel):
             "request was not routed."
         ),
     )
+    route_confidence: float | None = Field(
+        default=None,
+        description=(
+            "The router classifier's confidence in the tier it picked, from "
+            "0 to 1. Null when the request was not routed, the classifier "
+            "did not run, or it reported none."
+        ),
+    )
+    model_pin: str | None = Field(
+        default=None,
+        description="The `engine:model` the call was pinned to; null when it was not.",
+    )
     thinking: str | None = Field(
         default=None,
         description=(
             "The thinking level the model ran with, after the nearest-level "
             "rule. Null when the model has no thinking control."
+        ),
+    )
+    thinking_resolution: ThinkingResolution | None = Field(
+        default=None,
+        description=(
+            "The level asked for beside the one applied, and why they "
+            "differ. Null on a stream of `/v1/completions`, whose record "
+            "does not carry it."
         ),
     )
     usd_total: str | None = Field(
@@ -1186,7 +1439,7 @@ class EmbeddingVector(BaseModel):
     embedding: list[float]
 
 
-class EmbeddingsResponse(BaseModel):
+class EmbeddingsResponse(MediaOutcome):
     vectors: list[EmbeddingVector]
     engine: str
     model: str | None = None
@@ -1199,6 +1452,7 @@ class TokenCountResponse(BaseModel):
     token_count: int = Field(description="Provider-side count for the prompt.")
     engine: str
     model: str | None = None
+    request_id: str | None = Field(default=None, description=REQUEST_ID_DESCRIPTION)
 
 
 class TokenRates(BaseModel):
@@ -1243,6 +1497,26 @@ class ModelInfo(BaseModel):
     sunset_date: str | None = None
     recommended_replacement: str | None = None
     pricing: ModelPricing | None = None
+    description: str | None = Field(
+        default=None,
+        description=(
+            "What the model is for, as text to show a person; the same text "
+            "`GET /v1/catalog` gives. The wording changes between library "
+            "versions, so show it and do not match on it."
+        ),
+    )
+    description_source: str | None = Field(
+        default=None,
+        description=(
+            "`published` when the description is quoted from the page at "
+            "`description_url`, usually the provider's; `library` when it is "
+            "the library's sentence for the model's capability."
+        ),
+    )
+    description_url: str | None = Field(
+        default=None,
+        description="The page a published description is quoted from, else null.",
+    )
 
 
 class BuiltinToolOptionSpec(BaseModel):
@@ -1366,6 +1640,14 @@ class BatchRequestItem(BaseModel):
     prompt_cache: PromptCache | None = Field(
         default=None, description=PROMPT_CACHE_DESCRIPTION
     )
+    thinking: ThinkingLevel | None = Field(
+        default=None,
+        description=(
+            "This request's thinking level; omit it for the deployment's. "
+            "The answer's `thinking` says, by `custom_id`, the level each "
+            "request was sent with."
+        ),
+    )
 
 
 class BatchSubmitRequest(EngineSelection, TaggedRequest):
@@ -1418,6 +1700,26 @@ class BatchJobResponse(BaseModel):
     )
     engine: str
     model: str | None = None
+    provider_model_name: str | None = Field(
+        default=None,
+        description="The model the provider ran the batch on, when it named one.",
+    )
+    thinking: dict[str, ThinkingResolution] = Field(
+        default_factory=dict,
+        description=(
+            "By `custom_id`: the thinking level each request asked for and "
+            "the one it was sent with. Filled by the submit call; a later "
+            "status call has none, since the provider does not keep it."
+        ),
+    )
+    provider_metadata: dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "What else the provider reported about the batch, as the library "
+            "passes it on. The keys are the provider's and can change."
+        ),
+    )
+    request_id: str | None = Field(default=None, description=REQUEST_ID_DESCRIPTION)
 
 
 class BatchResultItem(BaseModel):
@@ -1432,6 +1734,13 @@ class BatchResultItem(BaseModel):
     text: str | None = None
     error_message: str | None = None
     usage: TokenUsage
+    provider_metadata: dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "What else the provider reported about this request, as the "
+            "library passes it on. The keys are the provider's and can change."
+        ),
+    )
 
 
 class BatchResultsResponse(BaseModel):
@@ -1443,6 +1752,7 @@ class BatchResultsResponse(BaseModel):
     batch_id: str
     results: list[BatchResultItem]
     engine: str
+    request_id: str | None = Field(default=None, description=REQUEST_ID_DESCRIPTION)
     model: str | None = None
 
 
@@ -1495,7 +1805,7 @@ class ArtifactRef(BaseModel):
     )
 
 
-class ImageResponse(BaseModel):
+class ImageResponse(MediaOutcome):
     """What a generation produced, without the bytes."""
 
     artifacts: list[ArtifactRef]
@@ -1519,7 +1829,7 @@ class VideoRequest(TaggedRequest):
     output_format: str = Field(default="mp4")
 
 
-class JobResponse(BaseModel):
+class JobResponse(MediaOutcome):
     """A generation job's progress.
 
     `percent` is a number a UI can render directly. `estimated` says whether it
@@ -1527,6 +1837,11 @@ class JobResponse(BaseModel):
     estimate from elapsed time is offered rather than nothing, and is labelled
     so a caller can present it honestly. An estimate never reaches 100 — only
     the job finishing sets that.
+
+    `request_id` is the id of the request that created the job, on every
+    read of it. The job's provider calls are recorded under that id. The
+    cost fields fill in as those calls finish: null while the job is queued,
+    and complete once it is ready or failed.
     """
 
     job_id: str
@@ -1680,7 +1995,7 @@ class SpeechRequest(TaggedRequest):
     )
 
 
-class SpeechResponse(BaseModel):
+class SpeechResponse(MediaOutcome):
     """A synthesized clip, addressed rather than inlined."""
 
     artifact: ArtifactRef
@@ -1744,8 +2059,13 @@ class TranscriptionAttempt(BaseModel):
     fallback_reason: str | None = None
 
 
-class TranscriptionResponse(BaseModel):
-    """The transcript and which engine and model produced it."""
+class TranscriptionResponse(MediaOutcome):
+    """The transcript and which engine and model produced it.
+
+    Each engine tried is a provider call under the one `request_id`, so
+    `calls` lists the failed attempts too and `usd_total` counts any that
+    were billed.
+    """
 
     text: str
     engine: str
@@ -2052,6 +2372,16 @@ class SessionStartedFrame(BaseModel):
 
     type: Literal["session.started"] = "session.started"
     session_id: str
+    request_id: str | None = Field(
+        default=None,
+        description=(
+            "The session's request id: `request_id` on any request record "
+            "the library opens during the session. A caller with a service "
+            "API key chooses it by sending `X-Request-Id` with the "
+            "handshake. The session's own cost event is found by "
+            "`session_id`."
+        ),
+    )
     model: str
     engine: str
     input_sample_rate_hertz: int
@@ -2132,6 +2462,19 @@ class ErrorResponse(BaseModel):
 
     error: str = Field(description="Machine-readable error code.")
     detail: str = Field(description="Human-readable cause.")
+    request_id: str | None = Field(
+        # Filled in wherever an error body is built, so no refusal is
+        # without it: authentication, rate limits and size limits build
+        # their own.
+        default_factory=current_request_id,
+        description=(
+            "The request's id, also in the `X-Request-Id` response header. "
+            "When the request reached a provider call, it is `request_id` in "
+            "the `ai_api_request_cost` event that says what the failed "
+            "request cost. A request refused before any provider call has no "
+            "event; the id still names it in the service's logs."
+        ),
+    )
     engine: str | None = Field(
         default=None, description="Engine token that failed, when known."
     )
@@ -2386,8 +2729,13 @@ class RouteRequest(TaggedRequest):
     )
 
 
-class RouteResponse(BaseModel):
-    """Where the router sends the request, and what classifying cost."""
+class RouteResponse(RequestRecord):
+    """Where the router sends the request, and what classifying cost.
+
+    No model answers on this route, so the record's answering-call fields
+    (`provider`, `provider_reported_model`, `provider_response_id`) are
+    null; `calls` lists the classifier's calls.
+    """
 
     tier: str | None = Field(description="The tier picked.")
     method: str = Field(

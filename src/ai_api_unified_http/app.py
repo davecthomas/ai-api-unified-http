@@ -62,6 +62,7 @@ from .request_limits import (
     max_media_request_bytes,
     max_request_bytes,
 )
+from .request_record import REQUEST_ID_HEADER, RequestIdMiddleware
 from .router_guard import verify_router_config
 from .routes_admin import router as admin_router
 from .routes_costs import router as costs_router
@@ -343,6 +344,9 @@ def create_app() -> FastAPI:
     # 401 or an enveloped 500 on /openai/v1 still reaches an OpenAI SDK in
     # OpenAI's error shape.
     app.add_middleware(OpenAIErrorShapeMiddleware)
+    # Outside everything that can answer, so every response carries the
+    # request's id, and inside CORS, which is what lets a page read it.
+    app.add_middleware(RequestIdMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_origins(),
@@ -361,6 +365,7 @@ def create_app() -> FastAPI:
         # Without this a page cannot read what its own call cost or how much
         # of its rate limit is left.
         expose_headers=[
+            REQUEST_ID_HEADER,
             "X-AI-Cost-USD",
             "X-RateLimit-Limit",
             "X-RateLimit-Remaining",

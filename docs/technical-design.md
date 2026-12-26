@@ -662,6 +662,49 @@ requirement 3 admits none.
   the logging error path, so a broken sink costs one event and never the call
   that produced it.
 
+## The request id and record on an answer
+
+Implemented in `request_record.py` (service 3.6.0, library 4.27.0).
+
+- **One id per HTTP request.** `RequestIdMiddleware` is plain ASGI and sits
+  just inside CORS. It makes an id for every request and sets it as
+  `X-Request-Id` when the response starts, so a refusal from any inner layer
+  and a stream both carry it. The id lives in a dict held in a contextvar,
+  because the route runs in a task that works on a copy of the middleware's
+  context: a value set there would not travel back out, a change to a shared
+  dict does.
+- **The caller's own id.** `CallerContextMiddleware` runs after
+  authentication and enters `request_id_bound`. That takes the caller's
+  `X-Request-Id` when it holds a service API key and the value is one the
+  service will log (`[A-Za-z0-9][A-Za-z0-9._:-]{0,127}`), then hands the id
+  to the library with `set_request_id`. A run grant key and a user token
+  cannot name the id. A value that is not accepted is ignored, not refused:
+  a proxy can add the header on its own.
+- **The library writes the records.** The service opens no request of its
+  own for this. With the id set, every request the library opens in that
+  context has it as `request_id`, a response cache hit included, and the
+  operation, tags and line items are as they were. A stream's request opens
+  at its first read, in a task that copies the route's context, so it has the
+  id too. A video job runs on a thread started with a copy of the request's
+  context, so its records carry the creating request's id.
+- **Reading a record.** A result envelope has it as `result.cost`
+  (`fallback.outcome_fields`), a stream reads the report of the request it
+  ran in (`fallback.report_outcome_fields`), and a call with no envelope is
+  made inside `collected_records`, the library's
+  `collect_request_cost_reports`. Several records under one id are read as
+  one answer: their calls in order, their amounts added.
+- **An amount that is not known is null.** The library totals a call with no
+  usage and no price as zero. `media_outcome_fields` gives a total only when
+  no call is unpriced and the answering call's own cost is known.
+- **Every error body has the id.** `ErrorResponse.request_id` fills itself
+  from the context, since authentication, the rate limit and the size limit
+  build their own error bodies.
+- **`purpose`.** The library takes the per-call purpose hint as a provider
+  option and turns it into the `purpose` tag. Embeddings, images and speech
+  take no provider options, so `request_tags.apply_request_tags` sets the
+  tag itself on every route, before the call. Only a service API key may
+  state it, as with every other attribution label.
+
 ## API versioning
 
 - **URI major version** (`/v1/`): bumps only on breaking changes to request

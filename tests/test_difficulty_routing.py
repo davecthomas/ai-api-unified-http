@@ -365,8 +365,26 @@ class TestOutcomeFields:
         assert outcome_fields(MagicMock(spec=[])) == {
             "route_tier": None,
             "route_method": None,
+            "route_confidence": None,
+            "model_pin": None,
             "thinking": None,
+            "thinking_resolution": None,
             "usd_total": None,
+            # No record: outside an HTTP request there is no id either.
+            "request_id": None,
+            "provider": None,
+            "provider_reported_model": None,
+            "provider_response_id": None,
+            "usd_classifier": None,
+            "usd_wasted": None,
+            "calls": [],
+            "request_operation": None,
+            "request_started_at_utc": None,
+            "request_elapsed_ms": None,
+            "billed_calls": None,
+            "failed_calls": None,
+            "unpriced_calls": None,
+            "estimated_calls": None,
         }
 
     def test_an_unpriced_call_leaves_the_total_null(self) -> None:

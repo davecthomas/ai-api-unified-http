@@ -124,7 +124,42 @@ def test_a_profile_call_classifies_on_the_profiles_keys(issuer: TestClient) -> N
             headers={PROFILE_HEADER: "user-42"},
         )
     assert response.status_code == 200, response.text
-    assert response.json() == {
+    body = response.json()
+    # The request's record rides on the answer; no model answered here.
+    assert body.pop("request_id") == response.headers["X-Request-Id"]
+    assert {
+        name: body.pop(name)
+        for name in (
+            "provider",
+            "provider_reported_model",
+            "provider_response_id",
+            "usd_classifier",
+            "usd_wasted",
+            "calls",
+            "request_operation",
+            "request_started_at_utc",
+            "request_elapsed_ms",
+            "billed_calls",
+            "failed_calls",
+            "unpriced_calls",
+            "estimated_calls",
+        )
+    } == {
+        "provider": None,
+        "provider_reported_model": None,
+        "provider_response_id": None,
+        "usd_classifier": None,
+        "usd_wasted": None,
+        "calls": [],
+        "request_operation": None,
+        "request_started_at_utc": None,
+        "request_elapsed_ms": None,
+        "billed_calls": None,
+        "failed_calls": None,
+        "unpriced_calls": None,
+        "estimated_calls": None,
+    }
+    assert body == {
         "tier": "complex",
         "method": "classifier",
         "confidence": 0.92,
