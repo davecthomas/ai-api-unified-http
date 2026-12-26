@@ -226,9 +226,10 @@ costs, so without this a single request can cost more than the rest of the
 window put together.
 
 The routes that take images and files (`/v1/completions`, `/v1/structured`,
-`/v1/conversations/turn`, `/openai/v1/chat/completions`, and
-`/openai/v1/responses`) use `HTTP_MAX_MEDIA_REQUEST_BYTES` instead, 28 MiB
-by default (from 1.38.0). That fits the library's 20 MB of inline media per
+`/v1/conversations/turn`, `/openai/v1/chat/completions`,
+`/openai/v1/responses`, and from 3.6.0 `/v1/videos`) use
+`HTTP_MAX_MEDIA_REQUEST_BYTES` instead, 28 MiB by default (from 1.38.0). That
+fits the library's 20 MB of inline media per
 message once base64 grows it by a third. It is never below
 `HTTP_MAX_REQUEST_BYTES`, and `HTTP_MAX_REQUEST_BYTES=0` turns both off.
 
@@ -2032,6 +2033,41 @@ curl -X POST "$BASE/v1/videos" -H "Authorization: Bearer $KEY" \
 curl "$BASE/v1/videos/<job_id>" -H "Authorization: Bearer $KEY"
 curl -N "$BASE/v1/videos/<job_id>/events" -H "Authorization: Bearer $KEY"
 ```
+
+#### Settings one engine has
+
+From 3.6.0 a request can use the settings its engine has beyond the common
+ones. One the engine does not have, or a value it refuses, answers 400 before
+a job is made.
+
+| Field | On | Does |
+|---|---|---|
+| `aspect_ratio` | Gemini images | `1:1`, `3:4`, `4:3`, `9:16` or `16:9`, rather than the ratio nearest `width` and `height` |
+| `person_generation` | Gemini images, Veo | Whether people may appear |
+| `image`, `last_frame_image` | Omni, Veo | The first frame, and the last |
+| `reference_images` | Omni, Veo | People, things or a style to keep |
+| `num_videos` | Veo | Up to 4 videos in one job |
+| `negative_prompt`, `generate_audio`, `enhance_prompt`, `compression_quality` | Veo | As Google describes them |
+
+An image goes in as `{"artifact_id": "..."}`, one of your own artifacts, or as
+`{"mime_type": "image/png", "data": "<base64>"}`. A path or an address is not
+taken, since the service would read it with its own access. `/v1/videos` takes
+bodies up to `HTTP_MAX_MEDIA_REQUEST_BYTES`.
+
+Veo's `output_gcs_uri` and `source_video` are not offered. Each is a `gs://`
+address, which Google would write to or read with this service's cloud
+identity. Settings that only Amazon Nova and OpenAI Sora have are not either,
+because those models are retired.
+
+A finished video's artifact also carries `width`, `height`,
+`duration_seconds`, `fps` and `has_audio`, each null when the engine does not
+say. An `aspect_ratio` or `resolution` left out of a request now takes the
+engine's default; before 3.6.0 it was sent as unset, and that default was
+skipped.
+
+**Before 3.6.0 no video job could finish.** Each ended with "returned no video
+data": the service looked for the video's bytes on the library's result, which
+has the path of a file instead. By then the provider had made the video.
 
 #### Two kinds of progress
 

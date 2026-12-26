@@ -167,6 +167,12 @@ class ArtifactRecord:
     kind: str = "image"
     engine: str | None = None
     model: str | None = None
+    # What the engine says about a video.
+    width: int | None = None
+    height: int | None = None
+    duration_seconds: float | None = None
+    fps: float | None = None
+    has_audio: bool | None = None
 
 
 def _meta_path(caller: str, artifact_id: str) -> Path:
@@ -189,6 +195,7 @@ def store_artifact(
     kind: str = "image",
     engine: str | None = None,
     model: str | None = None,
+    facts: dict[str, Any] | None = None,
 ) -> ArtifactRecord:
     """Write bytes to the store and return what a caller needs to fetch them.
 
@@ -199,6 +206,8 @@ def store_artifact(
         kind: `image` or `video`, for the caller's own bookkeeping.
         engine: Engine that produced it, when known.
         model: Model that produced it, when known.
+        facts: A video's `width`, `height`, `duration_seconds`, `fps` and
+            `has_audio`, where the engine gave them.
 
     Returns:
         ArtifactRecord: Identity and size, without the bytes.
@@ -216,6 +225,7 @@ def store_artifact(
         kind=kind,
         engine=engine,
         model=model,
+        **(facts or {}),
     )
     try:
         directory.mkdir(parents=True, exist_ok=True)

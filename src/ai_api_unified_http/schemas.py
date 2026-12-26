@@ -1898,6 +1898,11 @@ class BatchResultsResponse(BaseModel):
     model: str | None = None
 
 
+# Each video is fetched and stored before its job is ready.
+MAX_VIDEOS_PER_REQUEST: Final[int] = 4
+MAX_VIDEO_REFERENCE_IMAGES: Final[int] = 14
+
+
 class ImageRequest(TaggedRequest):
     """A prompt and the shape of the images wanted from it."""
 
@@ -1926,6 +1931,23 @@ class ImageRequest(TaggedRequest):
             "and stored before the response returns."
         ),
     )
+    aspect_ratio: str | None = Field(
+        default=None,
+        max_length=16,
+        description=(
+            "`1:1`, `3:4`, `4:3`, `9:16` or `16:9`, on Gemini. Without it "
+            "the ratio nearest `width` and `height` is used."
+        ),
+    )
+    person_generation: str | None = Field(
+        default=None,
+        max_length=32,
+        description=(
+            "Whether people may be drawn, on Gemini: `dont_allow`, "
+            "`allow_adult` (its default) or `allow_all`. Google takes it "
+            "only from a deployment that signs in with a service account."
+        ),
+    )
 
 
 class ArtifactRef(BaseModel):
@@ -1944,6 +1966,21 @@ class ArtifactRef(BaseModel):
     kind: str = Field(description="One of: image, video.")
     url_path: str = Field(
         description="Path to fetch the bytes from, relative to the service root."
+    )
+    width: int | None = Field(
+        default=None, description="A video's width in pixels, when the engine says."
+    )
+    height: int | None = Field(
+        default=None, description="A video's height in pixels, when the engine says."
+    )
+    duration_seconds: float | None = Field(
+        default=None, description="A video's length, when the engine says."
+    )
+    fps: float | None = Field(
+        default=None, description="A video's frame rate, when the engine says."
+    )
+    has_audio: bool | None = Field(
+        default=None, description="Whether a video has sound, when the engine says."
     )
 
 
@@ -1969,6 +2006,48 @@ class VideoRequest(TaggedRequest):
     fps: int | None = Field(default=None, ge=1, le=120)
     seed: int | None = None
     output_format: str = Field(default="mp4")
+    num_videos: int | None = Field(
+        default=None,
+        ge=1,
+        le=MAX_VIDEOS_PER_REQUEST,
+        description="How many videos to make. Veo makes several; Omni makes one.",
+    )
+    image: Attachment | None = Field(
+        default=None,
+        description=(
+            "The first frame. Like every image here, it is an artifact of "
+            "yours by `artifact_id`, or base64 `data` with its `mime_type`. "
+            "A file on the server or an address is not taken."
+        ),
+    )
+    last_frame_image: Attachment | None = Field(
+        default=None, description="The last frame, with `image` as the first."
+    )
+    reference_images: list[Attachment] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_VIDEO_REFERENCE_IMAGES,
+        description="Images of the people, things or style to keep.",
+    )
+    negative_prompt: str | None = Field(
+        default=None,
+        max_length=MAX_PROMPT_CHARS,
+        description="What to keep out of the video, on Veo.",
+    )
+    person_generation: str | None = Field(
+        default=None,
+        max_length=32,
+        description="`dont_allow` or `allow_adult`, on Veo.",
+    )
+    generate_audio: bool | None = Field(
+        default=None, description="Whether to make sound with the video."
+    )
+    enhance_prompt: bool | None = Field(
+        default=None, description="Whether Veo may rewrite the prompt first."
+    )
+    compression_quality: str | None = Field(
+        default=None, max_length=32, description="`OPTIMIZED` or `LOSSLESS`, on Veo."
+    )
 
 
 class JobResponse(MediaOutcome):

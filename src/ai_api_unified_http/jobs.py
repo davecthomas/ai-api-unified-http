@@ -118,6 +118,16 @@ def run_video_job(
         _run_video_job(caller, record, client, prompt, in_own_directory, collected)
 
 
+# What the library says about a finished video, kept with the artifact.
+_VIDEO_FACTS: Final[tuple[str, ...]] = (
+    "width",
+    "height",
+    "duration_seconds",
+    "fps",
+    "has_audio",
+)
+
+
 def _video_bytes(artifact: Any) -> bytes | None:
     """A finished video's bytes, read from the file the library wrote.
 
@@ -201,6 +211,11 @@ def _run_video_job(
                 kind="video",
                 engine=record.engine,
                 model=record.model,
+                facts={
+                    name: value
+                    for name in _VIDEO_FACTS
+                    if (value := getattr(artifact, name, None)) is not None
+                },
             )
             record.artifact_ids.append(stored.artifact_id)
 

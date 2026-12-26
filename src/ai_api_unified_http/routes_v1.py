@@ -30,6 +30,7 @@ from ai_api_unified import (
     AIFactory,
     AiFallbackReason,
     AIFinishReason,
+    AIMediaReference,
     AIPromptCacheHint,
     AIPromptCacheRetention,
     AIPromptResult,
@@ -133,6 +134,7 @@ from .fallback import (
 from .history_items import HistoryItemError, require_known_items
 from .jobs import run_video_job
 from .media_limits import TextTooLargeError, check_text_within_limit
+from .media_options import MediaOptionError, image_properties, video_properties
 from .profiles import ProfileScope, issuer_of, resolve_profile
 from .request_record import (
     collected_records,
@@ -2530,7 +2532,34 @@ def _artifact_ref(record: ArtifactRecord) -> ArtifactRef:
         size_bytes=record.size_bytes,
         kind=record.kind,
         url_path=f"/v1/artifacts/{record.artifact_id}/content",
+        width=record.width,
+        height=record.height,
+        duration_seconds=record.duration_seconds,
+        fps=record.fps,
+        has_audio=record.has_audio,
     )
+
+
+def _image_reference(
+    caller: str, attachment: Attachment | None
+) -> AIMediaReference | None:
+    """An image a video request sent, as the library takes one.
+
+    Always the bytes: the library's reference can also name a file or an
+    address, which would be read with this service's access.
+
+    Raises:
+        HTTPException: 400 when it is not an image, or cannot be read; 404
+            for an artifact that is not the caller's.
+    """
+    if attachment is None:
+        return None
+    blob, mime_type = _attachment_bytes(caller, attachment)
+    if not mime_type.lower().startswith("image/"):
+        raise HTTPException(
+            status_code=400, detail=f"{mime_type} was sent where an image is needed."
+        )
+    return AIMediaReference(bytes_data=blob, mime_type=mime_type)
 
 
 def _job_response(record: JobRecord, refs: list[ArtifactRef]) -> JobResponse:
@@ -2595,14 +2624,24 @@ async def images(request: Request, body: ImageRequest) -> ImageResponse:
     apply_request_tags(body.tags, body.purpose)
     scope: ProfileScope | None = await _profile_scope(request, None, "images")
     client = get_images_client(body.model, scope=scope)
-    properties = AIBaseImageProperties(
-        width=body.width,
-        height=body.height,
-        format=body.image_format,
-        quality=body.quality,
-        background=body.background,
-        num_images=body.num_images,
-    )
+    try:
+        properties: AIBaseImageProperties = image_properties(
+            client,
+            {
+                "width": body.width,
+                "height": body.height,
+                "format": body.image_format,
+                "quality": body.quality,
+                "background": body.background,
+                "num_images": body.num_images,
+            },
+            {
+                "aspect_ratio": body.aspect_ratio,
+                "person_generation": body.person_generation,
+            },
+        )
+    except MediaOptionError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     # Generation blocks and is the slow part of this call, so it runs on a
     # worker thread rather than on the event loop.
     with collected_records() as collected:
@@ -2656,18 +2695,40 @@ async def create_video(request: Request, body: VideoRequest) -> JobResponse:
         JobResponse: The job, queued.
     """
     apply_request_tags(body.tags, body.purpose)
+    require_text_within_limit(body)
     scope: ProfileScope | None = await _profile_scope(request, body.engine, "videos")
     client = get_video_client(body.engine, body.model, scope=scope)
-    properties = AIBaseVideoProperties(
-        duration_seconds=body.duration_seconds,
-        aspect_ratio=body.aspect_ratio,
-        resolution=body.resolution,
-        fps=body.fps,
-        seed=body.seed,
-        output_format=body.output_format,
-        download_outputs=True,
-    )
     caller: str = _caller_of(request)
+    references: list[AIMediaReference | None] = [
+        await run_in_threadpool(_image_reference, caller, one)
+        for one in body.reference_images or []
+    ]
+    try:
+        properties: AIBaseVideoProperties = video_properties(
+            client,
+            {
+                "duration_seconds": body.duration_seconds,
+                "aspect_ratio": body.aspect_ratio,
+                "resolution": body.resolution,
+                "fps": body.fps,
+                "seed": body.seed,
+                "output_format": body.output_format,
+                "download_outputs": True,
+                "num_videos": body.num_videos,
+                "image": await run_in_threadpool(_image_reference, caller, body.image),
+                "last_frame_image": await run_in_threadpool(
+                    _image_reference, caller, body.last_frame_image
+                ),
+                "reference_images": references or None,
+                "negative_prompt": body.negative_prompt,
+                "person_generation": body.person_generation,
+                "generate_audio": body.generate_audio,
+                "enhance_prompt": body.enhance_prompt,
+                "compression_quality": body.compression_quality,
+            },
+        )
+    except MediaOptionError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     record = JobRecord(
         job_id=new_id(),
         status="queued",

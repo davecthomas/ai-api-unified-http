@@ -1376,6 +1376,26 @@ export interface components {
             /** Artifact Id */
             artifact_id: string;
             /**
+             * Duration Seconds
+             * @description A video's length, when the engine says.
+             */
+            duration_seconds?: number | null;
+            /**
+             * Fps
+             * @description A video's frame rate, when the engine says.
+             */
+            fps?: number | null;
+            /**
+             * Has Audio
+             * @description Whether a video has sound, when the engine says.
+             */
+            has_audio?: boolean | null;
+            /**
+             * Height
+             * @description A video's height in pixels, when the engine says.
+             */
+            height?: number | null;
+            /**
              * Kind
              * @description One of: image, video.
              */
@@ -1392,6 +1412,11 @@ export interface components {
              * @description Path to fetch the bytes from, relative to the service root.
              */
             url_path: string;
+            /**
+             * Width
+             * @description A video's width in pixels, when the engine says.
+             */
+            width?: number | null;
         };
         /**
          * Attachment
@@ -3432,6 +3457,11 @@ export interface components {
          */
         ImageRequest: {
             /**
+             * Aspect Ratio
+             * @description `1:1`, `3:4`, `4:3`, `9:16` or `16:9`, on Gemini. Without it the ratio nearest `width` and `height` is used.
+             */
+            aspect_ratio?: string | null;
+            /**
              * Background
              * @description Provider background hint.
              * @default auto
@@ -3456,6 +3486,11 @@ export interface components {
              * @default 1
              */
             num_images: number;
+            /**
+             * Person Generation
+             * @description Whether people may be drawn, on Gemini: `dont_allow`, `allow_adult` (its default) or `allow_all`. Google takes it only from a deployment that signs in with a service account.
+             */
+            person_generation?: string | null;
             /** Prompt */
             prompt: string;
             /**
@@ -5752,6 +5787,11 @@ export interface components {
         VideoRequest: {
             /** Aspect Ratio */
             aspect_ratio?: string | null;
+            /**
+             * Compression Quality
+             * @description `OPTIMIZED` or `LOSSLESS`, on Veo.
+             */
+            compression_quality?: string | null;
             /** Duration Seconds */
             duration_seconds?: number | null;
             /**
@@ -5759,15 +5799,44 @@ export interface components {
              * @description Video engine, or null for the configured default.
              */
             engine?: string | null;
+            /**
+             * Enhance Prompt
+             * @description Whether Veo may rewrite the prompt first.
+             */
+            enhance_prompt?: boolean | null;
             /** Fps */
             fps?: number | null;
+            /**
+             * Generate Audio
+             * @description Whether to make sound with the video.
+             */
+            generate_audio?: boolean | null;
+            /** @description The first frame. Like every image here, it is an artifact of yours by `artifact_id`, or base64 `data` with its `mime_type`. A file on the server or an address is not taken. */
+            image?: components["schemas"]["Attachment"] | null;
+            /** @description The last frame, with `image` as the first. */
+            last_frame_image?: components["schemas"]["Attachment"] | null;
             /** Model */
             model?: string | null;
+            /**
+             * Negative Prompt
+             * @description What to keep out of the video, on Veo.
+             */
+            negative_prompt?: string | null;
+            /**
+             * Num Videos
+             * @description How many videos to make. Veo makes several; Omni makes one.
+             */
+            num_videos?: number | null;
             /**
              * Output Format
              * @default mp4
              */
             output_format: string;
+            /**
+             * Person Generation
+             * @description `dont_allow` or `allow_adult`, on Veo.
+             */
+            person_generation?: string | null;
             /** Prompt */
             prompt: string;
             /**
@@ -5776,6 +5845,11 @@ export interface components {
              * @example summarize_ticket
              */
             purpose?: string | null;
+            /**
+             * Reference Images
+             * @description Images of the people, things or style to keep.
+             */
+            reference_images?: components["schemas"]["Attachment"][] | null;
             /** Resolution */
             resolution?: string | null;
             /** Seed */

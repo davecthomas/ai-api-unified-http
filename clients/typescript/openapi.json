@@ -510,6 +510,54 @@
             "title": "Artifact Id",
             "type": "string"
           },
+          "duration_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A video's length, when the engine says.",
+            "title": "Duration Seconds"
+          },
+          "fps": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A video's frame rate, when the engine says.",
+            "title": "Fps"
+          },
+          "has_audio": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether a video has sound, when the engine says.",
+            "title": "Has Audio"
+          },
+          "height": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A video's height in pixels, when the engine says.",
+            "title": "Height"
+          },
           "kind": {
             "description": "One of: image, video.",
             "title": "Kind",
@@ -528,6 +576,18 @@
             "description": "Path to fetch the bytes from, relative to the service root.",
             "title": "Url Path",
             "type": "string"
+          },
+          "width": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A video's width in pixels, when the engine says.",
+            "title": "Width"
           }
         },
         "required": [
@@ -5196,6 +5256,19 @@
       "ImageRequest": {
         "description": "A prompt and the shape of the images wanted from it.",
         "properties": {
+          "aspect_ratio": {
+            "anyOf": [
+              {
+                "maxLength": 16,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`1:1`, `3:4`, `4:3`, `9:16` or `16:9`, on Gemini. Without it the ratio nearest `width` and `height` is used.",
+            "title": "Aspect Ratio"
+          },
           "background": {
             "default": "auto",
             "description": "Provider background hint.",
@@ -5240,6 +5313,19 @@
             "minimum": 1.0,
             "title": "Num Images",
             "type": "integer"
+          },
+          "person_generation": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether people may be drawn, on Gemini: `dont_allow`, `allow_adult` (its default) or `allow_all`. Google takes it only from a deployment that signs in with a service account.",
+            "title": "Person Generation"
           },
           "prompt": {
             "maxLength": 200000,
@@ -10473,6 +10559,19 @@
             ],
             "title": "Aspect Ratio"
           },
+          "compression_quality": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`OPTIMIZED` or `LOSSLESS`, on Veo.",
+            "title": "Compression Quality"
+          },
           "duration_seconds": {
             "anyOf": [
               {
@@ -10498,6 +10597,18 @@
             "description": "Video engine, or null for the configured default.",
             "title": "Engine"
           },
+          "enhance_prompt": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether Veo may rewrite the prompt first.",
+            "title": "Enhance Prompt"
+          },
           "fps": {
             "anyOf": [
               {
@@ -10511,6 +10622,40 @@
             ],
             "title": "Fps"
           },
+          "generate_audio": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether to make sound with the video.",
+            "title": "Generate Audio"
+          },
+          "image": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Attachment"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The first frame. Like every image here, it is an artifact of yours by `artifact_id`, or base64 `data` with its `mime_type`. A file on the server or an address is not taken."
+          },
+          "last_frame_image": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Attachment"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last frame, with `image` as the first."
+          },
           "model": {
             "anyOf": [
               {
@@ -10522,10 +10667,50 @@
             ],
             "title": "Model"
           },
+          "negative_prompt": {
+            "anyOf": [
+              {
+                "maxLength": 200000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What to keep out of the video, on Veo.",
+            "title": "Negative Prompt"
+          },
+          "num_videos": {
+            "anyOf": [
+              {
+                "maximum": 4.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many videos to make. Veo makes several; Omni makes one.",
+            "title": "Num Videos"
+          },
           "output_format": {
             "default": "mp4",
             "title": "Output Format",
             "type": "string"
+          },
+          "person_generation": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`dont_allow` or `allow_adult`, on Veo.",
+            "title": "Person Generation"
           },
           "prompt": {
             "maxLength": 200000,
@@ -10547,6 +10732,23 @@
               "summarize_ticket"
             ],
             "title": "Purpose"
+          },
+          "reference_images": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Attachment"
+                },
+                "maxItems": 14,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Images of the people, things or style to keep.",
+            "title": "Reference Images"
           },
           "resolution": {
             "anyOf": [
