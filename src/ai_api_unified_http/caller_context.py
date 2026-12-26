@@ -40,6 +40,8 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 from starlette.requests import HTTPConnection
 from starlette.responses import Response
 
+from .request_record import request_id_bound
+
 CALLER_ID_HEADER: Final[str] = "X-Caller-Id"
 SESSION_ID_HEADER: Final[str] = "X-Session-Id"
 WORKFLOW_ID_HEADER: Final[str] = "X-Workflow-Id"
@@ -183,6 +185,9 @@ class CallerContextMiddleware(BaseHTTPMiddleware):
         """Set the context for this request, then restore it."""
         token = set_observability_context(**observability_context_for(request))
         try:
-            return await call_next(request)
+            # The request's id is settled here, after authentication: only
+            # now is it known whether the caller may name it.
+            with request_id_bound(request):
+                return await call_next(request)
         finally:
             reset_observability_context(token)

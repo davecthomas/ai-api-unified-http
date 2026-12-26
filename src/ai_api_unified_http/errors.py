@@ -60,6 +60,7 @@ from .profiles import (
     ProfileScope,
     ProfileVersionGoneError,
 )
+from .request_record import current_request_id
 from .request_tags import InvalidTagsError
 from .run_grants import (
     RunGrantConflictError,
@@ -980,6 +981,7 @@ async def handle_request_validation(request: Request, exc: Exception) -> JSONRes
         content={
             "error": error_code_for_status(422),
             "detail": jsonable_encoder(exc.errors()),
+            "request_id": current_request_id(),
         },
     )
 
@@ -1095,7 +1097,9 @@ class ErrorEnvelopeMiddleware(BaseHTTPMiddleware):
                     provider_status=provider_status,
                 )
 
-            request_id: str = uuid.uuid4().hex[:12]
+            # The id the response header carries, so the caller's report
+            # and the log line with the traceback name the same request.
+            request_id: str = current_request_id() or uuid.uuid4().hex
             logger.exception(
                 "unhandled error serving %s %s [request_id=%s]",
                 request.method,
@@ -1108,5 +1112,6 @@ class ErrorEnvelopeMiddleware(BaseHTTPMiddleware):
                     f"The service failed to handle this request. Quote "
                     f"request_id {request_id} when reporting it."
                 ),
+                request_id=request_id,
             )
             return JSONResponse(status_code=500, content=body.model_dump())

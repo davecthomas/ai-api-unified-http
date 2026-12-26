@@ -172,3 +172,42 @@ def test_under_a_profile_its_own_voice_model_is_the_profiles() -> None:
         clients._get_profile_client(
             _scope(), "voice", "openai", None, build, model_named=False
         )
+
+
+class TestEngineChoice:
+    """From 3.6.0 a request names its voice engine."""
+
+    def test_a_named_engine_is_used_in_place_of_the_deployments(
+        self, client: TestClient, models_document: Callable[..., None]
+    ) -> None:
+        # The deployment's own voice model belongs to its own engine.
+        models_document(voice={"engine": "elevenlabs", "model": "eleven_v3"})
+        response = client.get(VOICES, params={"engine": "openai"})
+        assert response.status_code == 200, response.text
+        body: dict[str, Any] = response.json()
+        assert body["engine"] == "openai"
+        assert body["model"] == "gpt-realtime-2.1-mini"
+
+    @pytest.mark.parametrize("method", ["GET", "POST"])
+    def test_an_unknown_engine_is_the_callers_400(
+        self, client: TestClient, models_document: Callable[..., None], method: str
+    ) -> None:
+        response = (
+            client.get(VOICES, params={"engine": "nope"})
+            if method == "GET"
+            else client.post("/v1/speech", json={"text": "hi", "engine": "nope"})
+        )
+        assert response.status_code == 400, response.text
+        assert "nope" in response.json()["detail"]
+
+    def test_an_engine_with_no_key_here_is_a_503(
+        self,
+        client: TestClient,
+        models_document: Callable[..., None],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.delenv("ELEVEN_LABS_API_KEY", raising=False)
+        monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
+        response = client.get(VOICES, params={"engine": "elevenlabs"})
+        assert response.status_code == 503, response.text
+        assert response.json()["error"] == "provider_not_configured"

@@ -23,8 +23,12 @@ because the instance polled for it is usually not the instance doing the work.
 """
 
 import logging
+import tempfile
 import time
+from pathlib import Path
 from typing import Any, Final
+
+from ai_api_unified import AIBaseVideoProperties
 
 from .artifacts import (
     JobRecord,
@@ -32,6 +36,7 @@ from .artifacts import (
     write_job,
 )
 from .errors import public_error_text, scrub_secrets
+from .request_record import CollectedRecords, collected_records, media_outcome_fields
 
 logger: Final[logging.Logger] = logging.getLogger(__name__)
 
@@ -83,13 +88,18 @@ def run_video_job(
     record: JobRecord,
     client: Any,
     prompt: str,
-    properties: Any,
+    properties: AIBaseVideoProperties,
 ) -> None:
     """Generate a video, publishing progress, then store the result.
 
     Runs on a worker thread for the whole generation. Every exit path writes a
     terminal record, so a caller polling for progress always learns the outcome
     instead of watching a job that stopped moving.
+
+    The library hands a finished video back as a file it wrote, not as bytes.
+    Each job gets a directory of its own for that file, removed when the job
+    ends however it ends, so nothing a job wrote stays on the instance. On
+    Cloud Run the temporary directory is the instance's memory.
 
     Args:
         caller: API key label the job belongs to.
@@ -98,9 +108,63 @@ def run_video_job(
         prompt: What to generate.
         properties: The library's video properties object.
     """
+    with (
+        tempfile.TemporaryDirectory(prefix="video-job-") as directory,
+        collected_records() as collected,
+    ):
+        in_own_directory: AIBaseVideoProperties = properties.model_copy(
+            update={"output_dir": Path(directory), "download_outputs": True}
+        )
+        _run_video_job(caller, record, client, prompt, in_own_directory, collected)
+
+
+# What the library says about a finished video, kept with the artifact.
+_VIDEO_FACTS: Final[tuple[str, ...]] = (
+    "width",
+    "height",
+    "duration_seconds",
+    "fps",
+    "has_audio",
+)
+
+
+def _video_bytes(artifact: Any) -> bytes | None:
+    """A finished video's bytes, read from the file the library wrote.
+
+    None when the library wrote no file: the provider kept the video at an
+    address of its own, which the service does not fetch from.
+    """
+    path: Path | None = getattr(artifact, "file_path", None)
+    if path is None:
+        return None
+    try:
+        return Path(path).read_bytes()
+    finally:
+        # The job's directory is removed with the job, but an engine that
+        # lost the directory between submit and download writes to a shared
+        # one, so the file is removed here too.
+        Path(path).unlink(missing_ok=True)
+
+
+def _run_video_job(
+    caller: str,
+    record: JobRecord,
+    client: Any,
+    prompt: str,
+    properties: AIBaseVideoProperties,
+    collected: CollectedRecords,
+) -> None:
+    """The job itself, inside the block that collects its calls' records."""
+
+    def save() -> None:
+        """Write the job with what its calls have cost so far."""
+        if collected.reports:
+            record.outcome = media_outcome_fields(collected)
+        write_job(caller, record)
+
     started: float = time.time()
     record.status = "generating"
-    write_job(caller, record)
+    save()
 
     try:
         submitted: Any = client.submit_video_generation(prompt, properties)
@@ -112,7 +176,7 @@ def run_video_job(
                 reported if reported is not None else estimated_percent(started)
             )
             record.estimated = reported is None
-            write_job(caller, record)
+            save()
 
             status: str = str(
                 getattr(getattr(provider_job, "status", None), "value", "")
@@ -132,14 +196,12 @@ def run_video_job(
                 getattr(provider_job, "error_message", None)
                 or f"Provider reported the job as {status}."
             )
-            write_job(caller, record)
+            save()
             return
 
         result: Any = client.download_video_result(provider_job)
         for artifact in getattr(result, "artifacts", []) or []:
-            data: bytes | None = getattr(artifact, "data", None) or getattr(
-                artifact, "content", None
-            )
+            data: bytes | None = _video_bytes(artifact)
             if not data:
                 continue
             stored = store_artifact(
@@ -149,20 +211,25 @@ def run_video_job(
                 kind="video",
                 engine=record.engine,
                 model=record.model,
+                facts={
+                    name: value
+                    for name in _VIDEO_FACTS
+                    if (value := getattr(artifact, name, None)) is not None
+                },
             )
             record.artifact_ids.append(stored.artifact_id)
 
         if not record.artifact_ids:
             record.status = "failed"
-            record.error = "The provider reported success but returned no video data."
+            record.error = "The provider reported success but returned no video file."
         else:
             record.status = "ready"
             record.percent = 100.0
             record.estimated = False
-        write_job(caller, record)
+        save()
 
     except Exception as error:
         logger.exception("video job %s failed", record.job_id)
         record.status = "failed"
         record.error = public_error_text(error)
-        write_job(caller, record)
+        save()

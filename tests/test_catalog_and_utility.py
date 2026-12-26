@@ -9,6 +9,7 @@ carry an entry for every model a provider reports. Both cases are covered here
 because both are silent-wrong-answer risks rather than crashes.
 """
 
+import base64
 import datetime
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -133,6 +134,37 @@ class TestTokenCount:
         assert response.status_code == 200
         assert response.json()["token_count"] == 42
         fake.count_tokens.assert_called_once_with("hello")
+
+    def test_the_system_prompt_and_attachments_are_counted_too(
+        self, client: TestClient
+    ) -> None:
+        fake = MagicMock()
+        fake.count_tokens = MagicMock(return_value=310)
+        with patch(
+            "ai_api_unified_http.routes_v1.get_completions_client", return_value=fake
+        ):
+            response = client.post(
+                "/v1/tokens/count",
+                json={
+                    "engine": "claude",
+                    "prompt": "hello",
+                    "system_prompt": "Be brief.",
+                    "attachments": [
+                        {
+                            "mime_type": "image/png",
+                            "data": base64.b64encode(b"png-bytes").decode(),
+                        }
+                    ],
+                },
+            )
+        assert response.status_code == 200, response.text
+        assert response.json()["token_count"] == 310
+        (prompt,), kwargs = fake.count_tokens.call_args
+        assert prompt == "hello"
+        params = kwargs["other_params"]
+        assert params.system_prompt == "Be brief."
+        assert params.included_data == [b"png-bytes"]
+        assert params.included_mime_types == ["image/png"]
 
 
 class TestModels:

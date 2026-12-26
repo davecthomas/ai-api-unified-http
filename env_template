@@ -129,6 +129,11 @@ LOG_LEVEL=INFO
 OPENAI_API_KEY=
 ANTHROPIC_API_KEY=
 GOOGLE_GEMINI_API_KEY=
+# Voyage embeddings, and the elevenlabs and azure voice engines (3.6.0).
+# VOYAGE_API_KEY=
+# ELEVEN_LABS_API_KEY=
+# MICROSOFT_COGNITIVE_SERVICES_API_KEY=
+# MICROSOFT_COGNITIVE_SERVICES_REGION=
 # Key for a server reached with engine "openai-compatible" (vLLM, Ollama,
 # LiteLLM, a hosted vendor's compatible endpoint). Its URL and the rest of
 # its settings are providers.openai_compatible in config/models.json.

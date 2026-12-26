@@ -18,6 +18,8 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from ai_api_unified.voice.ai_voice_base import AIVoiceCapabilities
+from ai_api_unified.voice.audio_models import AudioFormat
 from fastapi.testclient import TestClient
 
 from ai_api_unified_http import artifacts, clients, rate_limit
@@ -152,6 +154,39 @@ class TestCatalogue:
         assert caps["supports_emotion_control"] is True
         assert caps["supports_streaming"] is False
         assert caps["max_speaking_rate"] == 4.0
+
+    def test_every_capability_the_library_describes_is_returned(
+        self, client: TestClient
+    ) -> None:
+        # The library's own descriptor, so a field it has and this route
+        # drops shows up here.
+        described = AIVoiceCapabilities(
+            supported_languages=["en", "fr"],
+            supported_locales=["en-US"],
+            supported_audio_formats=[
+                AudioFormat(
+                    key="mp3_24000",
+                    description="MP3",
+                    file_extension=".mp3",
+                    sample_rate_hz=24000,
+                )
+            ],
+            supports_custom_voice=True,
+            supports_viseme_events=True,
+        )
+        fake = _client()
+        fake.selected_model.capabilities = described
+        with _pooled(fake):
+            caps = client.get("/v1/voices", headers=_auth()).json()["capabilities"]
+        assert set(caps) == set(type(described).model_fields)
+        assert caps["supported_languages"] == ["en", "fr"]
+        assert caps["supported_locales"] == ["en-US"]
+        [audio_format] = caps["supported_audio_formats"]
+        assert audio_format["key"] == "mp3_24000"
+        assert audio_format["sample_rate_hz"] == 24000
+        assert caps["supports_custom_voice"] is True
+        assert caps["supports_viseme_events"] is True
+        assert caps["supports_batch_synthesis"] is False
 
     def test_a_large_catalogue_is_paged_and_the_total_is_honest(
         self, client: TestClient
@@ -459,7 +494,7 @@ class TestModelChoice:
     def _by_model(**clients: MagicMock):
         """Patch the pool to hand out one fake per model; None is the default."""
 
-        def pick(model: str | None = None, *, scope=None) -> MagicMock:
+        def pick(model: str | None = None, *, engine=None, scope=None) -> MagicMock:
             return clients[model or "default"]
 
         return patch("ai_api_unified_http.routes_v1.get_voice_client", side_effect=pick)

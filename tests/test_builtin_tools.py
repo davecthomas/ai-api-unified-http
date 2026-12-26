@@ -1148,6 +1148,32 @@ class TestTurns:
         assert body["builtin_tool_calls"][0]["kind"] == "web_search"
         assert Decimal(body["usd_cost"]) == TOKEN_COST + SEARCH_FEE
 
+    def test_a_tool_marked_for_tool_search_keeps_its_mark(
+        self, client: TestClient, pooled: MagicMock, fake_client: MagicMock
+    ) -> None:
+        # Dropped, the tool goes into the prompt and tool_search finds nothing.
+        response = client.post(
+            TURN,
+            json=_turn_body(
+                ["web_search"],
+                tools=[
+                    {
+                        "name": "lookup",
+                        "description": "d",
+                        "input_schema": {},
+                        "defer_loading": True,
+                    },
+                    {"name": "now", "description": "d", "input_schema": {}},
+                ],
+            ),
+        )
+        assert response.status_code == 200, response.text
+        sent: dict[str, Any] = fake_client.asend_conversation.call_args.kwargs
+        assert {tool.name: tool.defer_loading for tool in sent["tools"]} == {
+            "lookup": True,
+            "now": False,
+        }
+
     def test_a_caller_run_tool_comes_back_marked_and_its_result_is_taken(
         self, client: TestClient, pooled: MagicMock, fake_client: MagicMock
     ) -> None:

@@ -1,4 +1,4 @@
-# ai-api-unified-http 3.5.0
+# ai-api-unified-http 3.6.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -226,9 +226,10 @@ costs, so without this a single request can cost more than the rest of the
 window put together.
 
 The routes that take images and files (`/v1/completions`, `/v1/structured`,
-`/v1/conversations/turn`, `/openai/v1/chat/completions`, and
-`/openai/v1/responses`) use `HTTP_MAX_MEDIA_REQUEST_BYTES` instead, 28 MiB
-by default (from 1.38.0). That fits the library's 20 MB of inline media per
+`/v1/conversations/turn`, `/openai/v1/chat/completions`,
+`/openai/v1/responses`, and from 3.6.0 `/v1/videos`) use
+`HTTP_MAX_MEDIA_REQUEST_BYTES` instead, 28 MiB by default (from 1.38.0). That
+fits the library's 20 MB of inline media per
 message once base64 grows it by a third. It is never below
 `HTTP_MAX_REQUEST_BYTES`, and `HTTP_MAX_REQUEST_BYTES=0` turns both off.
 
@@ -403,12 +404,13 @@ settings other than `credential_ref`, `completions.retry_policy` and
   `POST /v1/route`, from 1.41.0 `POST /v1/transcriptions` and
   `GET /v1/transcriptions/engines`, and from 1.42.0
   `GET /v1/speech-to-speech/capabilities` and the `WS /v1/speech-to-speech`
-  upgrade. The profile's
-  current version is used. On any other endpoint, batches included, the
+  upgrade, and from 3.6.0 the four `/v1/classify/` routes,
+  `POST /v1/route/preview`, `POST /v1/embeddings/multimodal` and
+  `GET /v1/embeddings/capabilities`. The profile's current version is used. On any other endpoint, batches included, the
   header answers 400 `model_profile_not_supported`, since the call would run
   on the service's own keys.
-- Images and voice take their engine from the profile's `images.engine` and
-  `voice.engine`, and a video request with no `engine` takes `videos.engine`.
+- Images take their engine from the profile's `images.engine`. Voice takes the
+  request's `engine` (3.6.0), else the profile's `voice.engine`, and a video request with no `engine` takes `videos.engine`.
   With none set, the library's default engine for the capability is used,
   and it still needs a key in the profile. A video job runs to the end on the
   client built for its request; the key is never stored with the job.
@@ -547,6 +549,9 @@ curl -H "Authorization: Bearer $KEY" -d '{"engine": "claude", "prompt": "hi",
   `router_role`, `candidate_index`, `model_pin`, `classifier_role`,
   `guardrail_check`, `guardrail_flags`, `speech_session_id`). Use a name of
   your own, such as `customer_project`.
+- **What a call is for has its own field.** From 3.6.0 send `purpose` beside
+  `tags`, not as a tag; see
+  [The request id and record of an answer](#the-request-id-and-record-of-an-answer).
 - **A refused tag is a 400** `invalid_tags`, checked before anything is
   spent. The body's `tag` names the tag at fault; it is absent when the tags
   as a whole are wrong (more than 20).
@@ -597,17 +602,22 @@ The service enforces what the token says, whatever the browser sends:
   headers are ignored. Images, video, and speech it produces are stored under
   the user, so another user of the same application cannot fetch them.
 - **The capabilities.** `completions` opens completions, structured output,
-  conversation turns, token counts, and OpenAI-compatible chat; `embeddings`
-  both embeddings routes; `images`, `videos`, and `speech` their routes and the
-  artifacts they produce; `speech_to_speech` the
+  conversation turns, token counts, route previews (3.6.0), and
+  OpenAI-compatible chat; `embeddings` the embeddings routes; `classification` (3.6.0) the
+  [classify routes](#classification); `images`, `videos`, and `speech` their
+  routes and the artifacts they produce; `speech_to_speech` the
   [speech-to-speech socket](#speech-to-speech) and its capabilities. Anything
   else, minting tokens and run grants
   included, answers 403. `GET /openai/v1/models` is always open.
 - **The models.** `models` lists `<engine>` for any of an engine's models,
   `<engine>:<model>` for one, and `auto` for
-  [difficulty routing](#difficulty-routing). A completions or embeddings call
-  outside the list answers 403. A request that leaves `model` out needs the
-  bare engine. Omit `models` to allow any. A call made with a token that has
+  [difficulty routing](#difficulty-routing). A completions, embeddings or
+  classification call outside the list answers 403. A request that leaves
+  `model` out needs the bare engine. A classification call may leave `engine`
+  out, but not with a token that has a list: it answers 403 until the request
+  names its engine. A `/v1/speech` or `/v1/voices` request that names its
+  `engine` (3.6.0) must have it on the list too; one that names none uses the
+  deployment's voice engine. Omit `models` to allow any. A call made with a token that has
   a `models` list never moves to a [fallback model](#model-fallback) (3.0.0):
   the service checked the list against the model the request named.
 - **The profile.** `profile_id` names one of the key's model profiles, which
@@ -743,6 +753,14 @@ same as `model`". What each engine reports:
 
 Neither field holds prompt or answer text.
 
+From 3.6.0 (library 4.27.0) the `request_id` of these events is the HTTP
+request's id: the one in the `X-Request-Id` response header and in the
+answer's `request_id`, and the caller's own when a service key sent one. Each
+`ai_api_call_cost` event has it as `tag_request_id`, and a response cache
+hit's event has it too. Before 3.6.0 the library made the id and no answer
+returned it. A routed call keeps the router's id as `tag_route_id`. See
+[The request id and record of an answer](#the-request-id-and-record-of-an-answer).
+
 ### OpenTelemetry
 
 From 1.26.0 the service exports traces, metrics, and logs over OTLP (HTTP)
@@ -782,10 +800,23 @@ The shipped profile turns on the library's response cache (library 3.23.0):
 an identical request returns the stored answer without reaching the router
 or the provider, for completions, structured output, conversations,
 embeddings, and classifications, an hour for generated text and a day for
-embeddings and classifications. Streaming is never cached. A caller that
-wants a fresh answer each time passes `"cache": "off"` in `provider_options`
-(conversations and structured output); the other values are `"on"` and
-`"bypass"`. The library README, "Response caching", has the key rules.
+embeddings and classifications. Streaming is never cached. The library
+README, "Response caching", has the key rules.
+
+From 3.6.0 a request chooses how it uses the cache with `cache`, on
+`/v1/completions`, `/v1/structured`, `/v1/conversations/turn`,
+`/v1/embeddings` and the `/v1/classify/` routes:
+
+| `cache` | Reads a stored answer | Stores the new answer |
+| --- | --- | --- |
+| `"on"` (the default) | yes | yes |
+| `"off"` | no | no |
+| `"bypass"` | no | yes, replacing the stored one |
+
+Use `"off"` for a fresh answer every time, such as a second opinion on the
+same prompt. The option is never sent to the provider and is not part of the
+cache key. Before 3.6.0 this section told callers to send it in
+`provider_options`, which no request accepted.
 
 The cache is in memory and per worker, like the rate limiter: each worker
 fills its own, so a request can miss on one worker after hitting on another.
@@ -1107,10 +1138,17 @@ standard runners on public repositories.
 | GET | `/v1/model-profiles/{profile_id}` | A model profile and its document |
 | DELETE | `/v1/model-profiles/{profile_id}` | Delete a model profile |
 | POST | `/v1/embeddings` | Embedding vectors |
-| POST | `/v1/tokens/count` | Provider-side token count |
+| POST | `/v1/embeddings/multimodal` | One vector for text and media together |
+| GET | `/v1/embeddings/capabilities` | What an embeddings model reads and returns |
+| POST | `/v1/classify/choice` | Pick one of the given options for a text |
+| POST | `/v1/classify/predicate` | How likely a condition is to hold for a text |
+| POST | `/v1/classify/score` | Place a text on an ordered scale |
+| GET | `/v1/classify/capabilities?engine=&model=` | Which questions a classification engine answers |
+| POST | `/v1/tokens/count` | Provider-side token count of a prompt, with its `system_prompt` and `attachments` |
 | GET | `/v1/models?engine=` | Model catalog: lifecycle and pricing |
 | GET | `/v1/catalog` | Every engine and model the library supports |
 | POST | `/v1/route` | Pick a router tier for a request without answering it |
+| POST | `/v1/route/preview` | Which model a request would go to, and the most it should cost |
 | POST | `/v1/batches` | Submit many prompts as one job, at batch pricing |
 | GET | `/v1/batches/{id}?engine=` | Batch status and counts |
 | GET | `/v1/batches/{id}/results?engine=` | Per-request results, once ended |
@@ -1128,6 +1166,7 @@ standard runners on public repositories.
 | WS | `/v1/speech-to-speech` | A live spoken conversation with one model |
 | GET | `/v1/admin/cache` | Response cache counters and entries (admin key) |
 | DELETE | `/v1/admin/cache` | Clear the response cache (admin key) |
+| GET | `/v1/admin/provider-organization` | The provider account an engine bills (admin key) |
 | GET | `/health`, `/healthz` | Liveness and versions |
 | GET | `/readyz` | Readiness: startup finished, Redis reachable |
 | POST | `/v1/user-tokens` | Mint a short-lived token for one end user |
@@ -1139,10 +1178,14 @@ standard runners on public repositories.
 
 ### Errors
 
-Every error body has a machine-readable `error` code and a `detail` message:
+Every error body has a machine-readable `error` code and a `detail` message.
+From 3.6.0 it also has the request's `request_id`, the same id as the
+`X-Request-Id` response header (see
+[The request id and record of an answer](#the-request-id-and-record-of-an-answer)):
 
 ```json
-{"error": "not_found", "detail": "No model profile 'user-42'."}
+{"error": "not_found", "detail": "No model profile 'user-42'.",
+ "request_id": "5f0c1d6e2b7a4c0f9a3e8d1b6c4f2a70"}
 ```
 
 Many errors carry a more specific code, listed with their endpoint, such as
@@ -1391,6 +1434,148 @@ A call that used [built-in tools](#built-in-tools) adds their fee to
 `usd_cost`, and reports it alone in `builtin_tool_usd`. A tool with no per-use
 price on record makes both null.
 
+### The request id and record of an answer
+
+From 3.6.0 (library 4.27.0) every request has an id, and every answer that
+called a provider says which model answered and what each call cost.
+
+**The id.** Every response carries it in the `X-Request-Id` header: a 200, a
+401, a 500, and a stream, where it is sent before the first event. A browser
+page can read it. Every JSON answer and every error body has it as
+`request_id` too. It is the `request_id` of the request's
+`ai_api_request_cost` event in the [cost file](#middleware-and-cost-events),
+and `tag_request_id` on each call's `ai_api_call_cost` event. Keep it beside
+whatever the call was for, and you can later find what that answer cost and
+which model gave it.
+
+```bash
+curl -i -H "Authorization: Bearer $KEY" -H "X-Request-Id: decision:8841" \
+  -d '{"engine": "claude", "prompt": "hi"}' "$BASE/v1/completions"
+# X-Request-Id: decision:8841
+# {"text": "...", "request_id": "decision:8841",
+#  "provider": "anthropic", "model": "claude-sonnet-5-6",
+#  "provider_reported_model": "claude-sonnet-5-6-20261101",
+#  "provider_response_id": "msg_01...", "usd_cost": "0.0038", "usd_total": "0.0038",
+#  "calls": [{"call_id": "...", "provider_engine": "claude", "served": true, ...}], ...}
+# cost file: {"event": "ai_api_request_cost", "request_id": "decision:8841", ...}
+```
+
+- **Choosing the id.** Send your own in `X-Request-Id` and the service uses
+  it. It must start with a letter or digit and hold at most 128 letters,
+  digits, `.`, `_`, `:` or `-`. Any other value is ignored, and the service
+  makes an id (32 hex characters); the response header always says which id
+  was used. Making it unique is up to you: two requests sent with one id
+  write two records with that id.
+- **Who may choose it.** A caller with a service API key. A
+  [run grant](#run-grants) key and a [user token](#user-tokens-one-user-from-a-browser)
+  cannot: each is handed to code the application does not run, and one that
+  could choose the id could write its spend under another request's. Their
+  header is ignored and they get the service's id.
+- **A request that never reached a provider** (a 401, a 422, a refused tag)
+  has an id and no cost event. The id still names it in the service's logs:
+  an unhandled 500 logs its traceback under the same id.
+- **One request can write several records.** A video job's submit and
+  download are separate library requests. They carry the same id, and the
+  answer reads them as one.
+- **A transcription writes no record.** The library does not meter speech to
+  text, so `/v1/transcriptions` returns the id, and the cost file has no
+  event with it.
+- **A video job** keeps the id of the request that created it. Every read of
+  the job returns that id as `request_id`, while the read's own
+  `X-Request-Id` header is the read's.
+- **A speech-to-speech session** has one id for the whole session, in its
+  `session.started` frame. A service key chooses it by sending
+  `X-Request-Id` with the handshake. The session's own cost event is found
+  by `session_id`.
+- **The OpenAI-compatible routes** return the id in the `X-Request-Id`
+  header and keep OpenAI's body shape.
+
+**Which model answered.** `model` is the model asked for.
+`provider_reported_model` is the exact model the provider named in its
+answer, such as the dated version behind an alias, and `provider_response_id`
+is the provider's own id for the answer (on Bedrock, the AWS request id).
+Both are null when the provider reported none, and `model` is never copied
+into them; the table under
+[Middleware and cost events](#middleware-and-cost-events) says which engine
+reports what. `provider` is the vendor.
+
+**Every call.** `calls` lists each provider call the request made, in order:
+an attempt that failed, each fallback, the router's classifier. Each has
+what the cost event has for it (`call_id`, `role`, `provider_engine`, `model`,
+`provider_reported_model`, `provider_response_id`, `outcome`, `error_type`,
+`fallback_reason`, tokens, `usd_cost`, `served`), plus what that event leaves
+out: `provider`, `operation`, `elapsed_ms`, `route_method` and
+`cached_input_tokens`. A failed call has its error's class name and never its
+message. `usd_wasted` is what
+was billed for answers that were not returned, and `usd_classifier` is the
+router's classifier calls; both are part of `usd_total`.
+
+The record's own facts are there as well: `request_operation` (the library
+call made), `request_started_at_utc`, `request_elapsed_ms`, and the counts
+`billed_calls`, `failed_calls`, `unpriced_calls` and `estimated_calls`. An
+estimated call was priced from estimated tokens, as a stream closed before
+the provider reported its usage is. The record's status is not repeated: an
+answer is a request that ended `ok`, and a failed one is an error body.
+`config_id` is a hash of the configuration that built the client which
+answered, so two answers with one `config_id` were served under the same
+setup, and `config_version` is the deployment's own label for it. On
+`/v1/route`, `config_id` is the router's.
+
+The record holds no prompt text, no answer text and no exception message.
+It does not repeat your own labels (caller, session, workflow, tags): you
+sent them, and a run grant's sandbox must not read the labels its issuer put
+on the grant.
+
+| Answer | Carries |
+|---|---|
+| `/v1/completions`, `/v1/structured`, `/v1/conversations/turn`, and the `done` event of their streams | the id, which model answered, `calls`, `usd_cost`, `usd_total`, `usd_wasted`, `usd_classifier` |
+| `/v1/embeddings`, `/v1/classify/*`, `/v1/images`, `/v1/speech` | the same, with `usd_cost` and `usd_total` from the library's record |
+| `/v1/transcriptions` | the id; the cost and record fields are null, because the library does not meter it |
+| `/v1/videos` and `/v1/videos/{id}` | the same, for the job; the cost fills in as the job's calls finish |
+| `/v1/route` | the id and the classifier's `calls`; no model answers |
+| `/v1/tokens/count`, `/v1/batches` and its status and results | the id |
+| An error body | the id |
+
+**Cost on the other routes.** Embeddings, classification, images, speech
+and video return `usd_cost` (the answering call) and
+`usd_total` (everything the request spent) from 3.6.0. The amounts are the
+library's own, from its record; the service prices nothing here. Both are
+`"0"` for an answer served from the [response cache](#response-cache). Each
+is null when the model has no price on record or the provider reported
+nothing to price, never `0`. For speech, OpenAI's Realtime models
+(`gpt-realtime-*`, its default) report tokens and have a cost; its other
+speech models, and the other voice engines, report nothing to price.
+
+Before 3.6.0 a speech call was missing from the cost file and from
+[`/v1/costs/summary`](#cost-rollups), its cost included when it had one. It
+is in both now, so a rollup that covers the upgrade shows speech spend
+starting on that day.
+
+**More about how a call ran.** Completions, structured output and
+conversation turns also return, from 3.6.0:
+
+- `usage.reasoning_tokens`: tokens the model spent thinking, when the
+  provider reports them apart. They are already counted in `output_tokens`.
+- `route_confidence`: the router classifier's confidence in the tier it
+  picked, from 0 to 1.
+- `model_pin`: the `engine:model` the call was pinned to, when it was.
+- `thinking_resolution`: the level asked for beside the one applied
+  (`requested`, `applied`, `exact`, `reason`). `thinking` stays the applied
+  level alone.
+
+A stream of `/v1/completions` has the id and the record in its `done` event,
+and no `route_confidence`, `model_pin` or `thinking_resolution`: the library
+gives those on a result, and that stream has none. A streamed conversation
+turn has them all.
+
+**What a call is for.** Every route that calls a model takes an optional
+`purpose`, the library's per-call purpose hint: a short fixed label such as
+`summarize_ticket`. It becomes the top-level `purpose` field of the call's
+cost events, so spend can be split by it. At most 128 characters, not blank.
+Only a service API key may set it; from a run grant key or a user token it
+is a 400 `invalid_tags` whose `tag` is `purpose`. It is never sent to the
+provider.
+
 ### Difficulty routing
 
 Send `engine: "auto"` to `/v1/completions`, `/v1/structured`, or
@@ -1418,6 +1603,33 @@ The response names the model that answered in `engine` and `model`, the tier
 in `route_tier`, and how the tier was chosen in `route_method`. `usd_cost` is
 priced at the answering model, and `usd_total` adds the classifier call.
 
+**Choosing for one call** (3.6.0). With `engine: "auto"`:
+
+| Field | Does | On |
+|---|---|---|
+| `route` | Sends the call to a tier by name, or to the `default` chain, without classifying it | `/v1/completions`, `/v1/structured`, `/v1/conversations/turn` |
+| `pin` | Answers with one of the router's own models, as `engine:model`, without classifying; it still falls back along that model's chain. Not with `stream` | the same three |
+| `route_floor` | The lowest tier the router may pick | `/v1/structured`, `/v1/conversations/turn` |
+| `route_ceiling` | The highest tier it may pick, or move to when a tier fails | the same two |
+
+To hold a conversation at its tier, send the last answer's `route_tier` as
+`route_floor`. A tier or model the router does not have, a floor above the
+ceiling, or any of these on a request that names an engine answers 400. The
+library lets a pin name any model; here it must be one of the router's,
+because each new name would add a client to the router every caller shares. To
+use another model, send `engine` and `model`: the call starts there and falls
+back along the deployment's chain.
+
+**Preview** (3.6.0). `POST /v1/route/preview` takes an `engine`, a `prompt` or
+`messages`, and the fields above except `pin`, and says where the call would
+go without sending it: `tier`, `method`, `confidence`, `engine`, `model`,
+`thinking`, `input_tokens`, and two amounts. `usd_input` is the prompt's cost
+and `usd_max` adds a full `max_response_tokens` answer, the most the first
+model should cost. The classifier's call is real, and `usd_cost` is what it
+cost. `count_tokens: true` has the provider count the prompt where the engine
+can; otherwise the count is an estimate, as `input_token_source` says. A user
+token needs the `completions` capability.
+
 **Classify only** (1.37.0). A caller that runs the tier's candidates itself
 sends its router document to `POST /v1/route` and gets the tier back without
 an answer:
@@ -1433,6 +1645,8 @@ an answer:
  "provider_options": {"route_floor": "standard"}}
 ```
 
+From 3.6.0 it takes `messages` too, with or instead of `prompt`.
+
 The router document has the same shape as `router` in `models.json`. The
 answer gives `tier`, `method`, `confidence`, the deciding `classifier`,
 `candidates` as `engine:model` strings, `thinking`, and `usd_cost`, which is
@@ -1447,6 +1661,17 @@ keys (`typesafe` for Jev), and the cost goes to the profile. A fallback the
 profile has no key for is skipped, and a main classifier without one sends
 every request to `default_tier`. Without a profile, the service's own keys
 are used. Run grant keys and user tokens cannot call this endpoint.
+
+### Provider settings
+
+From 3.6.0 `/v1/structured` and `/v1/conversations/turn` take
+`provider_options`, settings that go to the provider as they are: `top_p`,
+`top_k`, `seed`, `stop`, `stop_sequences`, `frequency_penalty`,
+`presence_penalty`, `parallel_tool_calls`, `truncation` and `verbosity`. A
+provider refuses a setting it does not have, and a fallback model is sent the
+same ones.
+
+Any other name answers 400.
 
 ### Structured output schemas
 
@@ -1673,6 +1898,102 @@ Gemini takes a task type instead, set for the whole deployment with
 on gemini-embedding-001, so set it only when the stored index was built with
 the same task type; gemini-embedding-2 ignores it.
 
+**Media (3.6.0).** `POST /v1/embeddings/multimodal` gives one vector for a
+text, images and other media taken together. `google-gemini` is the engine
+that has a model for it. An attachment is written as on a
+[prompt](#attaching-an-image-or-a-document-to-a-prompt): an artifact id, or
+base64 `data` with its `mime_type`. What the model cannot read is a 400.
+
+```bash
+curl -X POST "$BASE/v1/embeddings/multimodal" -H "Authorization: Bearer $KEY" \
+  -H 'content-type: application/json' -d '{
+    "engine": "google-gemini", "text": "a red bicycle",
+    "attachments": [{"mime_type": "image/png", "data": "<base64>"}]
+  }'
+```
+
+`GET /v1/embeddings/capabilities?engine=<engine>&model=<name>` says what a
+model reads, the vector sizes it makes and its limits.
+
+### Classification
+
+From 3.6.0 three routes answer a narrow question about one text, through the
+library's classifiers. They cost less than asking a chat model the same
+thing, and the answer is always one of the options you gave.
+
+```bash
+# Pick one of your options.
+curl -X POST "$BASE/v1/classify/choice" -H "Authorization: Bearer $KEY" \
+  -H 'content-type: application/json' \
+  -d '{"text": "I was charged twice this month",
+       "choices": [{"value": "billing", "description": "An invoice or a charge."},
+                   {"value": "outage", "description": "Something is down."}],
+       "instructions": "Pick the support queue."}'
+# -> {"question_type": "choice", "choice": "billing", "confidence": 0.97,
+#     "probabilities": {"billing": 0.97, "outage": 0.03}, "refused": false,
+#     "engine": "openai-decisions", "model": "gpt-6-luna",
+#     "usage": {"input_tokens": 61, "output_tokens": 2, ...},
+#     "usd_cost": "0.0000131", "request_id": "...", ...}
+
+# How likely is it that a condition holds?
+curl -X POST "$BASE/v1/classify/predicate" ... \
+  -d '{"text": "refund me now", "instructions": "Is the writer angry?"}'
+# -> {"question_type": "predicate", "probability": 0.86, ...}
+
+# Where on a scale?
+curl -X POST "$BASE/v1/classify/score" ... \
+  -d '{"text": "the whole site is down",
+       "levels": [{"label": "low"}, {"label": "medium"}, {"label": "high"}]}'
+# -> {"question_type": "score", "choice": "high", "score": 1.0, ...}
+```
+
+- **The question.** `choices` takes two or more options with distinct
+  `value`s; `levels` takes two or more with distinct `label`s, lowest first.
+  Each may have a `description`, which the classifier reads. `instructions`
+  is optional guidance on a choice or a score, and is the condition itself
+  on a predicate, where it is required. Each route also takes
+  `request_timeout_seconds`, `tags`, `purpose` and `cache`.
+- **The answer.** `choice` is the picked option's `value`, or the picked
+  level's `label`. `probability` answers a predicate. `score` is the level's
+  position from 0 (the first) to 1 (the last). `confidence` and
+  `probabilities` are there when the engine reports them. `raw_text` is the
+  provider's text behind the answer, for debugging; do not parse it.
+- **A refusal is an answer.** A classifier that declines returns 200 with
+  `refused: true` and nulls. The call was made and may have been billed.
+- **The engine.** `engine` is optional. `openai-decisions` and
+  `google-gemini-decisions` are the providers' own classifiers, and `jev` is
+  TypeSafe's, which answers choice questions only. A completions engine
+  token (`openai`, `openai-responses`, `openai-compatible`, `claude`,
+  `google-gemini`, `bedrock`) classifies through that engine's structured
+  output. With none named, the deployment's classifier answers: the
+  `classifier` section of `config/models.json`, else `openai-decisions` when
+  the deployment holds an OpenAI key. The answer's `engine` and `model` say
+  which one served.
+- **What an engine can answer.** `GET /v1/classify/capabilities?engine=`
+  returns `supports_choice`, `supports_predicate`, `supports_score`,
+  `max_choices`, `max_input_chars` and the engine's `pricing`. It asks no
+  provider anything and costs nothing. A question the engine cannot answer,
+  or more options than it takes, is a 400 naming the reason.
+- **Long text is cut.** An engine reads at most `max_input_chars` (6,000
+  unless the engine says otherwise): the first two thirds and the last third
+  of that many characters. A label rarely needs the middle of a long text,
+  and every character is billed.
+- **Cost and the record.** The answer has `usage`, `usd_cost`, `usd_total`
+  and the [request's record](#the-request-id-and-record-of-an-answer).
+  `token_source` says where the counts came from: `provider`, `estimated`,
+  or `none` when the call could not be metered, in which case the amounts
+  are null.
+- **The response cache** answers an identical question for a day on the
+  shipped profile: `cache_hit: true`, `usd_cost: "0"`, and `usd_saved`. Send
+  `"cache": "off"` to ask again.
+- **Who may call.** A service API key. A user token needs the
+  `classification` capability, and its `models` list is checked against the
+  engine and model named. A run grant key cannot: it opens conversation
+  turns only. The routes take `X-Model-Profile`, and then run on the
+  profile's keys with the profile's `classifier` section as the default.
+- **Text only.** No engine reads images today (`supports_images` is false
+  for all of them), so the routes take none.
+
 ### Images and video
 
 Both produce bytes far too large for a JSON body, so a generating call returns
@@ -1729,6 +2050,36 @@ curl -X POST "$BASE/v1/videos" -H "Authorization: Bearer $KEY" \
 curl "$BASE/v1/videos/<job_id>" -H "Authorization: Bearer $KEY"
 curl -N "$BASE/v1/videos/<job_id>/events" -H "Authorization: Bearer $KEY"
 ```
+
+#### Settings one engine has
+
+From 3.6.0 a request can use the settings its engine has beyond the common
+ones. One the engine does not have, or a value it refuses, answers 400 before
+a job is made.
+
+| Field | On | Does |
+|---|---|---|
+| `aspect_ratio` | Gemini images | `1:1`, `3:4`, `4:3`, `9:16` or `16:9`, rather than the ratio nearest `width` and `height` |
+| `person_generation` | Gemini images, Veo | Whether people may appear |
+| `image`, `last_frame_image` | Omni, Veo | The first frame, and the last |
+| `reference_images` | Omni, Veo | People, things or a style to keep |
+| `num_videos` | Veo | Up to 4 videos in one job |
+| `negative_prompt`, `generate_audio`, `enhance_prompt`, `compression_quality` | Veo | As Google describes them |
+
+An image goes in as `{"artifact_id": "..."}`, one of your own artifacts, or as
+`{"mime_type": "image/png", "data": "<base64>"}`. A path or an address is not
+taken, since the service would read it with its own access. `/v1/videos` takes
+bodies up to `HTTP_MAX_MEDIA_REQUEST_BYTES`.
+
+A finished video's artifact also carries `width`, `height`,
+`duration_seconds`, `fps` and `has_audio`, each null when the engine does not
+say. An `aspect_ratio` or `resolution` left out of a request now takes the
+engine's default; before 3.6.0 it was sent as unset, and that default was
+skipped.
+
+**Before 3.6.0 no video job could finish.** Each ended with "returned no video
+data": the service looked for the video's bytes on the library's result, which
+has the path of a file instead. By then the provider had made the video.
 
 #### Two kinds of progress
 
@@ -1955,6 +2306,10 @@ denies them all:
 ```json
 "completions": {"builtin_tools": {"deny": ["*"]}}
 ```
+
+A caller marks its own tools for `tool_search` with `"defer_loading": true` on
+an entry of `tools` (from 3.6.0). Before that the field was dropped, and
+`tool_search` had nothing to find.
 
 A deployment opens the ones it wants with the library's allow and deny lists:
 entries are `engine:kind` globs (`claude:web_search`, `web_fetch` for every
@@ -2192,6 +2547,15 @@ and has no emotion control, Google has emotion control and speech to text and
 does not stream. `total_voices` reports the real count even when the list is
 paged, because one engine publishes several thousand.
 
+**Engines.** From 3.6.0 a speech request names its voice engine with `engine`:
+`openai`, `google`, `azure` or `elevenlabs`. `GET /v1/voices?engine=<engine>`
+describes one. Without it the deployment's `voice.engine` speaks, and
+`voice.model` applies to that engine alone. An engine whose key the
+deployment does not hold (`ELEVEN_LABS_API_KEY` for `elevenlabs`;
+`MICROSOFT_COGNITIVE_SERVICES_API_KEY` and
+`MICROSOFT_COGNITIVE_SERVICES_REGION` for `azure`) answers 503
+`provider_not_configured`.
+
 **Models.** From 1.46.0 (ai-api-unified 4.13.0) `models` lists the engine's
 speech models, each with `name`, `display_name`, `description`, `is_default`
 and its own `capabilities`; `default_model` names the one a request without
@@ -2209,7 +2573,9 @@ chooses one with `model`, and the response names the model that spoke. On
 | `gpt-4o-mini-tts` | Until 2027-01-06. Takes `emotion_prompt`. |
 
 A name the engine does not list is a 400 that lists its models; a model the
-allow/deny lists refuse is a 403. The lists are checked again on each call, so
+allow/deny lists refuse is a 403. From 3.6.0 `capabilities` has every field the
+library describes, including the languages, locales and formats a model lists.
+The allow/deny lists are checked again on each call, so
 on `azure`, where the voice decides the model, a voice from a denied family is
 a 403 `model_denied` when it is used. `model_selectable` says whether the engine
 takes `model` at all: the `azure` engine lists its models but chooses one from
@@ -2304,8 +2670,15 @@ curl -X POST "$BASE/v1/transcriptions" -H "Authorization: Bearer $KEY" \
 #     "attempts": []}
 ```
 
-A transcript is not priced in dollars; the response carries
-`audio_seconds` or token counts where the provider reports them. Empty,
+From 3.6.0, `models` names the model each engine uses, such as
+`{"openai": "gpt-transcribe"}`; an engine left out uses its default, and
+naming one the request does not try answers 400. `fallback_reasons` lists the
+failures that move on to the next engine (`rate_limited`, `quota_exhausted`,
+`unavailable`, `model_unavailable`, `auth_rejected`, `timeout`,
+`invalid_output`, `run_failed`). Without it the first five do.
+
+A transcript is not priced in dollars, so `usd_cost` is null; the response
+carries `audio_seconds` or token counts where the provider reports them. Empty,
 oversized (over 19 MB), or unsupported audio answers 400 before any engine is
 called; when every engine fails, 502 names each attempt. A user token needs
 the `speech` capability.
@@ -2399,7 +2772,17 @@ item's `status` before its `text`.
 Results carry `usage` and no `usd_cost`. `usage` includes cache reads and
 writes when the provider reports them, which a cached Anthropic batch does. The registry's token rates are
 interactive rates, and batch bills at the provider's batch rate, so a figure
-computed here would overstate the real cost.
+computed here would overstate the real cost. The library writes no cost
+record for a batch call either, so a batch answer has a `request_id` and no
+`calls`.
+
+From 3.6.0 a request in a batch takes its own `thinking` level, and the
+submit answer's `thinking` says, by `custom_id`, the level each request asked
+for and the one it was sent with. A later status call has none: the provider
+does not keep it. A batch also returns `provider_model_name`, the model the
+provider ran it on, and `provider_metadata`, whatever else the provider
+reported, on the batch and on each result. Its keys are the provider's and
+can change; a value JSON cannot carry is given as text.
 
 The library's blocking `run_batch` is not exposed. Behind an HTTP endpoint it
 would hold a connection open for hours and lose everything if it dropped.
@@ -2429,6 +2812,12 @@ Pricing rates are strings. They are decimal money values, and binary floating
 point cannot hold them exactly: `0.075` arriving as `0.07499999999999999` would
 be wrong in a field used to compute cost.
 
+From 3.6.0 each `catalog` entry has `description`, `description_source` and
+`description_url`: the text [`GET /v1/catalog`](#the-librarys-whole-catalog)
+gives for the model, to show a person. `published` means it is quoted from
+the page at `description_url`; `library` means it is the library's sentence
+for the model's capability. Show it and do not match on it.
+
 `capabilities` describes one model, named in `model`: the engine's default, or
 the one `?model=<name>` asks for. It is one model because the library reports
 capabilities per client. `capabilities.builtin_tool_specs` holds the
@@ -2437,6 +2826,12 @@ by kind, with the options each takes; a client shows a tool picker only when
 it is not empty. `capabilities.mcp_servers` and
 `capabilities.file_search_stores` name the MCP servers and file stores a
 request may pick.
+
+From 3.6.0 `capabilities` also says what the library knows of the model: its
+context window, knowledge cutoff, the data types it reads, its `thinking`
+levels, and whether it streams, uses tools, returns structured output, counts
+tokens, batches and caches prompts. A field the library does not state is
+null.
 
 ```bash
 curl "$BASE/v1/models?engine=claude&model=claude-sonnet-5-5" -H "Authorization: Bearer $KEY"
@@ -2462,7 +2857,7 @@ such as Voyage. For what one engine offers this deployment now, use
 
 ```bash
 curl "$BASE/v1/catalog" -H "Authorization: Bearer $KEY"
-# {"library_version": "4.26.0",
+# {"library_version": "4.27.0",
 #  "engines": [{"capability": "completions", "engine": "claude", "provider": "anthropic",
 #               "default_model": "...", "has_known_models": true, "models": ["..."], "alias_of": null}, ...],
 #  "models": [{"provider": "openai", "model": "gpt-6-luna", "status": "active",
@@ -2474,7 +2869,7 @@ curl "$BASE/v1/catalog" -H "Authorization: Bearer $KEY"
 #                        "output_usd_per_1m_tokens": "0.50"}, ...],
 #              "capabilities": ["completions", "classification"]}, ...],
 #  "descriptions_checked_on": "2026-12-25",
-#  "service_version": "3.5.0"}
+#  "service_version": "3.6.0"}
 ```
 
 - **Descriptions.** From 3.4.0 (library 4.24.0) each model has a
@@ -2488,8 +2883,8 @@ curl "$BASE/v1/catalog" -H "Authorization: Bearer $KEY"
   quote on its page. A quote is the publisher's own words, so a claim such as
   "most capable" can be older than the provider's newest model. The wording
   changes between library versions, so show it and do not match on it.
-  `GET /v1/models` does not carry descriptions; join on `provider` and
-  `model`.
+  From 3.6.0 each `catalog` entry of `GET /v1/models` carries the same
+  `description`, `description_source` and `description_url`.
 - **Lifecycle.** Read `status`, `sunset_date` and `recommended_replacement`
   from the top-level `models`, which includes retired models. An engine's own
   `models` leaves most of them out. On an `active` model, `sunset_date` is the
@@ -2515,7 +2910,7 @@ The image prints the same document with no server, no keys and no network, so
 a deployment check can read it before a deploy:
 
 ```bash
-docker run --rm --network none ghcr.io/davecthomas/ai-api-unified-http:3.5.0 \
+docker run --rm --network none ghcr.io/davecthomas/ai-api-unified-http:3.6.0 \
   python -m ai_api_unified_http.catalog > catalog.json
 ```
 

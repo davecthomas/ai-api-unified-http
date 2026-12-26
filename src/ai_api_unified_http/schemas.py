@@ -13,6 +13,8 @@ from typing import Annotated, Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, WithJsonSchema, field_validator
 
+from .request_record import current_request_id
+
 # Ceilings on caller-supplied collections and text.
 #
 # These are part of the API contract rather than deployment configuration, and
@@ -108,6 +110,97 @@ class TaggedRequest(BaseModel):
             "sent to the provider and are not part of the cache key."
         ),
         examples=[{"feature": "summaries", "ab_bucket": "b", "attempt": 2}],
+    )
+    purpose: str | None = Field(
+        default=None,
+        max_length=128,
+        description=(
+            "What this call is for, such as `summarize_ticket`: the "
+            "library's per-call purpose hint. It is the top-level `purpose` "
+            "field of the call's cost events, so spend can be split by it. "
+            "A short fixed label, not free text: at most 128 characters, not "
+            "blank. Only a service API key may set it; from a run grant key "
+            "or a user token it is a 400 `invalid_tags` whose `tag` is "
+            "`purpose`. Never sent to the provider."
+        ),
+        examples=["summarize_ticket"],
+    )
+
+
+CacheMode = Literal["on", "off", "bypass"]
+
+
+class CachedRequest(BaseModel):
+    """The `cache` option of a request the response cache can answer."""
+
+    cache: CacheMode | None = Field(
+        default=None,
+        description=(
+            "How this call uses the response cache, where the deployment "
+            "has it on. `on` (the default) answers an identical request "
+            "from the cache and stores a new answer. `off` neither reads "
+            "nor writes: use it for a fresh answer every time. `bypass` "
+            "skips the lookup and replaces the stored answer. Never sent to "
+            "the provider. A stream is never cached, whatever this says."
+        ),
+    )
+
+
+class RoutedRequest(BaseModel):
+    """The choices a request may make for itself when the router answers it."""
+
+    route: str | None = Field(
+        default=None,
+        max_length=64,
+        description=(
+            "Send this call to a tier of the router by name, without "
+            "classifying it, or to its `default` chain. Needs engine `auto` "
+            "and a router; a tier it does not have is a 400."
+        ),
+    )
+    pin: str | None = Field(
+        default=None,
+        max_length=300,
+        description=(
+            "Answer this call with one of the router's own models, as "
+            "`engine:model`, without classifying it. It still falls back "
+            "along the chain that holds the model. Needs engine `auto`. To "
+            "use any other model, send `engine` and `model`. Not with "
+            "`stream`."
+        ),
+    )
+
+
+class TunedRequest(RoutedRequest):
+    """The router's limits and the provider settings of one call."""
+
+    route_floor: str | None = Field(
+        default=None,
+        max_length=64,
+        description=(
+            "The lowest tier the router may pick for this call. Send the "
+            "last turn's `route_tier` to keep a conversation from dropping "
+            "to a lesser model on a short follow-up."
+        ),
+    )
+    route_ceiling: str | None = Field(
+        default=None,
+        max_length=64,
+        description=(
+            "The highest tier the router may pick for this call; a tier "
+            "that fails does not move above it either."
+        ),
+    )
+    provider_options: dict[str, Any] | None = Field(
+        default=None,
+        max_length=20,
+        description=(
+            "Settings sent to the provider as they are: `top_p`, `top_k`, "
+            "`seed`, `stop`, `stop_sequences`, `frequency_penalty`, "
+            "`presence_penalty`, `parallel_tool_calls`, `truncation` and "
+            "`verbosity`. A provider refuses one it does not have, and a "
+            "fallback model gets the same ones. Any other name is a 400."
+        ),
     )
 
 
@@ -479,7 +572,7 @@ class BuiltinToolOutcome(BaseModel):
     )
 
 
-class CompletionRequest(EngineSelection, TaggedRequest):
+class CompletionRequest(EngineSelection, TaggedRequest, CachedRequest, RoutedRequest):
     prompt: str = Field(max_length=MAX_PROMPT_CHARS)
     attachments: list[Attachment] | None = Field(
         default=None,
@@ -518,7 +611,7 @@ class CompletionRequest(EngineSelection, TaggedRequest):
     )
 
 
-class StructuredRequest(EngineSelection, TaggedRequest):
+class StructuredRequest(EngineSelection, TaggedRequest, CachedRequest, TunedRequest):
     prompt: str | None = Field(default=None, max_length=MAX_PROMPT_CHARS)
     messages: list[dict[str, Any]] | None = Field(
         default=None, max_length=MAX_CONVERSATION_MESSAGES
@@ -622,10 +715,256 @@ class TokenUsage(BaseModel):
             "above it. Already counted in input_tokens."
         ),
     )
+    reasoning_tokens: int | None = Field(
+        default=None,
+        description=(
+            "Tokens the model spent thinking, when the provider reports them "
+            "apart. Already counted in output_tokens."
+        ),
+    )
     total_tokens: int | None = None
 
 
-class CallOutcome(BaseModel):
+class RequestCall(BaseModel):
+    """One provider call a request made, as its cost event lists it.
+
+    A request can make several: an attempt that failed, each fallback, the
+    router's classifier. The fields are the ones in the `calls` list of the
+    request's `ai_api_request_cost` event, plus what that list leaves out of
+    the library's record of the call: `provider`, `operation`, `elapsed_ms`,
+    `route_method` and `cached_input_tokens`. A field the library adds to
+    the event's list is served here too.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    call_id: str = Field(
+        description="The id of the call's own `ai_api_call_cost` event."
+    )
+    role: str = Field(
+        description="`classifier` for the router's classifier call, else `attempt`."
+    )
+    provider: str | None = Field(
+        default=None, description="The vendor: openai, anthropic, google, ..."
+    )
+    provider_engine: str = Field(description="The engine the call was made on.")
+    model: str | None = Field(default=None, description="The model asked for.")
+    provider_reported_model: str | None = Field(
+        default=None,
+        description=(
+            "The exact model the provider named in its answer. Null when it "
+            "named none or the call failed; never a copy of `model`."
+        ),
+    )
+    provider_response_id: str | None = Field(
+        default=None,
+        description=(
+            "The provider's own id for the answer. Null when it gave none or "
+            "the call failed."
+        ),
+    )
+    operation: str | None = Field(
+        default=None,
+        description="The library call that made this provider call.",
+    )
+    elapsed_ms: float | None = Field(
+        default=None, description="How long the provider call took."
+    )
+    route_tier: str | None = None
+    route_method: str | None = Field(
+        default=None,
+        description="How the router chose the call's tier, on a routed call.",
+    )
+    outcome: str = Field(description="`ok` or `error`.")
+    error_type: str | None = Field(
+        default=None,
+        description="The exception's class name when the call failed. Never its message.",
+    )
+    fallback_reason: str | None = None
+    input_tokens: int | None = None
+    cached_input_tokens: int | None = Field(
+        default=None,
+        description="Input tokens the provider read from its prompt cache.",
+    )
+    output_tokens: int | None = None
+    reasoning_tokens: int | None = None
+    usd_cost: str | None = Field(
+        default=None,
+        description=(
+            "The call's cost in USD as a decimal string. Null when it failed "
+            "unbilled, the model is unpriced, or no usage was reported."
+        ),
+    )
+    pricing_source: str | None = None
+    pricing_effective_date: str | None = None
+    served: bool = Field(
+        default=False,
+        description="True for the call whose answer the request returned.",
+    )
+
+
+REQUEST_ID_DESCRIPTION: Final[str] = (
+    "The request's id, also in the `X-Request-Id` response header. It is "
+    "`request_id` in the request's `ai_api_request_cost` event in the cost "
+    "file and `tag_request_id` on each call's `ai_api_call_cost` event, so "
+    "keep it beside what the call was for. A caller with a service API key "
+    "chooses it by sending `X-Request-Id`; otherwise the service makes one."
+)
+
+
+class RequestRecord(BaseModel):
+    """The request's record: its id, which model answered, and its calls.
+
+    The library writes this record to the cost file as one
+    `ai_api_request_cost` event. It holds no prompt text, no answer text and
+    no exception message.
+    """
+
+    request_id: str | None = Field(default=None, description=REQUEST_ID_DESCRIPTION)
+    provider: str | None = Field(
+        default=None,
+        description="The vendor whose model answered: openai, anthropic, google, ...",
+    )
+    provider_reported_model: str | None = Field(
+        default=None,
+        description=(
+            "The exact model the provider named in the answer, such as the "
+            "dated version behind an alias. `model` is the one asked for. "
+            "Null when the provider named none: Bedrock, and every image, "
+            "video, voice and classification call. Never a copy of `model`, "
+            "so null means unknown."
+        ),
+    )
+    provider_response_id: str | None = Field(
+        default=None,
+        description=(
+            "The provider's own id for the answer; on Bedrock, the AWS "
+            "request id. Null when the provider gave none."
+        ),
+    )
+    usd_classifier: str | None = Field(
+        default=None,
+        description=(
+            "What the router's classifier calls cost in USD, as a decimal "
+            "string; part of `usd_total`. Null without a record or when a "
+            "call was unpriced."
+        ),
+    )
+    usd_wasted: str | None = Field(
+        default=None,
+        description=(
+            "What was billed for answers the request did not return, such as "
+            "an attempt before a fallback, in USD as a decimal string; part "
+            "of `usd_total`. Null without a record or when a call was "
+            "unpriced."
+        ),
+    )
+    calls: list[RequestCall] = Field(
+        default_factory=list,
+        description=(
+            "Every provider call the request made, in order. Empty on a "
+            "cache hit, which made none."
+        ),
+    )
+    request_operation: str | None = Field(
+        default=None,
+        description=(
+            "The record's `operation`: the library call that was made, such "
+            "as `asend_conversation`. Null without a record."
+        ),
+    )
+    request_started_at_utc: str | None = Field(
+        default=None,
+        description="When the library opened the request, ISO 8601 UTC.",
+    )
+    request_elapsed_ms: float | None = Field(
+        default=None,
+        description=(
+            "How long the request was open in the library, in milliseconds: "
+            "every attempt, fallback and classifier call included."
+        ),
+    )
+    billed_calls: int | None = Field(
+        default=None,
+        description="How many of `calls` the provider reported usage for.",
+    )
+    failed_calls: int | None = Field(
+        default=None, description="How many of `calls` ended in an error."
+    )
+    unpriced_calls: int | None = Field(
+        default=None,
+        description=(
+            "How many billed calls have an amount the library could not "
+            "price. Above zero, the request's totals are null."
+        ),
+    )
+    estimated_calls: int | None = Field(
+        default=None,
+        description=(
+            "How many calls were priced from estimated tokens, as a stream "
+            "closed before the provider reported its usage is."
+        ),
+    )
+    config_id: str | None = Field(
+        default=None,
+        description=(
+            "A hash of the configuration that built the client which "
+            "answered: its engine, model, fallback chain and router. Two "
+            "answers with one `config_id` were served under the same setup."
+        ),
+    )
+    config_version: str | None = Field(
+        default=None,
+        description="The `config_version` label of the deployment's models document.",
+    )
+
+
+class MediaOutcome(RequestRecord):
+    """The record and cost of an answer that carries no token usage.
+
+    The amounts are the library's own, from the request's record. The
+    service prices nothing here.
+    """
+
+    usd_cost: str | None = Field(
+        default=None,
+        description=(
+            'What the answering call cost in USD, as a decimal string. "0" '
+            "for an answer served from the response cache. Null when the "
+            "model is unpriced or the provider reported nothing to price."
+        ),
+    )
+    usd_total: str | None = Field(
+        default=None,
+        description=(
+            "Everything the request spent in USD, as a decimal string: "
+            "`usd_cost` plus any attempt that was billed and not used. Null "
+            "when any call was unpriced."
+        ),
+    )
+
+
+class ThinkingResolution(BaseModel):
+    """The thinking level a call asked for and the one the engine applied."""
+
+    requested: str = Field(
+        description="The level from the request, or the deployment's when it set none."
+    )
+    applied: str | None = Field(
+        default=None,
+        description="The level sent; null when the model has no thinking control.",
+    )
+    exact: bool = Field(description="True when `applied` is `requested`.")
+    reason: str | None = Field(
+        default=None,
+        description=(
+            "Why they differ: unsupported_level, no_thinking_control, or an "
+            "engine's own reason such as forced_tool_choice."
+        ),
+    )
+
+
+class CallOutcome(RequestRecord):
     """How a model call was routed and run, and everything it cost."""
 
     route_tier: str | None = Field(
@@ -646,11 +985,31 @@ class CallOutcome(BaseModel):
             "request was not routed."
         ),
     )
+    route_confidence: float | None = Field(
+        default=None,
+        description=(
+            "The router classifier's confidence in the tier it picked, from "
+            "0 to 1. Null when the request was not routed, the classifier "
+            "did not run, or it reported none."
+        ),
+    )
+    model_pin: str | None = Field(
+        default=None,
+        description="The `engine:model` the call was pinned to; null when it was not.",
+    )
     thinking: str | None = Field(
         default=None,
         description=(
             "The thinking level the model ran with, after the nearest-level "
             "rule. Null when the model has no thinking control."
+        ),
+    )
+    thinking_resolution: ThinkingResolution | None = Field(
+        default=None,
+        description=(
+            "The level asked for beside the one applied, and why they "
+            "differ. Null on a stream of `/v1/completions`, whose record "
+            "does not carry it."
         ),
     )
     usd_total: str | None = Field(
@@ -915,7 +1274,13 @@ class RunGrantRevokeResponse(BaseModel):
 
 
 UserTokenCapability = Literal[
-    "completions", "embeddings", "images", "videos", "speech", "speech_to_speech"
+    "completions",
+    "embeddings",
+    "classification",
+    "images",
+    "videos",
+    "speech",
+    "speech_to_speech",
 ]
 
 
@@ -937,6 +1302,8 @@ class UserTokenRequest(BaseModel):
             "What the token opens. 'completions' covers completions, "
             "structured output, conversation turns, token counts, and "
             "OpenAI-compatible chat; 'embeddings' both embeddings routes; "
+            "'classification' the three classify routes and their "
+            "capabilities route; "
             "'images', 'videos', and 'speech' their routes and the artifacts "
             "they produce; 'speech_to_speech' the live speech-to-speech "
             "socket and its capabilities route."
@@ -946,9 +1313,11 @@ class UserTokenRequest(BaseModel):
         default=None,
         max_length=64,
         description=(
-            "The completions and embeddings models the token may call: "
+            "The completions, embeddings and classification models the token "
+            "may call: "
             "'<engine>' for any of an engine's models, '<engine>:<model>' for "
-            "one, 'auto' for difficulty routing. Null allows any."
+            "one, 'auto' for difficulty routing. A speech or voices request "
+            "that names its engine is checked too. Null allows any."
         ),
     )
     profile_id: str | None = Field(
@@ -1069,9 +1438,21 @@ class ToolSchema(BaseModel):
     description: str
     input_schema: dict[str, Any]
     strict: bool = False
+    defer_loading: bool = Field(
+        default=False,
+        description=(
+            "Keep the tool out of the model's context until the `tool_search` "
+            "built-in tool loads it, so a long tool list costs few input "
+            "tokens until a tool is needed. Send `tool_search` in "
+            "`builtin_tools` with it. An engine with no tool search sends the "
+            "tool as usual."
+        ),
+    )
 
 
-class ConversationTurnRequest(EngineSelection, TaggedRequest):
+class ConversationTurnRequest(
+    EngineSelection, TaggedRequest, CachedRequest, TunedRequest
+):
     engine: str | None = Field(
         default=None,
         description=(
@@ -1150,7 +1531,7 @@ class ConversationTurnRequest(EngineSelection, TaggedRequest):
     )
 
 
-class EmbeddingsRequest(TaggedRequest):
+class EmbeddingsRequest(TaggedRequest, CachedRequest):
     engine: str = Field(
         description="Embeddings engine token, e.g. 'openai', 'google-gemini', 'voyage'."
     )
@@ -1171,8 +1552,41 @@ class EmbeddingsRequest(TaggedRequest):
     )
 
 
+class MultimodalEmbeddingRequest(TaggedRequest):
+    """Text and media to embed together, as one vector."""
+
+    engine: str = Field(
+        description=(
+            "An embeddings engine with a model that reads media; "
+            "'google-gemini' is the one that has it."
+        )
+    )
+    model: str | None = None
+    text: str | None = Field(default=None, max_length=MAX_PROMPT_CHARS)
+    attachments: list[Attachment] | None = Field(
+        default=None,
+        max_length=MAX_ATTACHMENTS,
+        description="Images, video, audio or PDFs, where the model reads them.",
+    )
+
+
 class TokenCountRequest(EngineSelection, TaggedRequest):
     prompt: str = Field(max_length=MAX_PROMPT_CHARS)
+    system_prompt: str | None = Field(
+        default=None,
+        max_length=MAX_SYSTEM_PROMPT_CHARS,
+        description=(
+            "Counted with the prompt. Without one the count includes the "
+            "library's own default system prompt, as a completion sends it."
+        ),
+    )
+    attachments: list[Attachment] | None = Field(
+        default=None,
+        max_length=MAX_ATTACHMENTS,
+        description=(
+            "Non-text inputs to count with the prompt, as on " "/v1/completions."
+        ),
+    )
 
 
 class EmbeddingVector(BaseModel):
@@ -1186,7 +1600,7 @@ class EmbeddingVector(BaseModel):
     embedding: list[float]
 
 
-class EmbeddingsResponse(BaseModel):
+class EmbeddingsResponse(MediaOutcome):
     vectors: list[EmbeddingVector]
     engine: str
     model: str | None = None
@@ -1199,6 +1613,7 @@ class TokenCountResponse(BaseModel):
     token_count: int = Field(description="Provider-side count for the prompt.")
     engine: str
     model: str | None = None
+    request_id: str | None = Field(default=None, description=REQUEST_ID_DESCRIPTION)
 
 
 class TokenRates(BaseModel):
@@ -1229,6 +1644,24 @@ class ModelPricing(BaseModel):
     notes: str | None = None
 
 
+class EmbeddingsCapabilitiesResponse(BaseModel):
+    """What one embeddings model reads, and the sizes it takes and returns."""
+
+    engine: str
+    model: str | None = None
+    supported_data_types: list[str]
+    default_dimensions: int
+    min_dimensions: int | None = None
+    max_dimensions: int | None = None
+    recommended_dimensions: list[int] = Field(default_factory=list)
+    max_input_tokens: int | None = None
+    max_batch_size: int | None = None
+    max_images_per_request: int | None = None
+    max_video_seconds: int | None = None
+    max_audio_seconds: int | None = None
+    pricing: ModelPricing | None = None
+
+
 class ModelInfo(BaseModel):
     """Catalog entry for one model.
 
@@ -1243,6 +1676,26 @@ class ModelInfo(BaseModel):
     sunset_date: str | None = None
     recommended_replacement: str | None = None
     pricing: ModelPricing | None = None
+    description: str | None = Field(
+        default=None,
+        description=(
+            "What the model is for, as text to show a person; the same text "
+            "`GET /v1/catalog` gives. The wording changes between library "
+            "versions, so show it and do not match on it."
+        ),
+    )
+    description_source: str | None = Field(
+        default=None,
+        description=(
+            "`published` when the description is quoted from the page at "
+            "`description_url`, usually the provider's; `library` when it is "
+            "the library's sentence for the model's capability."
+        ),
+    )
+    description_url: str | None = Field(
+        default=None,
+        description="The page a published description is quoted from, else null.",
+    )
 
 
 class BuiltinToolOptionSpec(BaseModel):
@@ -1315,6 +1768,41 @@ class ModelCapabilities(BaseModel):
             "`store` on this engine."
         ),
     )
+    context_window_length: int | None = Field(
+        default=None, description="The most input and output tokens together."
+    )
+    knowledge_cutoff_date: str | None = None
+    reasoning: bool | None = Field(
+        default=None, description="True for a model that thinks before it answers."
+    )
+    thinking_levels: list[str] | None = Field(
+        default=None,
+        description=(
+            "The `thinking` levels the model takes exactly; another is moved "
+            "to the nearest. Without `off`, the model always thinks. Null "
+            "when it takes none."
+        ),
+    )
+    supported_data_types: list[str] | None = Field(
+        default=None, description="What it reads: text, image, pdf and the like."
+    )
+    accepts_conversation_images: bool | None = None
+    supports_streaming: bool | None = None
+    supports_tool_use: bool | None = None
+    supports_structured_output: bool | None = None
+    supports_token_counting: bool | None = Field(
+        default=None, description="Whether /v1/tokens/count works on it."
+    )
+    supports_batch: bool | None = Field(
+        default=None, description="Whether /v1/batches works on it."
+    )
+    supports_prompt_cache_hint: bool | None = Field(
+        default=None, description="Whether it acts on a request's `prompt_cache`."
+    )
+    implicit_prompt_caching: bool | None = Field(
+        default=None, description="Whether the provider caches prefixes unasked."
+    )
+    supports_data_residency_constraint: bool | None = None
 
 
 class ModelsResponse(BaseModel):
@@ -1365,6 +1853,14 @@ class BatchRequestItem(BaseModel):
     max_response_tokens: int | None = None
     prompt_cache: PromptCache | None = Field(
         default=None, description=PROMPT_CACHE_DESCRIPTION
+    )
+    thinking: ThinkingLevel | None = Field(
+        default=None,
+        description=(
+            "This request's thinking level; omit it for the deployment's. "
+            "The answer's `thinking` says, by `custom_id`, the level each "
+            "request was sent with."
+        ),
     )
 
 
@@ -1418,6 +1914,26 @@ class BatchJobResponse(BaseModel):
     )
     engine: str
     model: str | None = None
+    provider_model_name: str | None = Field(
+        default=None,
+        description="The model the provider ran the batch on, when it named one.",
+    )
+    thinking: dict[str, ThinkingResolution] = Field(
+        default_factory=dict,
+        description=(
+            "By `custom_id`: the thinking level each request asked for and "
+            "the one it was sent with. Filled by the submit call; a later "
+            "status call has none, since the provider does not keep it."
+        ),
+    )
+    provider_metadata: dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "What else the provider reported about the batch, as the library "
+            "passes it on. The keys are the provider's and can change."
+        ),
+    )
+    request_id: str | None = Field(default=None, description=REQUEST_ID_DESCRIPTION)
 
 
 class BatchResultItem(BaseModel):
@@ -1432,6 +1948,13 @@ class BatchResultItem(BaseModel):
     text: str | None = None
     error_message: str | None = None
     usage: TokenUsage
+    provider_metadata: dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "What else the provider reported about this request, as the "
+            "library passes it on. The keys are the provider's and can change."
+        ),
+    )
 
 
 class BatchResultsResponse(BaseModel):
@@ -1443,7 +1966,13 @@ class BatchResultsResponse(BaseModel):
     batch_id: str
     results: list[BatchResultItem]
     engine: str
+    request_id: str | None = Field(default=None, description=REQUEST_ID_DESCRIPTION)
     model: str | None = None
+
+
+# Each video is fetched and stored before its job is ready.
+MAX_VIDEOS_PER_REQUEST: Final[int] = 4
+MAX_VIDEO_REFERENCE_IMAGES: Final[int] = 14
 
 
 class ImageRequest(TaggedRequest):
@@ -1474,6 +2003,23 @@ class ImageRequest(TaggedRequest):
             "and stored before the response returns."
         ),
     )
+    aspect_ratio: str | None = Field(
+        default=None,
+        max_length=16,
+        description=(
+            "`1:1`, `3:4`, `4:3`, `9:16` or `16:9`, on Gemini. Without it "
+            "the ratio nearest `width` and `height` is used."
+        ),
+    )
+    person_generation: str | None = Field(
+        default=None,
+        max_length=32,
+        description=(
+            "Whether people may be drawn, on Gemini: `dont_allow`, "
+            "`allow_adult` (its default) or `allow_all`. Google takes it "
+            "only from a deployment that signs in with a service account."
+        ),
+    )
 
 
 class ArtifactRef(BaseModel):
@@ -1493,9 +2039,24 @@ class ArtifactRef(BaseModel):
     url_path: str = Field(
         description="Path to fetch the bytes from, relative to the service root."
     )
+    width: int | None = Field(
+        default=None, description="A video's width in pixels, when the engine says."
+    )
+    height: int | None = Field(
+        default=None, description="A video's height in pixels, when the engine says."
+    )
+    duration_seconds: float | None = Field(
+        default=None, description="A video's length, when the engine says."
+    )
+    fps: float | None = Field(
+        default=None, description="A video's frame rate, when the engine says."
+    )
+    has_audio: bool | None = Field(
+        default=None, description="Whether a video has sound, when the engine says."
+    )
 
 
-class ImageResponse(BaseModel):
+class ImageResponse(MediaOutcome):
     """What a generation produced, without the bytes."""
 
     artifacts: list[ArtifactRef]
@@ -1517,9 +2078,51 @@ class VideoRequest(TaggedRequest):
     fps: int | None = Field(default=None, ge=1, le=120)
     seed: int | None = None
     output_format: str = Field(default="mp4")
+    num_videos: int | None = Field(
+        default=None,
+        ge=1,
+        le=MAX_VIDEOS_PER_REQUEST,
+        description="How many videos to make. Veo makes several; Omni makes one.",
+    )
+    image: Attachment | None = Field(
+        default=None,
+        description=(
+            "The first frame. Like every image here, it is an artifact of "
+            "yours by `artifact_id`, or base64 `data` with its `mime_type`. "
+            "A file on the server or an address is not taken."
+        ),
+    )
+    last_frame_image: Attachment | None = Field(
+        default=None, description="The last frame, with `image` as the first."
+    )
+    reference_images: list[Attachment] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_VIDEO_REFERENCE_IMAGES,
+        description="Images of the people, things or style to keep.",
+    )
+    negative_prompt: str | None = Field(
+        default=None,
+        max_length=MAX_PROMPT_CHARS,
+        description="What to keep out of the video, on Veo.",
+    )
+    person_generation: str | None = Field(
+        default=None,
+        max_length=32,
+        description="`dont_allow` or `allow_adult`, on Veo.",
+    )
+    generate_audio: bool | None = Field(
+        default=None, description="Whether to make sound with the video."
+    )
+    enhance_prompt: bool | None = Field(
+        default=None, description="Whether Veo may rewrite the prompt first."
+    )
+    compression_quality: str | None = Field(
+        default=None, max_length=32, description="`OPTIMIZED` or `LOSSLESS`, on Veo."
+    )
 
 
-class JobResponse(BaseModel):
+class JobResponse(MediaOutcome):
     """A generation job's progress.
 
     `percent` is a number a UI can render directly. `estimated` says whether it
@@ -1527,6 +2130,11 @@ class JobResponse(BaseModel):
     estimate from elapsed time is offered rather than nothing, and is labelled
     so a caller can present it honestly. An estimate never reaches 100 — only
     the job finishing sets that.
+
+    `request_id` is the id of the request that created the job, on every
+    read of it. The job's provider calls are recorded under that id. The
+    cost fields fill in as those calls finish: null while the job is queued,
+    and complete once it is ready or failed.
     """
 
     job_id: str
@@ -1577,6 +2185,22 @@ class VoiceCapabilities(BaseModel):
     supports_word_timestamps: bool | None = None
     min_speaking_rate: float | None = None
     max_speaking_rate: float | None = None
+    supported_languages: list[str] | None = Field(
+        default=None,
+        description="Language codes the engine speaks, when it lists them.",
+    )
+    supported_locales: list[str] | None = Field(
+        default=None, description="Locales the engine speaks, when it lists them."
+    )
+    supported_audio_formats: list[AudioFormatInfo] | None = Field(
+        default=None, description="Audio formats the engine can return."
+    )
+    supports_custom_voice: bool | None = None
+    supports_prosody_settings: bool | None = None
+    supports_viseme_events: bool | None = None
+    supports_batch_synthesis: bool | None = None
+    supports_pronunciation_lexicon: bool | None = None
+    supports_audio_profiles: bool | None = None
 
 
 class VoiceModelInfo(BaseModel):
@@ -1647,6 +2271,14 @@ class SpeechRequest(TaggedRequest):
     """
 
     text: str = Field(max_length=MAX_SPEECH_CHARS)
+    engine: str | None = Field(
+        default=None,
+        max_length=64,
+        description=(
+            "The voice engine: `openai`, `google`, `azure` or `elevenlabs`. "
+            "Omit for the deployment's. It must have credentials here."
+        ),
+    )
     model: str | None = Field(
         default=None,
         max_length=200,
@@ -1680,7 +2312,7 @@ class SpeechRequest(TaggedRequest):
     )
 
 
-class SpeechResponse(BaseModel):
+class SpeechResponse(MediaOutcome):
     """A synthesized clip, addressed rather than inlined."""
 
     artifact: ArtifactRef
@@ -1697,6 +2329,18 @@ class SpeechResponse(BaseModel):
 
 # Base64 of the library's 19 MB audio limit, rounded up.
 MAX_TRANSCRIPTION_BASE64_CHARS: Final[int] = 27_000_000
+
+
+TranscriptionFallbackReason = Literal[
+    "unavailable",
+    "rate_limited",
+    "quota_exhausted",
+    "model_unavailable",
+    "auth_rejected",
+    "timeout",
+    "invalid_output",
+    "run_failed",
+]
 
 
 class TranscriptionRequest(TaggedRequest):
@@ -1731,6 +2375,25 @@ class TranscriptionRequest(TaggedRequest):
             "(`openai`, then `google`)."
         ),
     )
+    models: dict[str, str] | None = Field(
+        default=None,
+        max_length=4,
+        description=(
+            "The model each engine transcribes with, by engine token, such "
+            'as `{"openai": "gpt-transcribe"}`. An engine left out uses '
+            "its default. Naming an engine that is not tried is a 400."
+        ),
+    )
+    fallback_reasons: list[TranscriptionFallbackReason] | None = Field(
+        default=None,
+        max_length=8,
+        description=(
+            "The failures that move on to the next engine. Omit for the "
+            "library's: rate_limited, quota_exhausted, unavailable, "
+            "model_unavailable and auth_rejected. Any other failure is the "
+            "answer. An empty list tries the first engine only."
+        ),
+    )
 
 
 class TranscriptionAttempt(BaseModel):
@@ -1744,8 +2407,13 @@ class TranscriptionAttempt(BaseModel):
     fallback_reason: str | None = None
 
 
-class TranscriptionResponse(BaseModel):
-    """The transcript and which engine and model produced it."""
+class TranscriptionResponse(MediaOutcome):
+    """The transcript and which engine and model produced it.
+
+    The library does not meter transcription, so `calls`, `usd_cost` and
+    `usd_total` are null: the cost is unknown, not zero. `attempts` lists
+    the engines that failed first.
+    """
 
     text: str
     engine: str
@@ -2052,6 +2720,16 @@ class SessionStartedFrame(BaseModel):
 
     type: Literal["session.started"] = "session.started"
     session_id: str
+    request_id: str | None = Field(
+        default=None,
+        description=(
+            "The session's request id: `request_id` on any request record "
+            "the library opens during the session. A caller with a service "
+            "API key chooses it by sending `X-Request-Id` with the "
+            "handshake. The session's own cost event is found by "
+            "`session_id`."
+        ),
+    )
     model: str
     engine: str
     input_sample_rate_hertz: int
@@ -2132,6 +2810,19 @@ class ErrorResponse(BaseModel):
 
     error: str = Field(description="Machine-readable error code.")
     detail: str = Field(description="Human-readable cause.")
+    request_id: str | None = Field(
+        # Filled in wherever an error body is built, so no refusal is
+        # without it: authentication, rate limits and size limits build
+        # their own.
+        default_factory=current_request_id,
+        description=(
+            "The request's id, also in the `X-Request-Id` response header. "
+            "When the request reached a provider call, it is `request_id` in "
+            "the `ai_api_request_cost` event that says what the failed "
+            "request cost. A request refused before any provider call has no "
+            "event; the id still names it in the service's logs."
+        ),
+    )
     engine: str | None = Field(
         default=None, description="Engine token that failed, when known."
     )
@@ -2299,6 +2990,23 @@ class CacheResponse(BaseModel):
     entries: list[CacheEntry]
 
 
+class ProviderOrganizationResponse(BaseModel):
+    """The provider account that is billed for an engine's calls."""
+
+    engine: str
+    org_id: str | None = None
+    org_name: str | None = None
+    source: str = Field(
+        description=(
+            "How it was found: `none` when the engine cannot say, else the "
+            "library's name for the lookup, such as `admin_api`."
+        )
+    )
+    requirement: str | None = Field(
+        default=None, description="What would let the engine say more, if anything."
+    )
+
+
 class CacheClearResponse(BaseModel):
     removed: int
     operation: str | None
@@ -2376,7 +3084,20 @@ class RouteRequest(TaggedRequest):
             "the service does not have."
         )
     )
-    prompt: str = Field(min_length=1, max_length=MAX_PROMPT_CHARS)
+    prompt: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_PROMPT_CHARS,
+        description="The request to place. Send this, `messages` or both.",
+    )
+    messages: list[dict[str, Any]] | None = Field(
+        default=None,
+        description=(
+            "A conversation to place, as on /v1/conversations/turn. A "
+            "history with one engine's tool calls in it stays with that "
+            "engine's family, as a turn would."
+        ),
+    )
     provider_options: dict[str, Any] | None = Field(
         default=None,
         description=(
@@ -2386,8 +3107,102 @@ class RouteRequest(TaggedRequest):
     )
 
 
-class RouteResponse(BaseModel):
-    """Where the router sends the request, and what classifying cost."""
+class RoutePreviewRequest(EngineSelection, TaggedRequest):
+    """A request to say where a call would go, and what it could cost."""
+
+    prompt: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_PROMPT_CHARS,
+        description="The request to preview. Send this, `messages` or both.",
+    )
+    messages: list[dict[str, Any]] | None = Field(
+        default=None,
+        description="A conversation to preview, as on /v1/conversations/turn.",
+    )
+    system_prompt: str | None = Field(default=None, max_length=MAX_SYSTEM_PROMPT_CHARS)
+    max_response_tokens: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "The answer length `usd_max` assumes. Omit for the engine's default."
+        ),
+    )
+    route: str | None = Field(
+        default=None, max_length=64, description="As on /v1/conversations/turn."
+    )
+    route_floor: str | None = Field(
+        default=None, max_length=64, description="As on /v1/conversations/turn."
+    )
+    route_ceiling: str | None = Field(
+        default=None, max_length=64, description="As on /v1/conversations/turn."
+    )
+    count_tokens: bool = Field(
+        default=False,
+        description=(
+            "Ask the provider to count the prompt where the engine can, "
+            "rather than estimating from its length."
+        ),
+    )
+    fallback: bool = Field(default=True, description=FALLBACK_DESCRIPTION)
+
+
+class RoutePreviewResponse(RequestRecord):
+    """Where the call would go first, and the most it should cost.
+
+    No model answers, so the record's answering-call fields are null; `calls`
+    lists the classifier's calls, which are real and billed.
+    """
+
+    tier: str | None = Field(
+        default=None,
+        description="The router's tier; null off a router or on its default chain.",
+    )
+    method: str = Field(
+        description=(
+            "How the tier was chosen, as in `route_method`; `direct` when no "
+            "router was asked."
+        )
+    )
+    confidence: float | None = Field(
+        default=None, description="The classifier's confidence, when it gave one."
+    )
+    engine: str = Field(description="The engine that would answer first.")
+    model: str | None = Field(
+        default=None, description="The model that would answer first."
+    )
+    thinking: str | None = Field(
+        default=None, description="The thinking level that model would apply."
+    )
+    input_tokens: int = Field(description="The prompt's input tokens.")
+    input_token_source: str = Field(
+        description="`provider` when the provider counted them, else `estimated`."
+    )
+    max_output_tokens: int = Field(description="The answer length `usd_max` assumes.")
+    usd_input: str | None = Field(
+        default=None,
+        description="What the input would cost. Null when the model is unpriced.",
+    )
+    usd_max: str | None = Field(
+        default=None,
+        description=(
+            "The input and a full-length answer, thinking included: the most "
+            "the first model should cost. A fallback adds to it. Null when "
+            "the model is unpriced."
+        ),
+    )
+    pricing_source: str | None = None
+    pricing_effective_date: str | None = None
+    usd_cost: str = Field(description="What the preview itself spent classifying.")
+
+
+class RouteResponse(RequestRecord):
+    """Where the router sends the request, and what classifying cost.
+
+    No model answers on this route, so the record's answering-call fields
+    (`provider`, `provider_reported_model`, `provider_response_id`) are
+    null; `calls` lists the classifier's calls.
+    """
 
     tier: str | None = Field(description="The tier picked.")
     method: str = Field(
@@ -2416,3 +3231,222 @@ class RouteResponse(BaseModel):
         description="What the classifier calls cost, every attempt included."
     )
     config_id: str | None = None
+
+
+# --- Classification ------------------------------------------------------------
+
+MAX_CLASSIFICATION_OPTIONS: Final[int] = 200
+MAX_CLASSIFICATION_LABEL_CHARS: Final[int] = 200
+MAX_CLASSIFICATION_DESCRIPTION_CHARS: Final[int] = 2_000
+
+
+class ClassificationChoice(BaseModel):
+    """One option a choice question offers."""
+
+    value: str = Field(
+        min_length=1,
+        max_length=MAX_CLASSIFICATION_LABEL_CHARS,
+        description="What the answer's `choice` is when this option is picked.",
+    )
+    description: str = Field(
+        default="",
+        max_length=MAX_CLASSIFICATION_DESCRIPTION_CHARS,
+        description="What the option means, shown to the classifier.",
+    )
+
+
+class ClassificationLevel(BaseModel):
+    """One step on a score question's scale."""
+
+    label: str = Field(
+        min_length=1,
+        max_length=MAX_CLASSIFICATION_LABEL_CHARS,
+        description="The level's name; the answer's `choice` when it is picked.",
+    )
+    description: str = Field(
+        default="",
+        max_length=MAX_CLASSIFICATION_DESCRIPTION_CHARS,
+        description="What the level means, shown to the classifier.",
+    )
+
+
+class ClassifyRequest(TaggedRequest, CachedRequest):
+    """What every classification question carries."""
+
+    engine: str | None = Field(
+        default=None,
+        max_length=64,
+        description=(
+            "Classification engine token. `openai-decisions` and "
+            "`google-gemini-decisions` are the providers' own classifiers and "
+            "`jev` is TypeSafe's. A completions engine token (`openai`, "
+            "`openai-responses`, `openai-compatible`, `claude`, "
+            "`google-gemini`, `bedrock`) classifies through that engine's "
+            "structured output. Omit it for the deployment's classifier: the "
+            "`classifier` section of its models document, else "
+            "`openai-decisions` when it holds an OpenAI key."
+        ),
+    )
+    model: str | None = Field(
+        default=None,
+        max_length=200,
+        description="Model name; omit to use the engine's default model.",
+    )
+    text: str = Field(
+        min_length=1,
+        max_length=MAX_PROMPT_CHARS,
+        description=(
+            "The input to classify. The engine reads at most "
+            "`max_input_chars` of it (see GET /v1/classify/capabilities): "
+            "longer text is cut to its head and tail."
+        ),
+    )
+    request_timeout_seconds: float | None = Field(
+        default=None, gt=0, description=REQUEST_TIMEOUT_DESCRIPTION
+    )
+
+
+class ClassifyChoiceRequest(ClassifyRequest):
+    """Pick one of the given options for the text."""
+
+    choices: list[ClassificationChoice] = Field(
+        min_length=2,
+        max_length=MAX_CLASSIFICATION_OPTIONS,
+        description=(
+            "Two or more options with distinct values. An engine can allow "
+            "fewer than this route does: see `max_choices` on GET "
+            "/v1/classify/capabilities."
+        ),
+    )
+    instructions: str | None = Field(
+        default=None,
+        max_length=MAX_SYSTEM_PROMPT_CHARS,
+        description="Optional guidance on how to choose.",
+    )
+
+
+class ClassifyPredicateRequest(ClassifyRequest):
+    """Say how likely it is that a condition holds for the text."""
+
+    instructions: str = Field(
+        min_length=1,
+        max_length=MAX_SYSTEM_PROMPT_CHARS,
+        description="The condition, as a yes or no question about the text.",
+    )
+
+
+class ClassifyScoreRequest(ClassifyRequest):
+    """Place the text on an ordered scale."""
+
+    levels: list[ClassificationLevel] = Field(
+        min_length=2,
+        max_length=MAX_CLASSIFICATION_OPTIONS,
+        description="Two or more levels with distinct labels, lowest first.",
+    )
+    instructions: str | None = Field(
+        default=None,
+        max_length=MAX_SYSTEM_PROMPT_CHARS,
+        description="Optional guidance on how to rate.",
+    )
+
+
+class ClassificationResponse(MediaOutcome):
+    """What the classifier decided, and what the call cost."""
+
+    question_type: Literal["choice", "predicate", "score"]
+    choice: str | None = Field(
+        default=None,
+        description=(
+            "The option picked, or for a score question the level picked. "
+            "Null for a predicate question and when the classifier refused."
+        ),
+    )
+    probability: float | None = Field(
+        default=None,
+        description="Predicate questions: the probability that the condition holds.",
+    )
+    score: float | None = Field(
+        default=None,
+        description=(
+            "Score questions: the position on the scale from 0 (the first "
+            "level) to 1 (the last)."
+        ),
+    )
+    confidence: float | None = Field(
+        default=None,
+        description="The classifier's confidence in its answer, when it reports one.",
+    )
+    probabilities: dict[str, float] | None = Field(
+        default=None,
+        description=(
+            "The probability of each option or level, when the classifier "
+            "reports them."
+        ),
+    )
+    refused: bool = Field(
+        default=False,
+        description=(
+            "True when the classifier declined to answer. The call succeeded "
+            "and may have been billed; `choice`, `probability` and `score` "
+            "are null."
+        ),
+    )
+    raw_text: str = Field(
+        default="",
+        description=(
+            "The provider's text behind the answer, for debugging. Do not "
+            "parse it: its form differs by engine."
+        ),
+    )
+    usage: TokenUsage
+    token_source: str = Field(
+        description=(
+            "Where the token counts came from: `provider`, `estimated`, or "
+            "`none` when the call could not be metered."
+        )
+    )
+    engine: str | None = Field(
+        default=None, description="The engine that served the call."
+    )
+    model: str | None = Field(
+        default=None, description="The model that served the call."
+    )
+    latency_ms: float = Field(description="How long the provider call took.")
+    cache_hit: bool = Field(
+        default=False,
+        description="True when the response cache answered and no provider was called.",
+    )
+    usd_saved: str | None = Field(
+        default=None,
+        description="On a cache hit, what the original call cost in USD.",
+    )
+
+
+class ClassifierCapabilitiesResponse(BaseModel):
+    """What a classification engine and model can answer."""
+
+    engine: str | None = Field(description="The engine described.")
+    model: str | None = Field(description="The model described.")
+    supports_choice: bool = Field(description="Answers POST /v1/classify/choice.")
+    supports_predicate: bool = Field(description="Answers POST /v1/classify/predicate.")
+    supports_score: bool = Field(description="Answers POST /v1/classify/score.")
+    supports_images: bool = Field(
+        description=(
+            "Whether the engine reads images beside text. No engine does "
+            "today, and the classify routes take text only."
+        )
+    )
+    max_choices: int | None = Field(
+        default=None,
+        description="The most options one choice question may offer; null for no limit.",
+    )
+    max_input_chars: int | None = Field(
+        default=None,
+        description=(
+            "The characters the engine reads. Longer text is cut to its "
+            "first two thirds and last third of this many. Null for no cap."
+        ),
+    )
+    pricing: ModelPricing | None = Field(
+        default=None, description="The rates a call is priced at, when known."
+    )

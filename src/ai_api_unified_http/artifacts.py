@@ -34,7 +34,7 @@ import re
 import secrets
 import time
 from collections.abc import Iterator
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any, Final
 
@@ -167,6 +167,12 @@ class ArtifactRecord:
     kind: str = "image"
     engine: str | None = None
     model: str | None = None
+    # What the engine says about a video.
+    width: int | None = None
+    height: int | None = None
+    duration_seconds: float | None = None
+    fps: float | None = None
+    has_audio: bool | None = None
 
 
 def _meta_path(caller: str, artifact_id: str) -> Path:
@@ -189,6 +195,7 @@ def store_artifact(
     kind: str = "image",
     engine: str | None = None,
     model: str | None = None,
+    facts: dict[str, Any] | None = None,
 ) -> ArtifactRecord:
     """Write bytes to the store and return what a caller needs to fetch them.
 
@@ -199,6 +206,8 @@ def store_artifact(
         kind: `image` or `video`, for the caller's own bookkeeping.
         engine: Engine that produced it, when known.
         model: Model that produced it, when known.
+        facts: A video's `width`, `height`, `duration_seconds`, `fps` and
+            `has_audio`, where the engine gave them.
 
     Returns:
         ArtifactRecord: Identity and size, without the bytes.
@@ -216,6 +225,7 @@ def store_artifact(
         kind=kind,
         engine=engine,
         model=model,
+        **(facts or {}),
     )
     try:
         directory.mkdir(parents=True, exist_ok=True)
@@ -302,6 +312,12 @@ class JobRecord:
     engine: str | None = None
     model: str | None = None
     error: str | None = None
+    # The id of the HTTP request that created the job. The job's provider
+    # calls are recorded under it.
+    request_id: str | None = None
+    # The job's record so far, as request_record.media_outcome_fields gives
+    # it: its calls and what they cost. None until a call has finished.
+    outcome: dict[str, Any] | None = None
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
 
@@ -335,7 +351,10 @@ def read_job(caller: str, job_id: str) -> JobRecord:
         raise ArtifactNotFoundError("No such job.")
     try:
         data: dict[str, Any] = json.loads(path.read_text())
-        return JobRecord(**data)
+        # A record written by a newer release can hold a field this one
+        # does not know; during a rollout both serve the same store.
+        known: set[str] = {item.name for item in fields(JobRecord)}
+        return JobRecord(**{key: value for key, value in data.items() if key in known})
     except (OSError, ValueError, TypeError) as error:
         raise ArtifactNotFoundError("No such job.") from error
 

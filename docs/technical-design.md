@@ -38,6 +38,7 @@ enforcement, and middleware stay in the library.
 | `POST /v1/embeddings` | `agenerate_embeddings` / `agenerate_embeddings_batch` | |
 | `POST /v1/tokens/count` | `count_tokens(...)` | Sync; threadpool. |
 | `GET /v1/models` | `list_model_names` + `capabilities` + pricing registry | Read-only registry data: context windows, rates, lifecycle status, replacements. From library 2.26.1, `list_model_names` on Gemini queries the live catalog and can block and sleep, so the handler runs it in the threadpool. The library caches the answer per client for 15 minutes, so the pool holds one answer per engine, not one per request. From 2.1.0, `capabilities` is one model's, the default or `?model=`: its `builtin_tool_specs` as the library reports them (the policy already applied), less `mcp` without a named server, `file_search` without a named store for the engine, and the options the service owns. |
+| `POST /v1/classify/choice`, `/predicate`, `/score` | `aclassify_choice`, `aclassify_predicate`, `aclassify_score` | `routes_classify.py` (3.6.0). An engine whose capabilities say it has no async call runs `classify_*` on a worker thread. The library validates the question, redacts and cuts the text, answers from the response cache, and meters the call; the route reads the record with `collect_request_cost_reports`, since `AIClassificationResult` has no `cost`. A refusal is a 200 with `refused: true`. `get_classifier_client` pools by engine and model, and under a profile builds with the profile's keys and its `classifier` section. `GET /v1/classify/capabilities` returns the client's `AIClassifierCapabilitiesBase`. |
 | `GET /v1/catalog` | `get_model_catalog` | What the library supports, from data alone: no client, key, SDK or network. It ignores the deployment's configuration. `catalog.py` builds the JSON once per process, and `python -m ai_api_unified_http.catalog` prints the same bytes from the image. `CatalogResponse` extends the library's own model, so a field the library adds is served, and shows up as client drift, when the pin moves. Library 4.24.0 (service 3.4.0) added each model's `description`, `description_source` and `description_url`, each use's `purpose`, and `descriptions_checked_on` this way, with no code change. The text is for display: its wording changes between library versions. |
 | `POST /v1/batches` | `submit_batch(...)` | Sync; threadpool. Empty batches and duplicate `custom_id`s get 400s here. The library raises `ValueError` for both, which would surface as 500s. From library 4.20.4 a failed Claude batch call raises `AiProviderRequestError` with the provider's status, as every other Claude call does, so it maps like any provider failure; before, the Anthropic SDK's own error reached the catch-all as a 500. |
 | `GET /v1/batches/{id}` | `get_batch(...)` | Sync; threadpool. Every batch call requires `engine`: a batch lives in one provider's account, so the id alone does not identify it. |
@@ -74,7 +75,7 @@ conversation's, or another caller's. `router_guard.py` refuses it: at startup
 for the service's own router, and for a profile when it is registered and when
 its routed client is built, which catches a profile stored before the check.
 The library's own answer for a shared client is a per-turn floor
-(`route_floor`), which the conversation route does not take yet.
+(`route_floor`), which the conversation route takes from 3.6.0.
 `POST /v1/route` builds a router per request and is not checked.
 
 At startup `verify_default_models` builds the default completions (`auto`,
@@ -661,6 +662,49 @@ requirement 3 admits none.
 - **A failing sink never raises into the request.** Write errors go through
   the logging error path, so a broken sink costs one event and never the call
   that produced it.
+
+## The request id and record on an answer
+
+Implemented in `request_record.py` (service 3.6.0, library 4.27.0).
+
+- **One id per HTTP request.** `RequestIdMiddleware` is plain ASGI and sits
+  just inside CORS. It makes an id for every request and sets it as
+  `X-Request-Id` when the response starts, so a refusal from any inner layer
+  and a stream both carry it. The id lives in a dict held in a contextvar,
+  because the route runs in a task that works on a copy of the middleware's
+  context: a value set there would not travel back out, a change to a shared
+  dict does.
+- **The caller's own id.** `CallerContextMiddleware` runs after
+  authentication and enters `request_id_bound`. That takes the caller's
+  `X-Request-Id` when it holds a service API key and the value is one the
+  service will log (`[A-Za-z0-9][A-Za-z0-9._:-]{0,127}`), then hands the id
+  to the library with `set_request_id`. A run grant key and a user token
+  cannot name the id. A value that is not accepted is ignored, not refused:
+  a proxy can add the header on its own.
+- **The library writes the records.** The service opens no request of its
+  own for this. With the id set, every request the library opens in that
+  context has it as `request_id`, a response cache hit included, and the
+  operation, tags and line items are as they were. A stream's request opens
+  at its first read, in a task that copies the route's context, so it has the
+  id too. A video job runs on a thread started with a copy of the request's
+  context, so its records carry the creating request's id.
+- **Reading a record.** A result envelope has it as `result.cost`
+  (`fallback.outcome_fields`), a stream reads the report of the request it
+  ran in (`fallback.report_outcome_fields`), and a call with no envelope is
+  made inside `collected_records`, the library's
+  `collect_request_cost_reports`. Several records under one id are read as
+  one answer: their calls in order, their amounts added.
+- **An amount that is not known is null.** The library totals a call with no
+  usage and no price as zero. `media_outcome_fields` gives a total only when
+  no call is unpriced and the answering call's own cost is known.
+- **Every error body has the id.** `ErrorResponse.request_id` fills itself
+  from the context, since authentication, the rate limit and the size limit
+  build their own error bodies.
+- **`purpose`.** The library takes the per-call purpose hint as a provider
+  option and turns it into the `purpose` tag. Embeddings, images and speech
+  take no provider options, so `request_tags.apply_request_tags` sets the
+  tag itself on every route, before the call. Only a service API key may
+  state it, as with every other attribution label.
 
 ## API versioning
 

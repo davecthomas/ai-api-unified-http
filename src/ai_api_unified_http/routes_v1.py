@@ -19,16 +19,21 @@ from collections.abc import AsyncIterator, Awaitable, Iterator
 from contextlib import asynccontextmanager
 from decimal import Decimal
 from functools import partial
-from typing import Annotated, Any
+from typing import Annotated, Any, Final
 
 from ai_api_unified import (
     AIBaseImageProperties,
     AIBaseVideoProperties,
     AIBatchRequestItem,
     AIBuiltinTool,
+    AICompletionsCapabilitiesBase,
     AICompletionsPromptParamsBase,
+    AIEmbeddingsCapabilitiesBase,
+    AIEmbeddingsMultimodalParams,
     AIFactory,
+    AiFallbackReason,
     AIFinishReason,
+    AIMediaReference,
     AIPromptCacheHint,
     AIPromptCacheRetention,
     AIPromptResult,
@@ -48,12 +53,24 @@ from ai_api_unified import (
     list_speech_to_text_engines,
     media_part,
 )
+from ai_api_unified.ai_base import DICT_EMBEDDINGS_MEDIA_MIME_PREFIXES
 from ai_api_unified.ai_credentials import credential_provider_for_engine
+from ai_api_unified.completions.ai_router_completions import (
+    ROUTE_METHOD_OVERRIDE,
+    TAG_ROUTE_METHOD,
+    TAG_ROUTE_TIER,
+)
 from ai_api_unified.middleware.observability_runtime import push_observability_tags
+from ai_api_unified.middleware.request_cost import request_cost_scope
+from ai_api_unified.middleware.response_cache import (
+    CACHE_MODE_OVERRIDE,
+    parse_cache_mode,
+)
 from ai_api_unified.pricing import DICT_MODEL_INFO
 from ai_api_unified.voice.ai_voice_factory import FROZENSET_MODEL_NAME_VOICE_ENGINES
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import HTTPConnection
 from starlette.responses import Response
@@ -89,7 +106,8 @@ from .builtin_tools import (
     tool_engine,
     with_builtin_fee,
 )
-from .catalog import CatalogResponse, catalog_json
+from .call_options import CallOptionError, checked_provider_settings, routing_options
+from .catalog import CatalogResponse, catalog_json, described_models
 from .clients import (
     get_completions_client,
     get_embeddings_client,
@@ -121,7 +139,14 @@ from .fallback import (
 from .history_items import HistoryItemError, require_known_items
 from .jobs import run_video_job
 from .media_limits import TextTooLargeError, check_text_within_limit
+from .media_options import MediaOptionError, image_properties, video_properties
 from .profiles import ProfileScope, issuer_of, resolve_profile
+from .request_record import (
+    collected_records,
+    current_request_id,
+    media_outcome_fields,
+    request_id_of,
+)
 from .request_tags import apply_request_tags
 from .run_grants import (
     RunGrant,
@@ -150,6 +175,7 @@ from .schemas import (
     CompletionResponse,
     ConversationTurnRequest,
     ConversationTurnResponse,
+    EmbeddingsCapabilitiesResponse,
     EmbeddingsRequest,
     EmbeddingsResponse,
     EmbeddingVector,
@@ -161,6 +187,7 @@ from .schemas import (
     ModelInfo,
     ModelPricing,
     ModelsResponse,
+    MultimodalEmbeddingRequest,
     NotImplementedResponse,
     PromptCache,
     RunGrantSpend,
@@ -384,11 +411,14 @@ def _prompt_params(
         HTTPException: 400 when the library refuses the attachments.
     """
     attachments: list[Attachment] = request.attachments or []
+    # A token count carries a prompt's inputs and neither of these.
+    prompt_cache: PromptCache | None = getattr(request, "prompt_cache", None)
+    thinking: str | None = getattr(request, "thinking", None)
     if (
         not attachments
         and not request.system_prompt
-        and not request.prompt_cache
-        and request.thinking is None
+        and not prompt_cache
+        and thinking is None
     ):
         return None
 
@@ -407,8 +437,8 @@ def _prompt_params(
             included_types=types or None,
             included_data=blobs or None,
             included_mime_types=mimes or None,
-            prompt_cache=_cache_hint(request.prompt_cache),
-            thinking=_thinking_level(request.thinking),
+            prompt_cache=_cache_hint(prompt_cache),
+            thinking=_thinking_level(thinking),
         )
     except ValueError as error:
         # The library's validator refuses a type this call cannot take, empty
@@ -454,6 +484,7 @@ async def _completion_as_turn(
     scope: ProfileScope | None,
     documents: list[tuple[bytes, str, str | None]],
     builtin_tools: tuple[AIBuiltinTool, ...] | None = None,
+    pin: str | None = None,
 ) -> CompletionResponse | StreamingResponse:
     """A completion sent as a one-message conversation turn.
 
@@ -492,7 +523,9 @@ async def _completion_as_turn(
         "max_response_tokens": request.max_response_tokens,
         "request_timeout_seconds": request.request_timeout_seconds,
         "prompt_cache": _cache_hint(request.prompt_cache),
-        "provider_options": _provider_options(None, request.thinking),
+        "provider_options": _provider_options(
+            None, request.thinking, extra=_optional(model=pin)
+        ),
     }
     if builtin_tools:
         call_kwargs["builtin_tools"] = builtin_tools
@@ -715,8 +748,33 @@ def _usage(usage: Any) -> TokenUsage:
         cache_write_1h_tokens=getattr(usage, "cache_write_1h_tokens", None),
         cache_write_30m_tokens=getattr(usage, "cache_write_30m_tokens", None),
         cache_write_12h_tokens=getattr(usage, "cache_write_12h_tokens", None),
+        reasoning_tokens=_count_or_none(getattr(usage, "reasoning_tokens", None)),
         total_tokens=usage.total_tokens,
     )
+
+
+def _count_or_none(value: Any) -> int | None:
+    """A token count the library reported; a test double's stand-in reads as none."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def apply_cache_mode(mode: str | None) -> None:
+    """Set a request's response cache option for everything it calls.
+
+    The library reads the option from the context of the call, and its own
+    per-call option wins when one is set. It is set and never reset, as the
+    request's tags are (request_tags.py): the request runs in its own task,
+    whose context ends with it.
+
+    The library's `cache_mode` block sets the same variable. It cannot be
+    entered and left open here: it is a generator, and one nothing holds is
+    closed by the garbage collector, which resets the option at once.
+
+    Args:
+        mode: `on`, `off` or `bypass`, or None to leave the default.
+    """
+    if mode is not None:
+        CACHE_MODE_OVERRIDE.set(parse_cache_mode(mode))
 
 
 def _cache_fields(result: Any) -> dict[str, Any]:
@@ -891,16 +949,18 @@ def _provider_options(
     retry_policy: str | None,
     thinking: str | None = None,
     include_thinking: bool = False,
+    extra: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Build the per-call provider options a request asked for.
 
-    Every key is reserved by the library: every engine reads them for that
-    call, and none is forwarded to the provider. `thinking_level` is the
+    Every key named here is reserved by the library: every engine reads them
+    for that call, and none is forwarded to the provider. `extra` is what
+    `_call_options` allowed. `thinking_level` is the
     conversation and structured calls' form of the per-call level that a
     text prompt carries on its params object; `include_thinking` asks for
     the model's reasoning text where the provider returns it only on request.
     """
-    options: dict[str, Any] = {}
+    options: dict[str, Any] = dict(extra or {})
     if retry_policy is not None:
         options["retry_policy"] = retry_policy
     if thinking is not None:
@@ -908,6 +968,38 @@ def _provider_options(
     if include_thinking:
         options["include_thinking"] = True
     return options or None
+
+
+def _call_options(client: Any, request: Any) -> dict[str, Any]:
+    """A request's routing choices and provider settings, checked.
+
+    Raises:
+        HTTPException: 400 for one this call cannot take.
+    """
+    try:
+        return {
+            **checked_provider_settings(getattr(request, "provider_options", None)),
+            **routing_options(
+                client, request, streamed=getattr(request, "stream", False)
+            ),
+        }
+    except CallOptionError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+async def _tier_client(client: Any, tier: str) -> Any:
+    """The router's client for one tier, for a prompt call.
+
+    The library's prompt call takes no `route` option; its documentation
+    says to call the tier's own client. The tags are the ones the router
+    puts on a call it routes, so the cost record names the tier here too.
+    """
+    # Built on first use, which can load a provider SDK.
+    chosen: Any = await run_in_threadpool(client.for_tier, tier)
+    push_observability_tags(
+        {TAG_ROUTE_TIER: tier, TAG_ROUTE_METHOD: ROUTE_METHOD_OVERRIDE}
+    )
+    return chosen
 
 
 def _pricing_client(
@@ -979,9 +1071,11 @@ async def _profile_scope(
     names where the key is kept; it is never the key.
 
     A completions or embeddings call (no `capability`) made with a user token
-    is checked against the token's model list first. A caller that leaves out
-    `model` is checked as asking for the engine's default, which only a bare
-    engine in the list allows.
+    is checked against the token's model list first, and so is a voice call
+    that names its engine. A caller that leaves out `model` is checked as
+    asking for the engine's default, which only a bare engine in the list
+    allows. A voice call that names no engine is not checked: it can reach
+    only the one the deployment or the profile chose.
 
     Raises:
         HTTPException: 403 when the user token does not allow the model.
@@ -989,7 +1083,7 @@ async def _profile_scope(
     token: UserToken | None = getattr(http_request.state, "user_token", None)
     if (
         token is not None
-        and capability is None
+        and capability in (None, "voice")
         and engine is not None
         and not token.allows_model(engine, model)
     ):
@@ -1045,6 +1139,7 @@ def _tools(tools: list[Any] | None) -> list[AITool] | None:
             description=tool.description,
             input_schema=tool.input_schema,
             strict=tool.strict,
+            defer_loading=tool.defer_loading,
         )
         for tool in tools
     ]
@@ -1204,7 +1299,13 @@ def _vector_from(result: dict[str, Any]) -> list[float]:
 
 
 def _model_info(info: Any) -> ModelInfo:
-    """Convert a registry entry into the response model."""
+    """Convert a registry entry into the response model.
+
+    The description is the catalog's, so this route and `GET /v1/catalog`
+    say the same thing about a model.
+    """
+    described: Any = described_models().get((info.provider, info.model))
+    source: Any = getattr(described, "description_source", None)
     return ModelInfo(
         provider=info.provider,
         model=info.model,
@@ -1212,6 +1313,9 @@ def _model_info(info: Any) -> ModelInfo:
         sunset_date=info.sunset_date.isoformat() if info.sunset_date else None,
         recommended_replacement=info.recommended_replacement,
         pricing=_model_pricing(info.pricing),
+        description=getattr(described, "description", None) or None,
+        description_source=getattr(source, "value", source),
+        description_url=getattr(described, "description_url", None),
     )
 
 
@@ -1327,7 +1431,8 @@ async def completions(
         CompletionResponse | StreamingResponse: The completion text, or an SSE
             stream when `stream` is true.
     """
-    apply_request_tags(request.tags)
+    apply_request_tags(request.tags, request.purpose)
+    apply_cache_mode(request.cache)
     require_text_within_limit(request)
     scope: ProfileScope | None = await _profile_scope(
         http_request, request.engine, model=request.model
@@ -1339,6 +1444,10 @@ async def completions(
         may_fall_back(http_request, request.fallback)
         and not pins_first_model(request.builtin_tools, profile=scope is not None),
     )
+    options: dict[str, Any] = _call_options(client, request)
+    if "route" in options:
+        client = await _tier_client(client, options["route"])
+    pin: str | None = options.get("model")
     # Checked against the model's specs before any provider call, so a tool
     # the deployment or the model refuses costs nothing.
     builtin_tools: tuple[AIBuiltinTool, ...] | None = requested_builtin_tools(
@@ -1363,7 +1472,7 @@ async def completions(
         ]
     if documents or builtin_tools:
         return await _completion_as_turn(
-            client, request, scope, documents, builtin_tools
+            client, request, scope, documents, builtin_tools, pin
         )
 
     # Both call paths take the same parameters object, so attachments work on
@@ -1402,6 +1511,7 @@ async def completions(
         max_response_tokens=request.max_response_tokens,
         request_timeout_seconds=request.request_timeout_seconds,
         other_params=params,
+        **_optional(model=pin),
     )
     route: ServedRoute = served_route_of_result(
         client, request.engine, request.model, result
@@ -1465,7 +1575,8 @@ async def structured(
         StructuredResponse: Parsed data with the finish reason and usage. Data
             is null on any finish reason other than `complete`.
     """
-    apply_request_tags(request.tags)
+    apply_request_tags(request.tags, request.purpose)
+    apply_cache_mode(request.cache)
     require_text_within_limit(request)
     if request.prompt is None and not request.messages:
         raise HTTPException(
@@ -1492,6 +1603,7 @@ async def structured(
         request.model,
         may_fall_back(http_request, request.fallback),
     )
+    options: dict[str, Any] = _call_options(client, request)
     try:
         # The library reads a sandbox id off an assistant message here too.
         messages: list[dict[str, Any]] | None = (
@@ -1510,7 +1622,9 @@ async def structured(
         **_optional(max_response_tokens=request.max_response_tokens),
         request_timeout_seconds=request.request_timeout_seconds,
         prompt_cache=_cache_hint(request.prompt_cache),
-        provider_options=_provider_options(request.retry_policy, request.thinking),
+        provider_options=_provider_options(
+            request.retry_policy, request.thinking, extra=options
+        ),
         **_optional(temperature=request.temperature),
     )
     route: ServedRoute = served_route_of_result(
@@ -1566,7 +1680,8 @@ async def conversation_turn(
         ConversationTurnResponse: The assistant turn, any tool calls the caller
             must execute, and the token to echo back next turn.
     """
-    apply_request_tags(request.tags)
+    apply_request_tags(request.tags, request.purpose)
+    apply_cache_mode(request.cache)
     require_text_within_limit(request)
     grant: RunGrant | None = getattr(http_request.state, "run_grant", None)
     engine: str | None = grant.engine if grant is not None else request.engine
@@ -1611,6 +1726,7 @@ async def conversation_turn(
         may_fall_back(http_request, request.fallback)
         and not pins_first_model(request.builtin_tools, profile=scope is not None),
     )
+    options: dict[str, Any] = _call_options(client, request)
     builtin_tools: tuple[AIBuiltinTool, ...] | None = requested_builtin_tools(
         request.builtin_tools,
         client,
@@ -1632,7 +1748,7 @@ async def conversation_turn(
         "request_timeout_seconds": request.request_timeout_seconds,
         "prompt_cache": _cache_hint(request.prompt_cache),
         "provider_options": _provider_options(
-            request.retry_policy, request.thinking, request.include_thinking
+            request.retry_policy, request.thinking, request.include_thinking, options
         ),
         **_optional(temperature=request.temperature),
     }
@@ -1913,7 +2029,8 @@ async def embeddings(
     Returns:
         EmbeddingsResponse: One vector per input, index-paired to the inputs.
     """
-    apply_request_tags(request.tags)
+    apply_request_tags(request.tags, request.purpose)
+    apply_cache_mode(request.cache)
     if not request.inputs:
         raise HTTPException(status_code=400, detail="inputs must not be empty.")
 
@@ -1921,9 +2038,10 @@ async def embeddings(
         http_request, request.engine, model=request.model
     )
     client = get_embeddings_client(request.engine, request.model, scope=scope)
-    results: list[dict[str, Any]] = await _embed_batch(
-        client, request.inputs, request.input_type
-    )
+    with collected_records() as collected:
+        results: list[dict[str, Any]] = await _embed_batch(
+            client, request.inputs, request.input_type
+        )
 
     vectors: list[EmbeddingVector] = [
         EmbeddingVector(index=index, embedding=_vector_from(result))
@@ -1934,6 +2052,117 @@ async def embeddings(
         engine=request.engine,
         model=request.model,
         dimensions=len(vectors[0].embedding) if vectors else None,
+        **media_outcome_fields(collected),
+    )
+
+
+@router.post(
+    "/embeddings/multimodal",
+    responses={
+        400: {"model": ErrorResponse},
+        401: {"model": ErrorResponse},
+        404: {"model": ErrorResponse},
+        502: {"model": ErrorResponse},
+    },
+    summary="One embedding for text and media together",
+)
+async def embeddings_multimodal(
+    http_request: Request, request: MultimodalEmbeddingRequest
+) -> EmbeddingsResponse:
+    """Embed text, images and other media as one input, giving one vector.
+
+    The vector is in the same space as the model's text embeddings, so a text
+    query finds it. The response cache does not hold these.
+    """
+    apply_request_tags(request.tags, request.purpose)
+    require_text_within_limit(request)
+    scope: ProfileScope | None = await _profile_scope(
+        http_request, request.engine, model=request.model
+    )
+    client = get_embeddings_client(request.engine, request.model, scope=scope)
+    caller: str = _caller_of(http_request)
+    media: list[tuple[bytes, str]] = [
+        await run_in_threadpool(_attachment_bytes, caller, attachment)
+        for attachment in request.attachments or []
+    ]
+    try:
+        params = AIEmbeddingsMultimodalParams(
+            text=request.text,
+            included_types=[_media_type(mime_type) for _, mime_type in media] or None,
+            included_data=[blob for blob, _ in media] or None,
+            included_mime_types=[mime_type for _, mime_type in media] or None,
+        )
+    except ValidationError as error:
+        # The messages alone: the error's own text quotes the media.
+        raise HTTPException(
+            status_code=400,
+            detail=" ".join(
+                str(item["msg"]).removeprefix("Value error, ")
+                for item in error.errors(include_input=False, include_url=False)
+            ),
+        ) from error
+    with collected_records() as collected:
+        result: dict[str, Any] = await client.agenerate_embeddings_multimodal(params)
+    vector: list[float] = _vector_from(result)
+    return EmbeddingsResponse(
+        vectors=[EmbeddingVector(index=0, embedding=vector)],
+        engine=request.engine,
+        model=request.model,
+        dimensions=len(vector),
+        **media_outcome_fields(collected),
+    )
+
+
+def _media_type(mime_type: str) -> SupportedDataType:
+    """The library's name for a kind of media, from its MIME type.
+
+    Raises:
+        HTTPException: 400 for a type no embeddings model reads.
+    """
+    for kind, prefixes in DICT_EMBEDDINGS_MEDIA_MIME_PREFIXES.items():
+        if mime_type.lower().startswith(prefixes):
+            return kind
+    raise HTTPException(
+        status_code=400,
+        detail=f"{mime_type} cannot be embedded; send an image, video, audio or PDF.",
+    )
+
+
+@router.get(
+    "/embeddings/capabilities",
+    responses={400: {"model": ErrorResponse}, 401: {"model": ErrorResponse}},
+    summary="What an embeddings model reads and returns",
+)
+async def embeddings_capabilities(
+    http_request: Request, engine: str, model: str | None = None
+) -> EmbeddingsCapabilitiesResponse:
+    """Report an embeddings model's inputs, vector sizes and limits."""
+    scope: ProfileScope | None = await _profile_scope(http_request, engine, model=model)
+    # Building a client can call the provider.
+    client = await run_in_threadpool(
+        partial(get_embeddings_client, engine, model, scope=scope)
+    )
+    capabilities: AIEmbeddingsCapabilitiesBase = client.capabilities
+    name: Any = getattr(client, "model_name", None)
+    return EmbeddingsCapabilitiesResponse(
+        engine=engine,
+        model=name if isinstance(name, str) else model,
+        supported_data_types=[kind.value for kind in capabilities.supported_data_types],
+        pricing=_model_pricing(capabilities.pricing),
+        **{
+            field: getattr(capabilities, field)
+            for field in (
+                "default_dimensions",
+                "min_dimensions",
+                "max_dimensions",
+                "recommended_dimensions",
+                "max_input_tokens",
+                "max_batch_size",
+                "max_images_per_request",
+                "max_video_seconds",
+                "max_audio_seconds",
+            )
+        },
     )
 
 
@@ -1960,14 +2189,22 @@ async def token_count(
     Returns:
         TokenCountResponse: The provider-side token count.
     """
-    apply_request_tags(request.tags)
+    apply_request_tags(request.tags, request.purpose)
     scope: ProfileScope | None = await _profile_scope(
         http_request, request.engine, model=request.model
     )
     client = get_completions_client(request.engine, request.model, scope=scope)
-    count: int = await run_in_threadpool(client.count_tokens, request.prompt)
+    params: AICompletionsPromptParamsBase | None = _prompt_params(
+        _caller_of(http_request), request
+    )
+    count: int = await run_in_threadpool(
+        partial(client.count_tokens, request.prompt, **_optional(other_params=params))
+    )
     return TokenCountResponse(
-        token_count=count, engine=request.engine, model=request.model
+        token_count=count,
+        engine=request.engine,
+        model=request.model,
+        request_id=request_id_of(),
     )
 
 
@@ -2032,8 +2269,47 @@ async def models(engine: str, model: str | None = None) -> ModelsResponse:
                 if KIND_FILE_SEARCH in specs
                 else []
             ),
+            **_described_capabilities(getattr(described, "capabilities", None)),
         ),
     )
+
+
+# The library's capability fields served under their own names.
+_CAPABILITY_FIELDS: Final[tuple[str, ...]] = (
+    "context_window_length",
+    "reasoning",
+    "accepts_conversation_images",
+    "supports_streaming",
+    "supports_tool_use",
+    "supports_structured_output",
+    "supports_token_counting",
+    "supports_batch",
+    "supports_prompt_cache_hint",
+    "implicit_prompt_caching",
+    "supports_data_residency_constraint",
+)
+
+
+def _described_capabilities(capabilities: Any) -> dict[str, Any]:
+    """What the library says a completions model can do.
+
+    `supports_async` is left out: it is how a program calls the library, not
+    something a request can use. Prices are in the listed catalog entries.
+    """
+    if not isinstance(capabilities, AICompletionsCapabilitiesBase):
+        return {}
+    cutoff: Any = capabilities.knowledge_cutoff_date
+    thinking: Any = capabilities.thinking
+    return {
+        **{name: getattr(capabilities, name) for name in _CAPABILITY_FIELDS},
+        "knowledge_cutoff_date": cutoff.isoformat() if cutoff is not None else None,
+        "thinking_levels": (
+            [level.value for level in thinking.levels] if thinking is not None else None
+        ),
+        "supported_data_types": [
+            kind.value for kind in capabilities.supported_data_types
+        ],
+    }
 
 
 @router.get(
@@ -2130,7 +2406,49 @@ def _batch_job(
         ended_at_utc=job.ended_at_utc.isoformat() if job.ended_at_utc else None,
         engine=engine,
         model=model,
+        provider_model_name=getattr(job, "provider_model_name", None),
+        thinking={
+            str(custom_id): _thinking_resolution(resolution)
+            for custom_id, resolution in (getattr(job, "thinking", None) or {}).items()
+        },
+        provider_metadata=_provider_metadata(job),
+        request_id=request_id_of(),
     )
+
+
+def _thinking_resolution(resolution: Any) -> dict[str, Any]:
+    """A library thinking resolution as the response's fields."""
+    applied: Any = resolution.applied
+    return {
+        "requested": resolution.requested.value,
+        "applied": applied.value if applied is not None else None,
+        "exact": resolution.exact,
+        "reason": resolution.reason,
+    }
+
+
+def _provider_metadata(source: Any) -> dict[str, Any]:
+    """What else a provider reported, safe to send as JSON.
+
+    The library passes it on unread. A value JSON cannot carry becomes its
+    text, and every string is cleaned of the service's own keys, since a
+    provider can echo one.
+    """
+    metadata: Any = getattr(source, "provider_metadata", None)
+    if not isinstance(metadata, dict) or not metadata:
+        return {}
+    return {str(key): _json_safe(value) for key, value in metadata.items()}
+
+
+def _json_safe(value: Any) -> Any:
+    """A value as JSON can carry it, with the service's secrets removed."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, dict):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [_json_safe(item) for item in value]
+    return scrub_secrets(str(value))
 
 
 @router.post(
@@ -2162,7 +2480,7 @@ async def submit_batch(
             when the service has no secret to stamp the batch id with, checked
             before anything is submitted.
     """
-    apply_request_tags(request.tags)
+    apply_request_tags(request.tags, request.purpose)
     if not batch_ids_on():
         raise HTTPException(status_code=503, detail=str(BatchIdsNotConfiguredError()))
     if not request.requests:
@@ -2189,6 +2507,7 @@ async def submit_batch(
             system_prompt=item.system_prompt,
             max_response_tokens=item.max_response_tokens,
             prompt_cache=_cache_hint(item.prompt_cache),
+            thinking=_thinking_level(item.thinking),
         )
         for item in request.requests
     ]
@@ -2289,9 +2608,11 @@ async def get_batch_results(
                         item, "provider_cache_write_12h_tokens", None
                     ),
                 ),
+                provider_metadata=_provider_metadata(item),
             )
             for item in items
         ],
+        request_id=request_id_of(),
         engine=engine,
         model=model,
     )
@@ -2369,7 +2690,34 @@ def _artifact_ref(record: ArtifactRecord) -> ArtifactRef:
         size_bytes=record.size_bytes,
         kind=record.kind,
         url_path=f"/v1/artifacts/{record.artifact_id}/content",
+        width=record.width,
+        height=record.height,
+        duration_seconds=record.duration_seconds,
+        fps=record.fps,
+        has_audio=record.has_audio,
     )
+
+
+def _image_reference(
+    caller: str, attachment: Attachment | None
+) -> AIMediaReference | None:
+    """An image a video request sent, as the library takes one.
+
+    Always the bytes: the library's reference can also name a file or an
+    address, which would be read with this service's access.
+
+    Raises:
+        HTTPException: 400 when it is not an image, or cannot be read; 404
+            for an artifact that is not the caller's.
+    """
+    if attachment is None:
+        return None
+    blob, mime_type = _attachment_bytes(caller, attachment)
+    if not mime_type.lower().startswith("image/"):
+        raise HTTPException(
+            status_code=400, detail=f"{mime_type} was sent where an image is needed."
+        )
+    return AIMediaReference(bytes_data=blob, mime_type=mime_type)
 
 
 def _job_response(record: JobRecord, refs: list[ArtifactRef]) -> JobResponse:
@@ -2383,6 +2731,8 @@ def _job_response(record: JobRecord, refs: list[ArtifactRef]) -> JobResponse:
         error=scrub_secrets(record.error) if record.error else None,
         engine=record.engine,
         model=record.model,
+        # The job's own request, not the one reading it.
+        **{**(record.outcome or {}), "request_id": record.request_id},
     )
 
 
@@ -2429,22 +2779,33 @@ async def images(request: Request, body: ImageRequest) -> ImageResponse:
     Returns:
         ImageResponse: One reference per generated image.
     """
-    apply_request_tags(body.tags)
+    apply_request_tags(body.tags, body.purpose)
     scope: ProfileScope | None = await _profile_scope(request, None, "images")
     client = get_images_client(body.model, scope=scope)
-    properties = AIBaseImageProperties(
-        width=body.width,
-        height=body.height,
-        format=body.image_format,
-        quality=body.quality,
-        background=body.background,
-        num_images=body.num_images,
-    )
+    try:
+        properties: AIBaseImageProperties = image_properties(
+            client,
+            {
+                "width": body.width,
+                "height": body.height,
+                "format": body.image_format,
+                "quality": body.quality,
+                "background": body.background,
+                "num_images": body.num_images,
+            },
+            {
+                "aspect_ratio": body.aspect_ratio,
+                "person_generation": body.person_generation,
+            },
+        )
+    except MediaOptionError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     # Generation blocks and is the slow part of this call, so it runs on a
     # worker thread rather than on the event loop.
-    blobs: list[bytes] = await run_in_threadpool(
-        client.generate_images, body.prompt, properties
-    )
+    with collected_records() as collected:
+        blobs: list[bytes] = await run_in_threadpool(
+            client.generate_images, body.prompt, properties
+        )
 
     caller: str = _caller_of(request)
     requested: str = _IMAGE_MIME_TYPES.get(
@@ -2463,7 +2824,9 @@ async def images(request: Request, body: ImageRequest) -> ImageResponse:
             )
         )
         refs.append(_artifact_ref(stored))
-    return ImageResponse(artifacts=refs, model=body.model)
+    return ImageResponse(
+        artifacts=refs, model=body.model, **media_outcome_fields(collected)
+    )
 
 
 @router.post(
@@ -2489,21 +2852,47 @@ async def create_video(request: Request, body: VideoRequest) -> JobResponse:
     Returns:
         JobResponse: The job, queued.
     """
-    apply_request_tags(body.tags)
+    apply_request_tags(body.tags, body.purpose)
+    require_text_within_limit(body)
     scope: ProfileScope | None = await _profile_scope(request, body.engine, "videos")
     client = get_video_client(body.engine, body.model, scope=scope)
-    properties = AIBaseVideoProperties(
-        duration_seconds=body.duration_seconds,
-        aspect_ratio=body.aspect_ratio,
-        resolution=body.resolution,
-        fps=body.fps,
-        seed=body.seed,
-        output_format=body.output_format,
-        download_outputs=True,
-    )
     caller: str = _caller_of(request)
+    references: list[AIMediaReference | None] = [
+        await run_in_threadpool(_image_reference, caller, one)
+        for one in body.reference_images or []
+    ]
+    try:
+        properties: AIBaseVideoProperties = video_properties(
+            client,
+            {
+                "duration_seconds": body.duration_seconds,
+                "aspect_ratio": body.aspect_ratio,
+                "resolution": body.resolution,
+                "fps": body.fps,
+                "seed": body.seed,
+                "output_format": body.output_format,
+                "download_outputs": True,
+                "num_videos": body.num_videos,
+                "image": await run_in_threadpool(_image_reference, caller, body.image),
+                "last_frame_image": await run_in_threadpool(
+                    _image_reference, caller, body.last_frame_image
+                ),
+                "reference_images": references or None,
+                "negative_prompt": body.negative_prompt,
+                "person_generation": body.person_generation,
+                "generate_audio": body.generate_audio,
+                "enhance_prompt": body.enhance_prompt,
+                "compression_quality": body.compression_quality,
+            },
+        )
+    except MediaOptionError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     record = JobRecord(
-        job_id=new_id(), status="queued", engine=body.engine, model=body.model
+        job_id=new_id(),
+        status="queued",
+        engine=body.engine,
+        model=body.model,
+        request_id=current_request_id(),
     )
     await run_in_threadpool(partial(write_job, caller, record))
 
@@ -2653,6 +3042,7 @@ def _voice_info(voice: Any) -> VoiceInfo:
 
 def _voice_capabilities(capabilities: Any) -> VoiceCapabilities:
     """Convert a library voice capabilities object into the response model."""
+    formats: Any = getattr(capabilities, "supported_audio_formats", None)
     return VoiceCapabilities(
         supports_ssml=getattr(capabilities, "supports_ssml", None),
         supports_streaming=getattr(capabilities, "supports_streaming", None),
@@ -2665,7 +3055,32 @@ def _voice_capabilities(capabilities: Any) -> VoiceCapabilities:
         ),
         min_speaking_rate=getattr(capabilities, "min_speaking_rate", None),
         max_speaking_rate=getattr(capabilities, "max_speaking_rate", None),
+        supported_languages=_listed(capabilities, "supported_languages"),
+        supported_locales=_listed(capabilities, "supported_locales"),
+        supported_audio_formats=(
+            [_audio_format_info(audio_format) for audio_format in formats]
+            if isinstance(formats, list)
+            else None
+        ),
+        supports_custom_voice=getattr(capabilities, "supports_custom_voice", None),
+        supports_prosody_settings=getattr(
+            capabilities, "supports_prosody_settings", None
+        ),
+        supports_viseme_events=getattr(capabilities, "supports_viseme_events", None),
+        supports_batch_synthesis=getattr(
+            capabilities, "supports_batch_synthesis", None
+        ),
+        supports_pronunciation_lexicon=getattr(
+            capabilities, "supports_pronunciation_lexicon", None
+        ),
+        supports_audio_profiles=getattr(capabilities, "supports_audio_profiles", None),
     )
+
+
+def _listed(capabilities: Any, name: str) -> list[str] | None:
+    """A list of codes the engine gives; None when it gives no list."""
+    values: Any = getattr(capabilities, name, None)
+    return [str(value) for value in values] if isinstance(values, list) else None
 
 
 def _voice_model_info(model: Any) -> VoiceModelInfo:
@@ -2708,14 +3123,16 @@ def _speaker(client: Any) -> str:
     return f"The {engine} speech model {model}"
 
 
-def _default_speech_model(client: Any, scope: ProfileScope | None) -> str | None:
+def _default_speech_model(
+    client: Any, scope: ProfileScope | None, engine: str | None = None
+) -> str | None:
     """The model a speech request that names none gets.
 
     That is `voice.model` or the engine's default, which only the default
     client knows. When it cannot be built, the engine's flagged default.
     """
     try:
-        return _speech_model_name(get_voice_client(None, scope=scope))
+        return _speech_model_name(get_voice_client(None, engine=engine, scope=scope))
     except Exception:  # noqa: BLE001 - the catalog of a named model still answers
         for model in getattr(client, "list_models_capabilities", None) or []:
             if getattr(model, "is_default", False):
@@ -2723,14 +3140,16 @@ def _default_speech_model(client: Any, scope: ProfileScope | None) -> str | None
         return None
 
 
-def _voice_client(model: str | None, scope: ProfileScope | None) -> Any:
+def _voice_client(
+    model: str | None, scope: ProfileScope | None, engine: str | None = None
+) -> Any:
     """The pooled voice client for a model, with a denied model refused as 403.
 
     Raises:
         HTTPException: 403 when the allow/deny lists refuse the model.
     """
     try:
-        return get_voice_client(model, scope=scope)
+        return get_voice_client(model, engine=engine, scope=scope)
     except Exception as error:
         denied: Any = model_denial(error)
         if denied is None:
@@ -2831,6 +3250,7 @@ async def voices(
     http_request: Request,
     locale: str | None = None,
     model: Annotated[str | None, Query(max_length=200)] = None,
+    engine: Annotated[str | None, Query(max_length=64)] = None,
 ) -> VoiceCatalogResponse:
     """List the voices, models and formats available, with capabilities.
 
@@ -2840,13 +3260,18 @@ async def voices(
             while reporting the true total.
         model: Describe this speech model rather than the default; one of
             the response's `models`. Its capabilities become `capabilities`.
+        engine: Describe this voice engine rather than the deployment's.
 
     Returns:
         VoiceCatalogResponse: Voices, models, formats, capabilities, and
             defaults.
     """
-    scope: ProfileScope | None = await _profile_scope(http_request, None, "voice")
-    client = _voice_client(model, scope)
+    scope: ProfileScope | None = await _profile_scope(
+        http_request, engine, "voice", model=model
+    )
+    # A client for an engine not used yet is built here, and building one
+    # can call the provider.
+    client = await run_in_threadpool(_voice_client, model, scope, engine)
 
     if locale:
         available: list[Any] = await run_in_threadpool(
@@ -2857,7 +3282,9 @@ async def voices(
 
     models: list[Any] = list(getattr(client, "list_models_capabilities", None) or [])
     default_model: str | None = (
-        _default_speech_model(client, scope) if model else _speech_model_name(client)
+        await run_in_threadpool(_default_speech_model, client, scope, engine)
+        if model
+        else _speech_model_name(client)
     )
     return VoiceCatalogResponse(
         engine=str(getattr(client, "engine", "")),
@@ -2979,15 +3406,19 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
     Returns:
         SpeechResponse: A reference to the stored clip.
     """
-    apply_request_tags(request.tags)
+    apply_request_tags(request.tags, request.purpose)
     # The library refuses blank text with a plain ValueError, which would
     # reach the caller as a 500.
     if not request.text.strip():
         raise HTTPException(
             status_code=400, detail="text is blank: there is nothing to speak."
         )
-    scope: ProfileScope | None = await _profile_scope(http_request, None, "voice")
-    client = _voice_client(request.model, scope)
+    scope: ProfileScope | None = await _profile_scope(
+        http_request, request.engine, "voice", model=request.model
+    )
+    client = await run_in_threadpool(
+        _voice_client, request.model, scope, request.engine
+    )
     capabilities: Any = _speech_capabilities(client)
     speaker: str = _speaker(client)
 
@@ -3037,34 +3468,44 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
         http_request, len(request.text) + len(request.emotion_prompt or "")
     ):
         # Synthesis blocks and is the slow part, so it runs on a worker thread.
-        if request.emotion_prompt:
-            audio: bytes = await run_in_threadpool(
-                in_own_tmp,
-                partial(
-                    client.text_to_voice_with_emotion_prompt,
-                    emotion_prompt=request.emotion_prompt,
-                    text_to_convert=request.text,
-                    voice=voice,
-                    audio_format=audio_format,
-                    speaking_rate=request.speaking_rate,
-                ),
-            )
-        else:
-            # Keyword-only: the concrete providers narrow the base signature and
-            # accept nothing positionally.
-            # pydub's temporary files go in a directory removed with the call
-            # (speech_tmp.py).
-            audio = await run_in_threadpool(
-                in_own_tmp,
-                partial(
-                    client.text_to_voice,
-                    text_to_convert=request.text,
-                    voice=voice,
-                    audio_format=audio_format,
-                    speaking_rate=request.speaking_rate,
-                    use_ssml=request.use_ssml,
-                ),
-            )
+        # The library's voice clients open no request of their own, so a call
+        # made outside one is on no record and in no rollup. This opens it.
+        # A library that opens one later joins this one.
+        with (
+            collected_records() as collected,
+            request_cost_scope("text_to_voice") as spoken,
+        ):
+            if request.emotion_prompt:
+                audio: bytes = await run_in_threadpool(
+                    in_own_tmp,
+                    partial(
+                        client.text_to_voice_with_emotion_prompt,
+                        emotion_prompt=request.emotion_prompt,
+                        text_to_convert=request.text,
+                        voice=voice,
+                        audio_format=audio_format,
+                        speaking_rate=request.speaking_rate,
+                    ),
+                )
+            else:
+                # Keyword-only: the concrete providers narrow the base
+                # signature and accept nothing positionally.
+                # pydub's temporary files go in a directory removed with the
+                # call (speech_tmp.py).
+                audio = await run_in_threadpool(
+                    in_own_tmp,
+                    partial(
+                        client.text_to_voice,
+                        text_to_convert=request.text,
+                        voice=voice,
+                        audio_format=audio_format,
+                        speaking_rate=request.speaking_rate,
+                        use_ssml=request.use_ssml,
+                    ),
+                )
+            if audio:
+                # Unmarked, the library counts what it cost as wasted.
+                spoken.mark_served()
 
         if not audio:
             raise HTTPException(
@@ -3111,6 +3552,7 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
         voice_id=getattr(voice, "voice_id", None),
         audio_format=getattr(audio_format, "key", None),
         duration_seconds=duration,
+        **media_outcome_fields(collected),
     )
 
 
@@ -3236,7 +3678,7 @@ async def transcriptions(
         HTTPException: 400 for bad audio, an unknown engine, or a profile with
             no key for any engine; 502 when every engine failed.
     """
-    apply_request_tags(request.tags)
+    apply_request_tags(request.tags, request.purpose)
     scope: ProfileScope | None = await _profile_scope(http_request, None, "voice")
     engines: list[str] = _transcription_engines(scope, request.engines)
     if not engines:
@@ -3253,17 +3695,48 @@ async def transcriptions(
         raise HTTPException(
             status_code=400, detail=f"audio_base64 is not valid base64: {error}"
         ) from error
+    models: dict[str, str] = {
+        engine.strip().lower(): model
+        for engine, model in (request.models or {}).items()
+    }
+    unused: list[str] = sorted(set(models) - set(engines))
+    if unused:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"models names {', '.join(unused)}, which this request does "
+                f"not try. It tries: {', '.join(engines)}."
+            ),
+        )
     candidates: list[AISpeechToTextCandidate] = [
         AISpeechToTextCandidate(
             engine=engine,
+            model=models.get(engine),
             api_key=_profile_key(scope, engine) if scope is not None else None,
         )
         for engine in engines
     ]
+    fallback: dict[str, Any] = (
+        {}
+        if request.fallback_reasons is None
+        else {
+            "fallback_reasons": frozenset(
+                AiFallbackReason(reason) for reason in request.fallback_reasons
+            )
+        }
+    )
     try:
-        result: AISpeechToTextResult = await aspeech_to_text_with_fallback(
-            audio, request.mime_type, candidates, language=request.language
-        )
+        # The library meters no transcription, so nothing is collected today
+        # and the answer's cost and record are null. This reads them as soon
+        # as it does.
+        with collected_records() as collected:
+            result: AISpeechToTextResult = await aspeech_to_text_with_fallback(
+                audio,
+                request.mime_type,
+                candidates,
+                language=request.language,
+                **fallback,
+            )
     except AiSpeechToTextInputError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     except AiSpeechToTextFallbackError as error:
@@ -3279,4 +3752,5 @@ async def transcriptions(
         input_tokens=result.input_tokens,
         output_tokens=result.output_tokens,
         attempts=[_public_attempt(attempt) for attempt in result.attempts],
+        **media_outcome_fields(collected),
     )

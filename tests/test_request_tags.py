@@ -60,6 +60,8 @@ BODIES: dict[str, dict[str, Any]] = {
     },
     "/v1/embeddings": {"engine": "openai", "inputs": ["hi"]},
     "/v1/tokens/count": {"engine": "claude", "prompt": "hi"},
+    "/v1/embeddings/multimodal": {"engine": "google-gemini", "text": "hi"},
+    "/v1/route/preview": {"engine": "claude", "prompt": "hi"},
     "/v1/batches": {
         "engine": "claude",
         "requests": [{"custom_id": "a", "prompt": "hi"}],
@@ -69,6 +71,12 @@ BODIES: dict[str, dict[str, Any]] = {
     "/v1/speech": {"text": "hi"},
     "/v1/transcriptions": {"audio_base64": "AAAA", "mime_type": "audio/wav"},
     "/v1/route": {"router": {}, "prompt": "hi"},
+    "/v1/classify/choice": {
+        "text": "hi",
+        "choices": [{"value": "a"}, {"value": "b"}],
+    },
+    "/v1/classify/predicate": {"text": "hi", "instructions": "Is it a greeting?"},
+    "/v1/classify/score": {"text": "hi", "levels": [{"label": "a"}, {"label": "b"}]},
 }
 
 TURN: AITurnResult = AITurnResult(

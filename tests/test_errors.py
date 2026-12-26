@@ -243,6 +243,7 @@ def test_error_body_shape_is_uniform(client: TestClient) -> None:
         assert set(body) == {
             "error",
             "detail",
+            "request_id",
             "engine",
             "provider_status",
             "fallback_reason",
@@ -323,6 +324,7 @@ class TestErrorEnvelope:
         assert set(body) == {
             "error",
             "detail",
+            "request_id",
             "engine",
             "provider_status",
             "fallback_reason",

@@ -16,6 +16,7 @@ the library and the version, so the command stays that way too.
 
 import sys
 from functools import lru_cache
+from typing import Any
 
 from ai_api_unified import AIModelCatalog, get_model_catalog
 from pydantic import Field
@@ -59,6 +60,18 @@ def catalog_json() -> str:
     return CatalogResponse(
         service_version=service_version, **dict(get_model_catalog())
     ).model_dump_json()
+
+
+@lru_cache(maxsize=1)
+def described_models() -> dict[tuple[str, str], Any]:
+    """The catalog's models by (provider, model), for their descriptions.
+
+    `GET /v1/models` reads its descriptions here, so the two routes cannot
+    say different things about one model.
+    """
+    return {
+        (entry.provider, entry.model): entry for entry in get_model_catalog().models
+    }
 
 
 def main() -> int:

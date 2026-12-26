@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import pytest
 from ai_api_unified import (
+    AiFallbackReason,
     AISpeechToTextAttempt,
     AiSpeechToTextFallbackError,
     AiSpeechToTextInputError,
@@ -117,6 +118,56 @@ def test_the_requested_order_is_kept(client: TestClient) -> None:
         )
     assert response.status_code == 200, response.text
     assert seen["engines"] == ["google", "openai"]
+
+
+def test_each_engine_takes_its_own_model(client: TestClient) -> None:
+    seen: dict[str, Any] = {}
+
+    async def transcribe(audio: bytes, mime: str, candidates: Any, **kw: Any):
+        seen["candidates"] = [(c.engine, c.model) for c in candidates]
+        seen["options"] = kw
+        return AISpeechToTextResult(text="x", engine="openai", model="gpt-transcribe")
+
+    with patch(PATCH_TARGET, side_effect=transcribe):
+        response = client.post(
+            "/v1/transcriptions", json=_body(models={"OpenAI": "gpt-transcribe"})
+        )
+    assert response.status_code == 200, response.text
+    assert seen["candidates"] == [("openai", "gpt-transcribe"), ("google", None)]
+    # With none named, the library's own fallback reasons apply.
+    assert "fallback_reasons" not in seen["options"]
+
+
+def test_a_model_for_an_engine_not_tried_is_refused(client: TestClient) -> None:
+    with patch(PATCH_TARGET) as transcribe:
+        response = client.post(
+            "/v1/transcriptions",
+            json=_body(engines=["openai"], models={"google": "gemini-4-neon"}),
+        )
+    assert response.status_code == 400
+    assert "does not try" in response.json()["detail"]
+    transcribe.assert_not_called()
+
+
+def test_the_request_says_which_failures_move_on(client: TestClient) -> None:
+    seen: dict[str, Any] = {}
+
+    async def transcribe(audio: bytes, mime: str, candidates: Any, **kw: Any):
+        seen.update(kw)
+        return AISpeechToTextResult(text="x", engine="openai", model="m")
+
+    with patch(PATCH_TARGET, side_effect=transcribe):
+        response = client.post(
+            "/v1/transcriptions", json=_body(fallback_reasons=["timeout"])
+        )
+    assert response.status_code == 200, response.text
+    assert seen["fallback_reasons"] == frozenset({AiFallbackReason.TIMEOUT})
+    assert (
+        client.post(
+            "/v1/transcriptions", json=_body(fallback_reasons=["boredom"])
+        ).status_code
+        == 422
+    )
 
 
 @pytest.mark.parametrize(

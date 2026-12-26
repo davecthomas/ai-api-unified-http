@@ -33,6 +33,8 @@ import ai_api_unified.middleware as library_middleware
 from ai_api_unified.middleware import get_observability_context
 from ai_api_unified.middleware.observability_runtime import push_observability_tags
 
+from .request_record import caller_is_application
+
 # The library release that checks caller tags. On an earlier one, a request
 # with tags is refused and a request without them is served as before.
 TAGS_LIBRARY_VERSION: Final[str] = "4.11.0"
@@ -53,6 +55,9 @@ SERVICE_TAG_KEYS: Final[frozenset[str]] = frozenset(
         "purpose",
     }
 )
+
+# The tag the library's per-call purpose hint sets.
+PURPOSE_TAG: Final[str] = "purpose"
 
 logger: Final[logging.Logger] = logging.getLogger(__name__)
 
@@ -121,8 +126,10 @@ def checked_tags(tags: Mapping[str, Any] | None) -> dict[str, str]:
         raise InvalidTagsError(str(error), error.key) from error
 
 
-def apply_request_tags(tags: Mapping[str, Any] | None) -> dict[str, str]:
-    """Check a request's tags and add them to the rest of its events.
+def apply_request_tags(
+    tags: Mapping[str, Any] | None, purpose: str | None = None
+) -> dict[str, str]:
+    """Check a request's tags and purpose and add them to the rest of its events.
 
     Call before anything that can spend, so a bad tag costs nothing. The
     tags stay on the request's context until the request ends; see the
@@ -130,17 +137,73 @@ def apply_request_tags(tags: Mapping[str, Any] | None) -> dict[str, str]:
 
     Args:
         tags: The client's tags, or None.
+        purpose: The request's `purpose`, or None. See `checked_purpose`.
 
     Returns:
-        dict[str, str]: The tags added. Empty for none.
+        dict[str, str]: The tags added, the purpose not among them. Empty
+            for none.
 
     Raises:
-        InvalidTagsError: A tag broke a rule, or the library predates tags.
+        InvalidTagsError: A tag or the purpose broke a rule, or the library
+            predates tags.
     """
     checked: dict[str, str] = checked_tags(tags)
+    stated: str | None = checked_purpose(purpose)
     if checked:
         push_observability_tags(checked)
+    if stated is not None:
+        push_observability_tags({PURPOSE_TAG: stated})
     return checked
+
+
+def checked_purpose(purpose: str | None) -> str | None:
+    """Check a request's `purpose`, the library's per-call purpose hint.
+
+    The library takes the hint as a provider option and puts it on the
+    call's events as the `purpose` tag, which the cost events carry as a
+    top-level `purpose` field. Not every call takes provider options
+    (embeddings, images and speech do not), so the service sets the same
+    tag itself, before the call, on every route.
+
+    `purpose` is attribution: it says what spend was for. So only a caller
+    with a service API key may state it. A run grant key and a user token
+    are refused, as a `tags` entry named `purpose` is.
+
+    Args:
+        purpose: The stated purpose, or None.
+
+    Returns:
+        str | None: The purpose as the events carry it; None for none.
+
+    Raises:
+        InvalidTagsError: The caller may not state one, or it breaks the
+            rule for a tag's value.
+    """
+    if purpose is None:
+        return None
+    if not caller_is_application():
+        raise InvalidTagsError(
+            "purpose says what spend was for, so only a service API key may "
+            "set it; a run grant key or a user token may not.",
+            PURPOSE_TAG,
+        )
+    if not tags_supported():
+        raise InvalidTagsError(
+            f"purpose cannot be used on this service yet: it needs "
+            f"ai-api-unified {TAGS_LIBRARY_VERSION}, and it runs "
+            f"{ai_api_unified.__version__}."
+        )
+    try:
+        # A purpose is a tag's value, so the library's rule for one applies.
+        # It is checked under a stand-in name: `purpose` itself is reserved.
+        checked: Mapping[str, str] = library_middleware.validate_observability_tags(
+            {"stated_purpose": purpose}
+        )
+    except library_middleware.AiObservabilityTagError as error:
+        raise InvalidTagsError(
+            str(error).replace("stated_purpose", PURPOSE_TAG), PURPOSE_TAG
+        ) from error
+    return checked["stated_purpose"]
 
 
 def apply_metadata_tags(metadata: Any) -> dict[str, str]:

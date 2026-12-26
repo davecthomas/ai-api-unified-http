@@ -71,12 +71,26 @@ CAPABILITY_ROUTES: Final[dict[str, frozenset[tuple[str, str]]]] = {
             ("POST", "/v1/structured"),
             ("POST", "/v1/conversations/turn"),
             ("POST", "/v1/tokens/count"),
+            ("POST", "/v1/route/preview"),
             ("POST", "/openai/v1/chat/completions"),
             ("POST", "/openai/v1/responses"),
         }
     ),
     "embeddings": frozenset(
-        {("POST", "/v1/embeddings"), ("POST", "/openai/v1/embeddings")}
+        {
+            ("POST", "/v1/embeddings"),
+            ("GET", "/v1/embeddings/capabilities"),
+            ("POST", "/v1/embeddings/multimodal"),
+            ("POST", "/openai/v1/embeddings"),
+        }
+    ),
+    "classification": frozenset(
+        {
+            ("POST", "/v1/classify/choice"),
+            ("POST", "/v1/classify/predicate"),
+            ("POST", "/v1/classify/score"),
+            ("GET", "/v1/classify/capabilities"),
+        }
     ),
     "images": frozenset({("POST", "/v1/images"), ("GET", "/v1/artifacts/")}),
     "videos": frozenset(

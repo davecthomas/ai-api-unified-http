@@ -97,6 +97,12 @@ PROFILE_PATHS: Final[frozenset[str]] = frozenset(
         "/v1/structured",
         "/v1/conversations/turn",
         "/v1/embeddings",
+        "/v1/embeddings/capabilities",
+        "/v1/embeddings/multimodal",
+        "/v1/classify/choice",
+        "/v1/classify/predicate",
+        "/v1/classify/score",
+        "/v1/classify/capabilities",
         "/v1/tokens/count",
         "/v1/images",
         "/v1/videos",
@@ -107,6 +113,7 @@ PROFILE_PATHS: Final[frozenset[str]] = frozenset(
         "/v1/speech-to-speech",
         "/v1/speech-to-speech/capabilities",
         "/v1/route",
+        "/v1/route/preview",
         "/openai/v1/chat/completions",
         "/openai/v1/responses",
         "/openai/v1/embeddings",
@@ -116,6 +123,7 @@ PROFILE_PATHS: Final[frozenset[str]] = frozenset(
 # The models document section that names each capability's engine.
 _CAPABILITY_SECTIONS: Final[dict[str, str]] = {
     "embeddings": "embeddings",
+    "classification": "classifier",
     "images": "images",
     "videos": "videos",
     "voice": "voice",
