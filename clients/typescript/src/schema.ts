@@ -2063,6 +2063,16 @@ export interface components {
              */
             confidence?: number | null;
             /**
+             * Config Id
+             * @description A hash of the configuration that built the client which answered: its engine, model, fallback chain and router. Two answers with one `config_id` were served under the same setup.
+             */
+            config_id?: string | null;
+            /**
+             * Config Version
+             * @description The `config_version` label of the deployment's models document.
+             */
+            config_version?: string | null;
+            /**
              * Engine
              * @description The engine that served the call.
              */
@@ -2533,6 +2543,16 @@ export interface components {
              */
             calls?: components["schemas"]["RequestCall"][];
             /**
+             * Config Id
+             * @description A hash of the configuration that built the client which answered: its engine, model, fallback chain and router. Two answers with one `config_id` were served under the same setup.
+             */
+            config_id?: string | null;
+            /**
+             * Config Version
+             * @description The `config_version` label of the deployment's models document.
+             */
+            config_version?: string | null;
+            /**
              * Engine
              * @description Engine that served the request.
              */
@@ -2810,6 +2830,16 @@ export interface components {
              * @description Every provider call the request made, in order. Empty on a cache hit, which made none.
              */
             calls?: components["schemas"]["RequestCall"][];
+            /**
+             * Config Id
+             * @description A hash of the configuration that built the client which answered: its engine, model, fallback chain and router. Two answers with one `config_id` were served under the same setup.
+             */
+            config_id?: string | null;
+            /**
+             * Config Version
+             * @description The `config_version` label of the deployment's models document.
+             */
+            config_version?: string | null;
             /**
              * Conversation Token
              * @description Opaque. Echo back verbatim as previous_turn_token on the next turn. Never parse it; the encoding is an implementation detail that changes between service versions.
@@ -3132,6 +3162,16 @@ export interface components {
              */
             calls?: components["schemas"]["RequestCall"][];
             /**
+             * Config Id
+             * @description A hash of the configuration that built the client which answered: its engine, model, fallback chain and router. Two answers with one `config_id` were served under the same setup.
+             */
+            config_id?: string | null;
+            /**
+             * Config Version
+             * @description The `config_version` label of the deployment's models document.
+             */
+            config_version?: string | null;
+            /**
              * Dimensions
              * @description Length of each vector, when any were returned.
              */
@@ -3401,6 +3441,16 @@ export interface components {
              * @description Every provider call the request made, in order. Empty on a cache hit, which made none.
              */
             calls?: components["schemas"]["RequestCall"][];
+            /**
+             * Config Id
+             * @description A hash of the configuration that built the client which answered: its engine, model, fallback chain and router. Two answers with one `config_id` were served under the same setup.
+             */
+            config_id?: string | null;
+            /**
+             * Config Version
+             * @description The `config_version` label of the deployment's models document.
+             */
+            config_version?: string | null;
             /** Engine */
             engine?: string | null;
             /**
@@ -3504,6 +3554,16 @@ export interface components {
              * @description Every provider call the request made, in order. Empty on a cache hit, which made none.
              */
             calls?: components["schemas"]["RequestCall"][];
+            /**
+             * Config Id
+             * @description A hash of the configuration that built the client which answered: its engine, model, fallback chain and router. Two answers with one `config_id` were served under the same setup.
+             */
+            config_id?: string | null;
+            /**
+             * Config Version
+             * @description The `config_version` label of the deployment's models document.
+             */
+            config_version?: string | null;
             /** Engine */
             engine?: string | null;
             /** Error */
@@ -3827,15 +3887,27 @@ export interface components {
          *
          *     A request can make several: an attempt that failed, each fallback, the
          *     router's classifier. The fields are the ones in the `calls` list of the
-         *     request's `ai_api_request_cost` event, plus `provider`. A field the
-         *     library adds to that list is served here too.
+         *     request's `ai_api_request_cost` event, plus what that list leaves out of
+         *     the library's record of the call: `provider`, `operation`, `elapsed_ms`,
+         *     `route_method` and `cached_input_tokens`. A field the library adds to
+         *     the event's list is served here too.
          */
         RequestCall: {
+            /**
+             * Cached Input Tokens
+             * @description Input tokens the provider read from its prompt cache.
+             */
+            cached_input_tokens?: number | null;
             /**
              * Call Id
              * @description The id of the call's own `ai_api_call_cost` event.
              */
             call_id: string;
+            /**
+             * Elapsed Ms
+             * @description How long the provider call took.
+             */
+            elapsed_ms?: number | null;
             /**
              * Error Type
              * @description The exception's class name when the call failed. Never its message.
@@ -3850,6 +3922,11 @@ export interface components {
              * @description The model asked for.
              */
             model?: string | null;
+            /**
+             * Operation
+             * @description The library call that made this provider call.
+             */
+            operation?: string | null;
             /**
              * Outcome
              * @description `ok` or `error`.
@@ -3888,6 +3965,11 @@ export interface components {
              * @description `classifier` for the router's classifier call, else `attempt`.
              */
             role: string;
+            /**
+             * Route Method
+             * @description How the router chose the call's tier, on a routed call.
+             */
+            route_method?: string | null;
             /** Route Tier */
             route_tier?: string | null;
             /**
@@ -4030,6 +4112,11 @@ export interface components {
             confidence?: number | null;
             /** Config Id */
             config_id?: string | null;
+            /**
+             * Config Version
+             * @description The `config_version` label of the deployment's models document.
+             */
+            config_version?: string | null;
             /**
              * Estimated Calls
              * @description How many calls were priced from estimated tokens, as a stream closed before the provider reported its usage is.
@@ -4326,6 +4413,16 @@ export interface components {
              * @description Every provider call the request made, in order. Empty on a cache hit, which made none.
              */
             calls?: components["schemas"]["RequestCall"][];
+            /**
+             * Config Id
+             * @description A hash of the configuration that built the client which answered: its engine, model, fallback chain and router. Two answers with one `config_id` were served under the same setup.
+             */
+            config_id?: string | null;
+            /**
+             * Config Version
+             * @description The `config_version` label of the deployment's models document.
+             */
+            config_version?: string | null;
             /**
              * Duration Seconds
              * @description Length of the clip, when the engine can measure it.
@@ -4651,6 +4748,16 @@ export interface components {
              */
             calls?: components["schemas"]["RequestCall"][];
             /**
+             * Config Id
+             * @description A hash of the configuration that built the client which answered: its engine, model, fallback chain and router. Two answers with one `config_id` were served under the same setup.
+             */
+            config_id?: string | null;
+            /**
+             * Config Version
+             * @description The `config_version` label of the deployment's models document.
+             */
+            config_version?: string | null;
+            /**
              * Data
              * @description Parsed object, or null when finish_reason is not 'complete'.
              */
@@ -4835,6 +4942,11 @@ export interface components {
         /** TokenCountRequest */
         TokenCountRequest: {
             /**
+             * Attachments
+             * @description Non-text inputs to count with the prompt, as on /v1/completions.
+             */
+            attachments?: components["schemas"]["Attachment"][] | null;
+            /**
              * Engine
              * @description Completions engine token, e.g. 'openai', 'claude', 'google-gemini'. On completions, structured output, and conversation turns, 'auto' lets the difficulty router pick the model: the router of the request's model profile, else the deployment's. `model` is then ignored. With no router configured, 'auto' runs on the configured default model. The response names the model that answered and the tier it was placed in.
              */
@@ -4852,6 +4964,11 @@ export interface components {
              * @example summarize_ticket
              */
             purpose?: string | null;
+            /**
+             * System Prompt
+             * @description Counted with the prompt. Without one the count includes the library's own default system prompt, as a completion sends it.
+             */
+            system_prompt?: string | null;
             /**
              * Tags
              * @description Your own data about this call, such as your customer, end-user or project ids, added to every log and cost event it emits as `tag_<name>` fields, so you can filter logs and split spend by it. Send opaque ids, never emails or names: values are logged as sent. At most 20 tags; names are 1 to 64 lowercase letters, digits or underscores; values are strings, numbers or booleans, at most 128 characters as text and not blank. Names the service sets itself are refused, so use your own (`customer_project`, not `project`): team, project, run_id, profile_id, credential_ref, tenant, purpose, a run grant's own tags, and the library's RESERVED_OBSERVABILITY_TAG_KEYS (caller_id, session_id, workflow_id, request_id, service, config_id, config_version, config_env, route_id, route_tier, route_method, router_role, candidate_index, model_pin, classifier_role, guardrail_check, guardrail_flags, speech_session_id). A refused tag is a 400 `invalid_tags` whose `tag` names it. Tags are never sent to the provider and are not part of the cache key.
@@ -4984,6 +5101,12 @@ export interface components {
          * @description Mirror of ai_api_unified.AITool — a schema, never executable code.
          */
         ToolSchema: {
+            /**
+             * Defer Loading
+             * @description Keep the tool out of the model's context until the `tool_search` built-in tool loads it, so a long tool list costs few input tokens until a tool is needed. Send `tool_search` in `builtin_tools` with it. An engine with no tool search sends the tool as usual.
+             * @default false
+             */
+            defer_loading: boolean;
             /** Description */
             description: string;
             /** Input Schema */
@@ -5051,6 +5174,11 @@ export interface components {
              */
             engines?: string[] | null;
             /**
+             * Fallback Reasons
+             * @description The failures that move on to the next engine. Omit for the library's: rate_limited, quota_exhausted, unavailable, model_unavailable and auth_rejected. Any other failure is the answer. An empty list tries the first engine only.
+             */
+            fallback_reasons?: ("unavailable" | "rate_limited" | "quota_exhausted" | "model_unavailable" | "auth_rejected" | "timeout" | "invalid_output" | "run_failed")[] | null;
+            /**
              * Language
              * @description Optional language hint, e.g. `en` or `en-US`.
              */
@@ -5060,6 +5188,13 @@ export interface components {
              * @description The recording's type as the browser reports it, e.g. `audio/webm;codecs=opus` or Safari's `audio/mp4`.
              */
             mime_type: string;
+            /**
+             * Models
+             * @description The model each engine transcribes with, by engine token, such as `{"openai": "gpt-transcribe"}`. An engine left out uses its default. Naming an engine that is not tried is a 400.
+             */
+            models?: {
+                [key: string]: string;
+            } | null;
             /**
              * Purpose
              * @description What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.
@@ -5083,9 +5218,9 @@ export interface components {
          * TranscriptionResponse
          * @description The transcript and which engine and model produced it.
          *
-         *     Each engine tried is a provider call under the one `request_id`, so
-         *     `calls` lists the failed attempts too and `usd_total` counts any that
-         *     were billed.
+         *     The library does not meter transcription, so `calls`, `usd_cost` and
+         *     `usd_total` are null: the cost is unknown, not zero. `attempts` lists
+         *     the engines that failed first.
          */
         TranscriptionResponse: {
             /** Attempts */
@@ -5107,6 +5242,16 @@ export interface components {
              * @description Every provider call the request made, in order. Empty on a cache hit, which made none.
              */
             calls?: components["schemas"]["RequestCall"][];
+            /**
+             * Config Id
+             * @description A hash of the configuration that built the client which answered: its engine, model, fallback chain and router. Two answers with one `config_id` were served under the same setup.
+             */
+            config_id?: string | null;
+            /**
+             * Config Version
+             * @description The `config_version` label of the deployment's models document.
+             */
+            config_version?: string | null;
             /** Engine */
             engine: string;
             /**
@@ -5331,14 +5476,41 @@ export interface components {
             max_speaking_rate?: number | null;
             /** Min Speaking Rate */
             min_speaking_rate?: number | null;
+            /**
+             * Supported Audio Formats
+             * @description Audio formats the engine can return.
+             */
+            supported_audio_formats?: components["schemas"]["AudioFormatInfo"][] | null;
+            /**
+             * Supported Languages
+             * @description Language codes the engine speaks, when it lists them.
+             */
+            supported_languages?: string[] | null;
+            /**
+             * Supported Locales
+             * @description Locales the engine speaks, when it lists them.
+             */
+            supported_locales?: string[] | null;
+            /** Supports Audio Profiles */
+            supports_audio_profiles?: boolean | null;
+            /** Supports Batch Synthesis */
+            supports_batch_synthesis?: boolean | null;
+            /** Supports Custom Voice */
+            supports_custom_voice?: boolean | null;
             /** Supports Emotion Control */
             supports_emotion_control?: boolean | null;
+            /** Supports Pronunciation Lexicon */
+            supports_pronunciation_lexicon?: boolean | null;
+            /** Supports Prosody Settings */
+            supports_prosody_settings?: boolean | null;
             /** Supports Speech To Text */
             supports_speech_to_text?: boolean | null;
             /** Supports Ssml */
             supports_ssml?: boolean | null;
             /** Supports Streaming */
             supports_streaming?: boolean | null;
+            /** Supports Viseme Events */
+            supports_viseme_events?: boolean | null;
             /** Supports Word Timestamps */
             supports_word_timestamps?: boolean | null;
         };

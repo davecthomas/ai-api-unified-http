@@ -18,6 +18,7 @@ provider.
 """
 
 import json
+import logging
 import re
 import uuid
 from datetime import UTC, datetime
@@ -33,6 +34,7 @@ from ai_api_unified import (
     AIPromptResult,
     AiProviderRequestError,
     AIRequestCostReport,
+    AISpeechToTextResult,
     AIThinkingLevel,
     AITokenUsage,
     AITurnResult,
@@ -43,12 +45,15 @@ from ai_api_unified.middleware.request_cost import (
     AIRequestCostLineItem,
     request_cost_scope,
 )
+from ai_api_unified.speech_to_speech.ai_speech_to_speech_base import AISpeechUsage
 from ai_api_unified.thinking import AIThinkingResolution
+from ai_api_unified.voice import ai_speech_to_text
+from ai_api_unified.voice.ai_voice_openai import AIVoiceOpenAI
 from fastapi.testclient import TestClient
 from video_fake import properties as video_properties
 from video_fake import video_client
 
-from ai_api_unified_http import artifacts, openai_compat, request_record
+from ai_api_unified_http import artifacts, cost, openai_compat, request_record
 from ai_api_unified_http.app import create_app
 from ai_api_unified_http.auth import AUTH_DISABLED_ENV
 from ai_api_unified_http.request_record import (
@@ -359,6 +364,47 @@ class TestCompletionAnswers:
             body["estimated_calls"],
         ) == (2, 1, 0, 1)
 
+    def test_each_call_has_what_the_cost_event_leaves_out(
+        self, client: TestClient
+    ) -> None:
+        item = AIRequestCostLineItem(
+            call_id="c1",
+            provider="anthropic",
+            provider_engine="claude",
+            model="claude-sonnet-5-6",
+            operation="send_conversation",
+            elapsed_ms=812.5,
+            route_method="classifier",
+            cached_input_tokens=1200,
+            usd_cost=Decimal("0.0038"),
+            served=True,
+        )
+        report = _report(calls=[item])
+        [call] = self._post(client, AIPromptResult(text="x", cost=report)).json()[
+            "calls"
+        ]
+        assert call["operation"] == "send_conversation"
+        assert call["elapsed_ms"] == 812.5
+        assert call["route_method"] == "classifier"
+        assert call["cached_input_tokens"] == 1200
+        # What the event's compact form has is all still there.
+        assert set(item.to_event_fields()) <= set(call)
+
+    def test_the_answer_says_which_configuration_served_it(
+        self, client: TestClient
+    ) -> None:
+        report = _report(tags={"config_id": "cfg-9f2", "config_version": "2026-12"})
+        body: dict[str, Any] = self._post(
+            client, AIPromptResult(text="x", cost=report)
+        ).json()
+        assert (body["config_id"], body["config_version"]) == ("cfg-9f2", "2026-12")
+        # A caller's own labels are in the same place and are not repeated.
+        labeled = _report(tags={"config_id": "cfg-9f2", "customer_id": "c-42"})
+        assert (
+            "c-42"
+            not in self._post(client, AIPromptResult(text="x", cost=labeled)).text
+        )
+
     def test_an_unpriced_call_leaves_the_amounts_null(self, client: TestClient) -> None:
         body: dict[str, Any] = self._post(
             client, AIPromptResult(text="four", cost=_report(unpriced_calls=1))
@@ -569,6 +615,132 @@ class TestMediaAnswers:
 
 
 # --- Video jobs -------------------------------------------------------------------
+
+
+class TestVoiceAnswers:
+    """The library's own voice code, with only the provider's SDK replaced.
+
+    A mock client would answer whatever the test told it to, and would pass
+    whether or not the library writes a record for the call.
+    """
+
+    @pytest.fixture
+    def voice(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> Any:
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")
+        monkeypatch.setenv(artifacts.ARTIFACT_DIR_ENV, str(tmp_path / "artifacts"))
+        monkeypatch.setattr(
+            AIVoiceOpenAI, "_synthesize_audio_bytes", lambda self, **_: b"mp3-bytes"
+        )
+        monkeypatch.setattr(
+            AIVoiceOpenAI, "get_audio_duration", lambda self, *_, **__: 1.0
+        )
+        voice = AIVoiceOpenAI(engine="openai", model_name="tts-1-hd")
+        with patch(
+            "ai_api_unified_http.routes_v1.get_voice_client", return_value=voice
+        ):
+            yield voice
+
+    def test_a_synthesis_is_on_the_requests_record(
+        self, client: TestClient, voice: Any
+    ) -> None:
+        response = client.post(
+            "/v1/speech", json={"text": "hello"}, headers={REQUEST_ID_HEADER: "say-1"}
+        )
+        assert response.status_code == 200, response.text
+        body: dict[str, Any] = response.json()
+        assert body["request_id"] == "say-1"
+        assert body["request_operation"] == "text_to_voice"
+        [call] = body["calls"]
+        assert (call["model"], call["served"]) == ("tts-1-hd", True)
+        # This model reports nothing to price: unknown, and never zero.
+        assert body["usd_cost"] is None
+        assert body["usd_total"] is None
+
+    def test_a_realtime_models_clip_has_its_cost_and_is_not_waste(
+        self, client: TestClient, voice: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def read(self: Any, *, list_usage: list[Any], **_: Any) -> bytes:
+            list_usage.append(
+                AISpeechUsage(
+                    input_text_tokens=12,
+                    output_speech_tokens=90,
+                    usd_cost=Decimal("0.0018"),
+                )
+            )
+            return b"mp3-bytes"
+
+        monkeypatch.setattr(AIVoiceOpenAI, "_read_with_realtime", read)
+        realtime = AIVoiceOpenAI(engine="openai", model_name="gpt-realtime-2.1-mini")
+        with patch(
+            "ai_api_unified_http.routes_v1.get_voice_client", return_value=realtime
+        ):
+            body: dict[str, Any] = client.post(
+                "/v1/speech", json={"text": "hello"}
+            ).json()
+        assert Decimal(body["usd_cost"]) == Decimal("0.0018")
+        assert Decimal(body["usd_total"]) == Decimal("0.0018")
+        # An answer the library was not told was returned counts as waste.
+        assert Decimal(body["usd_wasted"]) == 0
+        [call] = body["calls"]
+        assert (call["input_tokens"], call["output_tokens"]) == (12, 90)
+        assert call["served"] is True
+
+    def test_a_synthesis_is_in_the_cost_file_under_the_id(
+        self, client: TestClient, voice: Any
+    ) -> None:
+        rows: list[dict[str, Any]] = []
+
+        class Sink(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                rows.append(cost._structured_fields(record))
+
+        topic = logging.getLogger(cost.DEFAULT_COST_TOPIC)
+        sink = Sink()
+        level: int = topic.level
+        topic.addHandler(sink)
+        topic.setLevel(logging.INFO)
+        try:
+            client.post(
+                "/v1/speech",
+                json={"text": "hello"},
+                headers={REQUEST_ID_HEADER: "say-2"},
+            )
+        finally:
+            topic.removeHandler(sink)
+            topic.setLevel(level)
+        [row] = [row for row in rows if row.get("event") == "ai_api_request_cost"]
+        assert row["request_id"] == "say-2"
+        assert row["operation"] == "text_to_voice"
+
+    def test_a_transcription_has_an_id_and_no_record(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The library does not meter speech to text. When it does, this
+        # fails: the answer will carry the record with no change to the
+        # route, and the README's account of it needs changing.
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")
+        transcript = AISpeechToTextResult(
+            text="hi", engine="openai", model="gpt-transcribe", input_tokens=10
+        )
+        with patch.object(
+            ai_speech_to_text, "_openai_transcribe", return_value=transcript
+        ):
+            response = client.post(
+                "/v1/transcriptions",
+                json={
+                    "audio_base64": "GkXfo3dlYm0=",
+                    "mime_type": "audio/webm",
+                    "engines": ["openai"],
+                },
+                headers={REQUEST_ID_HEADER: "hear-1"},
+            )
+        assert response.status_code == 200, response.text
+        body: dict[str, Any] = response.json()
+        assert body["request_id"] == "hear-1"
+        assert body["input_tokens"] == 10
+        assert body["usd_cost"] is None
+        assert body["usd_total"] is None
+        assert not body["calls"]
 
 
 class TestVideoJobs:

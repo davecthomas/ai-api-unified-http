@@ -385,6 +385,8 @@ class TestOutcomeFields:
             "failed_calls": None,
             "unpriced_calls": None,
             "estimated_calls": None,
+            "config_id": None,
+            "config_version": None,
         }
 
     def test_an_unpriced_call_leaves_the_total_null(self) -> None:

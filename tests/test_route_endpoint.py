@@ -143,6 +143,7 @@ def test_a_profile_call_classifies_on_the_profiles_keys(issuer: TestClient) -> N
             "failed_calls",
             "unpriced_calls",
             "estimated_calls",
+            "config_version",
         )
     } == {
         "provider": None,
@@ -158,6 +159,7 @@ def test_a_profile_call_classifies_on_the_profiles_keys(issuer: TestClient) -> N
         "failed_calls": None,
         "unpriced_calls": None,
         "estimated_calls": None,
+        "config_version": None,
     }
     assert body == {
         "tier": "complex",

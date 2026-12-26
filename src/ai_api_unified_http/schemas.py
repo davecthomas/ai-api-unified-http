@@ -672,8 +672,10 @@ class RequestCall(BaseModel):
 
     A request can make several: an attempt that failed, each fallback, the
     router's classifier. The fields are the ones in the `calls` list of the
-    request's `ai_api_request_cost` event, plus `provider`. A field the
-    library adds to that list is served here too.
+    request's `ai_api_request_cost` event, plus what that list leaves out of
+    the library's record of the call: `provider`, `operation`, `elapsed_ms`,
+    `route_method` and `cached_input_tokens`. A field the library adds to
+    the event's list is served here too.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -703,7 +705,18 @@ class RequestCall(BaseModel):
             "the call failed."
         ),
     )
+    operation: str | None = Field(
+        default=None,
+        description="The library call that made this provider call.",
+    )
+    elapsed_ms: float | None = Field(
+        default=None, description="How long the provider call took."
+    )
     route_tier: str | None = None
+    route_method: str | None = Field(
+        default=None,
+        description="How the router chose the call's tier, on a routed call.",
+    )
     outcome: str = Field(description="`ok` or `error`.")
     error_type: str | None = Field(
         default=None,
@@ -711,6 +724,10 @@ class RequestCall(BaseModel):
     )
     fallback_reason: str | None = None
     input_tokens: int | None = None
+    cached_input_tokens: int | None = Field(
+        default=None,
+        description="Input tokens the provider read from its prompt cache.",
+    )
     output_tokens: int | None = None
     reasoning_tokens: int | None = None
     usd_cost: str | None = Field(
@@ -829,6 +846,18 @@ class RequestRecord(BaseModel):
             "How many calls were priced from estimated tokens, as a stream "
             "closed before the provider reported its usage is."
         ),
+    )
+    config_id: str | None = Field(
+        default=None,
+        description=(
+            "A hash of the configuration that built the client which "
+            "answered: its engine, model, fallback chain and router. Two "
+            "answers with one `config_id` were served under the same setup."
+        ),
+    )
+    config_version: str | None = Field(
+        default=None,
+        description="The `config_version` label of the deployment's models document.",
     )
 
 
@@ -1350,6 +1379,16 @@ class ToolSchema(BaseModel):
     description: str
     input_schema: dict[str, Any]
     strict: bool = False
+    defer_loading: bool = Field(
+        default=False,
+        description=(
+            "Keep the tool out of the model's context until the `tool_search` "
+            "built-in tool loads it, so a long tool list costs few input "
+            "tokens until a tool is needed. Send `tool_search` in "
+            "`builtin_tools` with it. An engine with no tool search sends the "
+            "tool as usual."
+        ),
+    )
 
 
 class ConversationTurnRequest(EngineSelection, TaggedRequest, CachedRequest):
@@ -1454,6 +1493,21 @@ class EmbeddingsRequest(TaggedRequest, CachedRequest):
 
 class TokenCountRequest(EngineSelection, TaggedRequest):
     prompt: str = Field(max_length=MAX_PROMPT_CHARS)
+    system_prompt: str | None = Field(
+        default=None,
+        max_length=MAX_SYSTEM_PROMPT_CHARS,
+        description=(
+            "Counted with the prompt. Without one the count includes the "
+            "library's own default system prompt, as a completion sends it."
+        ),
+    )
+    attachments: list[Attachment] | None = Field(
+        default=None,
+        max_length=MAX_ATTACHMENTS,
+        description=(
+            "Non-text inputs to count with the prompt, as on " "/v1/completions."
+        ),
+    )
 
 
 class EmbeddingVector(BaseModel):
@@ -1920,6 +1974,22 @@ class VoiceCapabilities(BaseModel):
     supports_word_timestamps: bool | None = None
     min_speaking_rate: float | None = None
     max_speaking_rate: float | None = None
+    supported_languages: list[str] | None = Field(
+        default=None,
+        description="Language codes the engine speaks, when it lists them.",
+    )
+    supported_locales: list[str] | None = Field(
+        default=None, description="Locales the engine speaks, when it lists them."
+    )
+    supported_audio_formats: list[AudioFormatInfo] | None = Field(
+        default=None, description="Audio formats the engine can return."
+    )
+    supports_custom_voice: bool | None = None
+    supports_prosody_settings: bool | None = None
+    supports_viseme_events: bool | None = None
+    supports_batch_synthesis: bool | None = None
+    supports_pronunciation_lexicon: bool | None = None
+    supports_audio_profiles: bool | None = None
 
 
 class VoiceModelInfo(BaseModel):
@@ -2042,6 +2112,18 @@ class SpeechResponse(MediaOutcome):
 MAX_TRANSCRIPTION_BASE64_CHARS: Final[int] = 27_000_000
 
 
+TranscriptionFallbackReason = Literal[
+    "unavailable",
+    "rate_limited",
+    "quota_exhausted",
+    "model_unavailable",
+    "auth_rejected",
+    "timeout",
+    "invalid_output",
+    "run_failed",
+]
+
+
 class TranscriptionRequest(TaggedRequest):
     """Recorded audio to turn into text.
 
@@ -2074,6 +2156,25 @@ class TranscriptionRequest(TaggedRequest):
             "(`openai`, then `google`)."
         ),
     )
+    models: dict[str, str] | None = Field(
+        default=None,
+        max_length=4,
+        description=(
+            "The model each engine transcribes with, by engine token, such "
+            'as `{"openai": "gpt-transcribe"}`. An engine left out uses '
+            "its default. Naming an engine that is not tried is a 400."
+        ),
+    )
+    fallback_reasons: list[TranscriptionFallbackReason] | None = Field(
+        default=None,
+        max_length=8,
+        description=(
+            "The failures that move on to the next engine. Omit for the "
+            "library's: rate_limited, quota_exhausted, unavailable, "
+            "model_unavailable and auth_rejected. Any other failure is the "
+            "answer. An empty list tries the first engine only."
+        ),
+    )
 
 
 class TranscriptionAttempt(BaseModel):
@@ -2090,9 +2191,9 @@ class TranscriptionAttempt(BaseModel):
 class TranscriptionResponse(MediaOutcome):
     """The transcript and which engine and model produced it.
 
-    Each engine tried is a provider call under the one `request_id`, so
-    `calls` lists the failed attempts too and `usd_total` counts any that
-    were billed.
+    The library does not meter transcription, so `calls`, `usd_cost` and
+    `usd_total` are null: the cost is unknown, not zero. `attempts` lists
+    the engines that failed first.
     """
 
     text: str

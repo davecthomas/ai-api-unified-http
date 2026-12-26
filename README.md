@@ -1138,7 +1138,7 @@ standard runners on public repositories.
 | POST | `/v1/classify/predicate` | How likely a condition is to hold for a text |
 | POST | `/v1/classify/score` | Place a text on an ordered scale |
 | GET | `/v1/classify/capabilities?engine=&model=` | Which questions a classification engine answers |
-| POST | `/v1/tokens/count` | Provider-side token count |
+| POST | `/v1/tokens/count` | Provider-side token count of a prompt, with its `system_prompt` and `attachments` |
 | GET | `/v1/models?engine=` | Model catalog: lifecycle and pricing |
 | GET | `/v1/catalog` | Every engine and model the library supports |
 | POST | `/v1/route` | Pick a router tier for a request without answering it |
@@ -1466,9 +1466,12 @@ curl -i -H "Authorization: Bearer $KEY" -H "X-Request-Id: decision:8841" \
 - **A request that never reached a provider** (a 401, a 422, a refused tag)
   has an id and no cost event. The id still names it in the service's logs:
   an unhandled 500 logs its traceback under the same id.
-- **One request can write several records.** Speech to text that tries a
-  second engine, and a video job's submit and download, are separate library
-  requests. They carry the same id, and the answer reads them as one.
+- **One request can write several records.** A video job's submit and
+  download are separate library requests. They carry the same id, and the
+  answer reads them as one.
+- **A transcription writes no record.** The library does not meter speech to
+  text, so `/v1/transcriptions` returns the id, and the cost file has no
+  event with it.
 - **A video job** keeps the id of the request that created it. Every read of
   the job returns that id as `request_id`, while the read's own
   `X-Request-Id` header is the read's.
@@ -1492,8 +1495,10 @@ reports what. `provider` is the vendor.
 an attempt that failed, each fallback, the router's classifier. Each has
 what the cost event has for it (`call_id`, `role`, `provider_engine`, `model`,
 `provider_reported_model`, `provider_response_id`, `outcome`, `error_type`,
-`fallback_reason`, tokens, `usd_cost`, `served`), plus `provider`. A failed
-call has its error's class name and never its message. `usd_wasted` is what
+`fallback_reason`, tokens, `usd_cost`, `served`), plus what that event leaves
+out: `provider`, `operation`, `elapsed_ms`, `route_method` and
+`cached_input_tokens`. A failed call has its error's class name and never its
+message. `usd_wasted` is what
 was billed for answers that were not returned, and `usd_classifier` is the
 router's classifier calls; both are part of `usd_total`.
 
@@ -1503,6 +1508,10 @@ call made), `request_started_at_utc`, `request_elapsed_ms`, and the counts
 estimated call was priced from estimated tokens, as a stream closed before
 the provider reported its usage is. The record's status is not repeated: an
 answer is a request that ended `ok`, and a failed one is an error body.
+`config_id` is a hash of the configuration that built the client which
+answered, so two answers with one `config_id` were served under the same
+setup, and `config_version` is the deployment's own label for it. On
+`/v1/route`, `config_id` is the router's.
 
 The record holds no prompt text, no answer text and no exception message.
 It does not repeat your own labels (caller, session, workflow, tags): you
@@ -1512,19 +1521,27 @@ on the grant.
 | Answer | Carries |
 |---|---|
 | `/v1/completions`, `/v1/structured`, `/v1/conversations/turn`, and the `done` event of their streams | the id, which model answered, `calls`, `usd_cost`, `usd_total`, `usd_wasted`, `usd_classifier` |
-| `/v1/embeddings`, `/v1/classify/*`, `/v1/images`, `/v1/speech`, `/v1/transcriptions` | the same, with `usd_cost` and `usd_total` from the library's record |
+| `/v1/embeddings`, `/v1/classify/*`, `/v1/images`, `/v1/speech` | the same, with `usd_cost` and `usd_total` from the library's record |
+| `/v1/transcriptions` | the id; the cost and record fields are null, because the library does not meter it |
 | `/v1/videos` and `/v1/videos/{id}` | the same, for the job; the cost fills in as the job's calls finish |
 | `/v1/route` | the id and the classifier's `calls`; no model answers |
 | `/v1/tokens/count`, `/v1/batches` and its status and results | the id |
 | An error body | the id |
 
-**Cost on the other routes.** Embeddings, classification, images, speech,
-transcription and video return `usd_cost` (the answering call) and
+**Cost on the other routes.** Embeddings, classification, images, speech
+and video return `usd_cost` (the answering call) and
 `usd_total` (everything the request spent) from 3.6.0. The amounts are the
 library's own, from its record; the service prices nothing here. Both are
 `"0"` for an answer served from the [response cache](#response-cache). Each
 is null when the model has no price on record or the provider reported
-nothing to price, never `0`.
+nothing to price, never `0`. For speech, OpenAI's Realtime models
+(`gpt-realtime-*`, its default) report tokens and have a cost; its other
+speech models, and the other voice engines, report nothing to price.
+
+Before 3.6.0 a speech call was missing from the cost file and from
+[`/v1/costs/summary`](#cost-rollups), its cost included when it had one. It
+is in both now, so a rollup that covers the upgrade shows speech spend
+starting on that day.
 
 **More about how a call ran.** Completions, structured output and
 conversation turns also return, from 3.6.0:
@@ -2195,6 +2212,10 @@ denies them all:
 "completions": {"builtin_tools": {"deny": ["*"]}}
 ```
 
+A caller marks its own tools for `tool_search` with `"defer_loading": true` on
+an entry of `tools` (from 3.6.0). Before that the field was dropped, and
+`tool_search` had nothing to find.
+
 A deployment opens the ones it wants with the library's allow and deny lists:
 entries are `engine:kind` globs (`claude:web_search`, `web_fetch` for every
 engine, `bedrock` for all of an engine's), and deny wins over allow. An entry
@@ -2448,7 +2469,9 @@ chooses one with `model`, and the response names the model that spoke. On
 | `gpt-4o-mini-tts` | Until 2027-01-06. Takes `emotion_prompt`. |
 
 A name the engine does not list is a 400 that lists its models; a model the
-allow/deny lists refuse is a 403. The lists are checked again on each call, so
+allow/deny lists refuse is a 403. From 3.6.0 `capabilities` has every field the
+library describes, including the languages, locales and formats a model lists.
+The allow/deny lists are checked again on each call, so
 on `azure`, where the voice decides the model, a voice from a denied family is
 a 403 `model_denied` when it is used. `model_selectable` says whether the engine
 takes `model` at all: the `azure` engine lists its models but chooses one from
@@ -2543,8 +2566,15 @@ curl -X POST "$BASE/v1/transcriptions" -H "Authorization: Bearer $KEY" \
 #     "attempts": []}
 ```
 
-A transcript is not priced in dollars; the response carries
-`audio_seconds` or token counts where the provider reports them. Empty,
+From 3.6.0, `models` names the model each engine uses, such as
+`{"openai": "gpt-transcribe"}`; an engine left out uses its default, and
+naming one the request does not try answers 400. `fallback_reasons` lists the
+failures that move on to the next engine (`rate_limited`, `quota_exhausted`,
+`unavailable`, `model_unavailable`, `auth_rejected`, `timeout`,
+`invalid_output`, `run_failed`). Without it the first five do.
+
+A transcript is not priced in dollars, so `usd_cost` is null; the response
+carries `audio_seconds` or token counts where the provider reports them. Empty,
 oversized (over 19 MB), or unsupported audio answers 400 before any engine is
 called; when every engine fails, 502 names each attempt. A user token needs
 the `speech` capability.

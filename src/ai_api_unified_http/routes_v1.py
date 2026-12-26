@@ -28,6 +28,7 @@ from ai_api_unified import (
     AIBuiltinTool,
     AICompletionsPromptParamsBase,
     AIFactory,
+    AiFallbackReason,
     AIFinishReason,
     AIPromptCacheHint,
     AIPromptCacheRetention,
@@ -50,6 +51,7 @@ from ai_api_unified import (
 )
 from ai_api_unified.ai_credentials import credential_provider_for_engine
 from ai_api_unified.middleware.observability_runtime import push_observability_tags
+from ai_api_unified.middleware.request_cost import request_cost_scope
 from ai_api_unified.middleware.response_cache import (
     CACHE_MODE_OVERRIDE,
     parse_cache_mode,
@@ -394,11 +396,14 @@ def _prompt_params(
         HTTPException: 400 when the library refuses the attachments.
     """
     attachments: list[Attachment] = request.attachments or []
+    # A token count carries a prompt's inputs and neither of these.
+    prompt_cache: PromptCache | None = getattr(request, "prompt_cache", None)
+    thinking: str | None = getattr(request, "thinking", None)
     if (
         not attachments
         and not request.system_prompt
-        and not request.prompt_cache
-        and request.thinking is None
+        and not prompt_cache
+        and thinking is None
     ):
         return None
 
@@ -417,8 +422,8 @@ def _prompt_params(
             included_types=types or None,
             included_data=blobs or None,
             included_mime_types=mimes or None,
-            prompt_cache=_cache_hint(request.prompt_cache),
-            thinking=_thinking_level(request.thinking),
+            prompt_cache=_cache_hint(prompt_cache),
+            thinking=_thinking_level(thinking),
         )
     except ValueError as error:
         # The library's validator refuses a type this call cannot take, empty
@@ -1080,6 +1085,7 @@ def _tools(tools: list[Any] | None) -> list[AITool] | None:
             description=tool.description,
             input_schema=tool.input_schema,
             strict=tool.strict,
+            defer_loading=tool.defer_loading,
         )
         for tool in tools
     ]
@@ -2015,7 +2021,12 @@ async def token_count(
         http_request, request.engine, model=request.model
     )
     client = get_completions_client(request.engine, request.model, scope=scope)
-    count: int = await run_in_threadpool(client.count_tokens, request.prompt)
+    params: AICompletionsPromptParamsBase | None = _prompt_params(
+        _caller_of(http_request), request
+    )
+    count: int = await run_in_threadpool(
+        partial(client.count_tokens, request.prompt, **_optional(other_params=params))
+    )
     return TokenCountResponse(
         token_count=count,
         engine=request.engine,
@@ -2760,6 +2771,7 @@ def _voice_info(voice: Any) -> VoiceInfo:
 
 def _voice_capabilities(capabilities: Any) -> VoiceCapabilities:
     """Convert a library voice capabilities object into the response model."""
+    formats: Any = getattr(capabilities, "supported_audio_formats", None)
     return VoiceCapabilities(
         supports_ssml=getattr(capabilities, "supports_ssml", None),
         supports_streaming=getattr(capabilities, "supports_streaming", None),
@@ -2772,7 +2784,32 @@ def _voice_capabilities(capabilities: Any) -> VoiceCapabilities:
         ),
         min_speaking_rate=getattr(capabilities, "min_speaking_rate", None),
         max_speaking_rate=getattr(capabilities, "max_speaking_rate", None),
+        supported_languages=_listed(capabilities, "supported_languages"),
+        supported_locales=_listed(capabilities, "supported_locales"),
+        supported_audio_formats=(
+            [_audio_format_info(audio_format) for audio_format in formats]
+            if isinstance(formats, list)
+            else None
+        ),
+        supports_custom_voice=getattr(capabilities, "supports_custom_voice", None),
+        supports_prosody_settings=getattr(
+            capabilities, "supports_prosody_settings", None
+        ),
+        supports_viseme_events=getattr(capabilities, "supports_viseme_events", None),
+        supports_batch_synthesis=getattr(
+            capabilities, "supports_batch_synthesis", None
+        ),
+        supports_pronunciation_lexicon=getattr(
+            capabilities, "supports_pronunciation_lexicon", None
+        ),
+        supports_audio_profiles=getattr(capabilities, "supports_audio_profiles", None),
     )
+
+
+def _listed(capabilities: Any, name: str) -> list[str] | None:
+    """A list of codes the engine gives; None when it gives no list."""
+    values: Any = getattr(capabilities, name, None)
+    return [str(value) for value in values] if isinstance(values, list) else None
 
 
 def _voice_model_info(model: Any) -> VoiceModelInfo:
@@ -3144,7 +3181,13 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
         http_request, len(request.text) + len(request.emotion_prompt or "")
     ):
         # Synthesis blocks and is the slow part, so it runs on a worker thread.
-        with collected_records() as collected:
+        # The library's voice clients open no request of their own, so a call
+        # made outside one is on no record and in no rollup. This opens it.
+        # A library that opens one later joins this one.
+        with (
+            collected_records() as collected,
+            request_cost_scope("text_to_voice") as spoken,
+        ):
             if request.emotion_prompt:
                 audio: bytes = await run_in_threadpool(
                     in_own_tmp,
@@ -3173,6 +3216,9 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
                         use_ssml=request.use_ssml,
                     ),
                 )
+            if audio:
+                # Unmarked, the library counts what it cost as wasted.
+                spoken.mark_served()
 
         if not audio:
             raise HTTPException(
@@ -3362,19 +3408,47 @@ async def transcriptions(
         raise HTTPException(
             status_code=400, detail=f"audio_base64 is not valid base64: {error}"
         ) from error
+    models: dict[str, str] = {
+        engine.strip().lower(): model
+        for engine, model in (request.models or {}).items()
+    }
+    unused: list[str] = sorted(set(models) - set(engines))
+    if unused:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"models names {', '.join(unused)}, which this request does "
+                f"not try. It tries: {', '.join(engines)}."
+            ),
+        )
     candidates: list[AISpeechToTextCandidate] = [
         AISpeechToTextCandidate(
             engine=engine,
+            model=models.get(engine),
             api_key=_profile_key(scope, engine) if scope is not None else None,
         )
         for engine in engines
     ]
+    fallback: dict[str, Any] = (
+        {}
+        if request.fallback_reasons is None
+        else {
+            "fallback_reasons": frozenset(
+                AiFallbackReason(reason) for reason in request.fallback_reasons
+            )
+        }
+    )
     try:
-        # Each engine tried is its own library request, all under this HTTP
-        # request's id; the answer reads them as one.
+        # The library meters no transcription, so nothing is collected today
+        # and the answer's cost and record are null. This reads them as soon
+        # as it does.
         with collected_records() as collected:
             result: AISpeechToTextResult = await aspeech_to_text_with_fallback(
-                audio, request.mime_type, candidates, language=request.language
+                audio,
+                request.mime_type,
+                candidates,
+                language=request.language,
+                **fallback,
             )
     except AiSpeechToTextInputError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error

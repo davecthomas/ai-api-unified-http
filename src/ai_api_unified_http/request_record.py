@@ -18,14 +18,19 @@ context, and every request the library opens there carries it as
 `request_id`, a response cache hit included. The service sets it once per
 HTTP request (`request_id_bound`), after authentication.
 
-The library's records are otherwise as they were: the service opens no
-request of its own for this. A route that makes several library calls for
-one answer (speech-to-text trying one engine after another, a video job's
-submit and download) writes one record per call, all under the one id.
+The library's records are otherwise as they were, and the library opens the
+request for almost every call. A route that makes several library calls for
+one answer (a video job's submit and download) writes one record per call,
+all under the one id.
+
+Two calls differ. The library's voice clients meter a synthesis but open no
+request for it, so `/v1/speech` opens one around the call with the library's
+`request_cost_scope`. It does not meter speech to text at all, so
+`/v1/transcriptions` has an id and no record.
 
 **Reading the record.** A result envelope carries it as `result.cost` and a
 failed request as `exception.cost`. A call with no envelope (embeddings,
-images, speech, transcription, video) is made inside `collected_records`,
+classification, images, speech, video) is made inside `collected_records`,
 which uses the library's `collect_request_cost_reports`.
 
 The record holds no prompt text, no answer text and no exception message.
@@ -230,8 +235,20 @@ def _sum(values: Sequence[Any]) -> str | None:
 
 
 def _call_fields(item: Any) -> dict[str, Any]:
-    """One provider call, as the cost event lists it, plus its vendor."""
-    return {"provider": item.provider, **item.to_event_fields()}
+    """One provider call: what the cost event lists, and what it leaves out.
+
+    The event's compact form drops the vendor, the library call that made
+    the provider call, how long it took, how the route was chosen and the
+    tokens read from a prompt cache. The line item has them.
+    """
+    return {
+        "provider": item.provider,
+        "operation": item.operation,
+        "elapsed_ms": item.elapsed_ms,
+        "route_method": item.route_method,
+        "cached_input_tokens": item.cached_input_tokens,
+        **item.to_event_fields(),
+    }
 
 
 def record_fields(source: Any) -> dict[str, Any]:
@@ -299,8 +316,15 @@ def _request_fields(reports: list[AIRequestCostReport]) -> dict[str, Any]:
             "failed_calls": None,
             "unpriced_calls": None,
             "estimated_calls": None,
+            "config_id": None,
+            "config_version": None,
         }
+    # Set by the library on every record, never by a caller: which
+    # configuration built the client that answered.
+    tags: Any = reports[-1].tags or {}
     return {
+        "config_id": tags.get("config_id"),
+        "config_version": tags.get("config_version"),
         "request_operation": reports[-1].operation,
         "request_started_at_utc": min(
             report.started_at_utc for report in reports

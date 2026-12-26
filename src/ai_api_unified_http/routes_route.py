@@ -163,6 +163,6 @@ async def route(http_request: Request, request: RouteRequest) -> RouteResponse:
             else None
         ),
         usd_cost=str(decision.classifier_usd),
-        config_id=decision.config_id,
-        **record_fields(collected),
+        # The router's own configuration, not the classifier client's.
+        **{**record_fields(collected), "config_id": decision.config_id},
     )

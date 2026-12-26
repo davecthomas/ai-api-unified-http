@@ -2043,6 +2043,30 @@
             "description": "The classifier's confidence in its answer, when it reports one.",
             "title": "Confidence"
           },
+          "config_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A hash of the configuration that built the client which answered: its engine, model, fallback chain and router. Two answers with one `config_id` were served under the same setup.",
+            "title": "Config Id"
+          },
+          "config_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The `config_version` label of the deployment's models document.",
+            "title": "Config Version"
+          },
           "engine": {
             "anyOf": [
               {
@@ -3162,6 +3186,30 @@
             "title": "Calls",
             "type": "array"
           },
+          "config_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A hash of the configuration that built the client which answered: its engine, model, fallback chain and router. Two answers with one `config_id` were served under the same setup.",
+            "title": "Config Id"
+          },
+          "config_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The `config_version` label of the deployment's models document.",
+            "title": "Config Version"
+          },
           "engine": {
             "description": "Engine that served the request.",
             "title": "Engine",
@@ -3814,6 +3862,30 @@
             },
             "title": "Calls",
             "type": "array"
+          },
+          "config_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A hash of the configuration that built the client which answered: its engine, model, fallback chain and router. Two answers with one `config_id` were served under the same setup.",
+            "title": "Config Id"
+          },
+          "config_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The `config_version` label of the deployment's models document.",
+            "title": "Config Version"
           },
           "conversation_token": {
             "anyOf": [
@@ -4561,6 +4633,30 @@
             "title": "Calls",
             "type": "array"
           },
+          "config_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A hash of the configuration that built the client which answered: its engine, model, fallback chain and router. Two answers with one `config_id` were served under the same setup.",
+            "title": "Config Id"
+          },
+          "config_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The `config_version` label of the deployment's models document.",
+            "title": "Config Version"
+          },
           "dimensions": {
             "anyOf": [
               {
@@ -5170,6 +5266,30 @@
             "title": "Calls",
             "type": "array"
           },
+          "config_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A hash of the configuration that built the client which answered: its engine, model, fallback chain and router. Two answers with one `config_id` were served under the same setup.",
+            "title": "Config Id"
+          },
+          "config_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The `config_version` label of the deployment's models document.",
+            "title": "Config Version"
+          },
           "engine": {
             "anyOf": [
               {
@@ -5396,6 +5516,30 @@
             },
             "title": "Calls",
             "type": "array"
+          },
+          "config_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A hash of the configuration that built the client which answered: its engine, model, fallback chain and router. Two answers with one `config_id` were served under the same setup.",
+            "title": "Config Id"
+          },
+          "config_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The `config_version` label of the deployment's models document.",
+            "title": "Config Version"
           },
           "engine": {
             "anyOf": [
@@ -6014,12 +6158,36 @@
       },
       "RequestCall": {
         "additionalProperties": true,
-        "description": "One provider call a request made, as its cost event lists it.\n\nA request can make several: an attempt that failed, each fallback, the\nrouter's classifier. The fields are the ones in the `calls` list of the\nrequest's `ai_api_request_cost` event, plus `provider`. A field the\nlibrary adds to that list is served here too.",
+        "description": "One provider call a request made, as its cost event lists it.\n\nA request can make several: an attempt that failed, each fallback, the\nrouter's classifier. The fields are the ones in the `calls` list of the\nrequest's `ai_api_request_cost` event, plus what that list leaves out of\nthe library's record of the call: `provider`, `operation`, `elapsed_ms`,\n`route_method` and `cached_input_tokens`. A field the library adds to\nthe event's list is served here too.",
         "properties": {
+          "cached_input_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Input tokens the provider read from its prompt cache.",
+            "title": "Cached Input Tokens"
+          },
           "call_id": {
             "description": "The id of the call's own `ai_api_call_cost` event.",
             "title": "Call Id",
             "type": "string"
+          },
+          "elapsed_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long the provider call took.",
+            "title": "Elapsed Ms"
           },
           "error_type": {
             "anyOf": [
@@ -6066,6 +6234,18 @@
             ],
             "description": "The model asked for.",
             "title": "Model"
+          },
+          "operation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The library call that made this provider call.",
+            "title": "Operation"
           },
           "outcome": {
             "description": "`ok` or `error`.",
@@ -6161,6 +6341,18 @@
             "description": "`classifier` for the router's classifier call, else `attempt`.",
             "title": "Role",
             "type": "string"
+          },
+          "route_method": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How the router chose the call's tier, on a routed call.",
+            "title": "Route Method"
           },
           "route_tier": {
             "anyOf": [
@@ -6531,6 +6723,18 @@
               }
             ],
             "title": "Config Id"
+          },
+          "config_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The `config_version` label of the deployment's models document.",
+            "title": "Config Version"
           },
           "estimated_calls": {
             "anyOf": [
@@ -7134,6 +7338,30 @@
             },
             "title": "Calls",
             "type": "array"
+          },
+          "config_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A hash of the configuration that built the client which answered: its engine, model, fallback chain and router. Two answers with one `config_id` were served under the same setup.",
+            "title": "Config Id"
+          },
+          "config_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The `config_version` label of the deployment's models document.",
+            "title": "Config Version"
           },
           "duration_seconds": {
             "anyOf": [
@@ -7955,6 +8183,30 @@
             "title": "Calls",
             "type": "array"
           },
+          "config_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A hash of the configuration that built the client which answered: its engine, model, fallback chain and router. Two answers with one `config_id` were served under the same setup.",
+            "title": "Config Id"
+          },
+          "config_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The `config_version` label of the deployment's models document.",
+            "title": "Config Version"
+          },
           "data": {
             "anyOf": [
               {
@@ -8367,6 +8619,22 @@
       },
       "TokenCountRequest": {
         "properties": {
+          "attachments": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Attachment"
+                },
+                "maxItems": 8,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Non-text inputs to count with the prompt, as on /v1/completions.",
+            "title": "Attachments"
+          },
           "engine": {
             "description": "Completions engine token, e.g. 'openai', 'claude', 'google-gemini'. On completions, structured output, and conversation turns, 'auto' lets the difficulty router pick the model: the router of the request's model profile, else the deployment's. `model` is then ignored. With no router configured, 'auto' runs on the configured default model. The response names the model that answered and the tier it was placed in.",
             "title": "Engine",
@@ -8404,6 +8672,19 @@
               "summarize_ticket"
             ],
             "title": "Purpose"
+          },
+          "system_prompt": {
+            "anyOf": [
+              {
+                "maxLength": 50000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Counted with the prompt. Without one the count includes the library's own default system prompt, as a completion sends it.",
+            "title": "System Prompt"
           },
           "tags": {
             "anyOf": [
@@ -8728,6 +9009,12 @@
       "ToolSchema": {
         "description": "Mirror of ai_api_unified.AITool \u2014 a schema, never executable code.",
         "properties": {
+          "defer_loading": {
+            "default": false,
+            "description": "Keep the tool out of the model's context until the `tool_search` built-in tool loads it, so a long tool list costs few input tokens until a tool is needed. Send `tool_search` in `builtin_tools` with it. An engine with no tool search sends the tool as usual.",
+            "title": "Defer Loading",
+            "type": "boolean"
+          },
           "description": {
             "title": "Description",
             "type": "string"
@@ -8859,6 +9146,32 @@
             "description": "Engines to try, in order. Omit for the default order (`openai`, then `google`).",
             "title": "Engines"
           },
+          "fallback_reasons": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "unavailable",
+                    "rate_limited",
+                    "quota_exhausted",
+                    "model_unavailable",
+                    "auth_rejected",
+                    "timeout",
+                    "invalid_output",
+                    "run_failed"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 8,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The failures that move on to the next engine. Omit for the library's: rate_limited, quota_exhausted, unavailable, model_unavailable and auth_rejected. Any other failure is the answer. An empty list tries the first engine only.",
+            "title": "Fallback Reasons"
+          },
           "language": {
             "anyOf": [
               {
@@ -8877,6 +9190,22 @@
             "maxLength": 200,
             "title": "Mime Type",
             "type": "string"
+          },
+          "models": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "maxProperties": 4,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The model each engine transcribes with, by engine token, such as `{\"openai\": \"gpt-transcribe\"}`. An engine left out uses its default. Naming an engine that is not tried is a 400.",
+            "title": "Models"
           },
           "purpose": {
             "anyOf": [
@@ -8943,7 +9272,7 @@
         "type": "object"
       },
       "TranscriptionResponse": {
-        "description": "The transcript and which engine and model produced it.\n\nEach engine tried is a provider call under the one `request_id`, so\n`calls` lists the failed attempts too and `usd_total` counts any that\nwere billed.",
+        "description": "The transcript and which engine and model produced it.\n\nThe library does not meter transcription, so `calls`, `usd_cost` and\n`usd_total` are null: the cost is unknown, not zero. `attempts` lists\nthe engines that failed first.",
         "properties": {
           "attempts": {
             "items": {
@@ -8994,6 +9323,30 @@
             },
             "title": "Calls",
             "type": "array"
+          },
+          "config_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A hash of the configuration that built the client which answered: its engine, model, fallback chain and router. Two answers with one `config_id` were served under the same setup.",
+            "title": "Config Id"
+          },
+          "config_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The `config_version` label of the deployment's models document.",
+            "title": "Config Version"
           },
           "engine": {
             "title": "Engine",
@@ -9592,6 +9945,84 @@
             ],
             "title": "Min Speaking Rate"
           },
+          "supported_audio_formats": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/AudioFormatInfo"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Audio formats the engine can return.",
+            "title": "Supported Audio Formats"
+          },
+          "supported_languages": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Language codes the engine speaks, when it lists them.",
+            "title": "Supported Languages"
+          },
+          "supported_locales": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Locales the engine speaks, when it lists them.",
+            "title": "Supported Locales"
+          },
+          "supports_audio_profiles": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Audio Profiles"
+          },
+          "supports_batch_synthesis": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Batch Synthesis"
+          },
+          "supports_custom_voice": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Custom Voice"
+          },
           "supports_emotion_control": {
             "anyOf": [
               {
@@ -9602,6 +10033,28 @@
               }
             ],
             "title": "Supports Emotion Control"
+          },
+          "supports_pronunciation_lexicon": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Pronunciation Lexicon"
+          },
+          "supports_prosody_settings": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Prosody Settings"
           },
           "supports_speech_to_text": {
             "anyOf": [
@@ -9635,6 +10088,17 @@
               }
             ],
             "title": "Supports Streaming"
+          },
+          "supports_viseme_events": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Viseme Events"
           },
           "supports_word_timestamps": {
             "anyOf": [
