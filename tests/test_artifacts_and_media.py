@@ -16,12 +16,13 @@ be used to walk out of the store.
 import json
 import threading
 import time
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 from ai_api_unified.middleware import get_observability_context
 from fastapi.testclient import TestClient
+from video_fake import properties as video_properties
+from video_fake import video_client
 
 from ai_api_unified_http import artifacts, rate_limit
 from ai_api_unified_http.app import create_app
@@ -501,41 +502,87 @@ class TestJobRunner:
     def test_a_provider_percentage_is_used_and_marked_measured(self, store) -> None:
         from ai_api_unified_http.jobs import run_video_job
 
-        job = SimpleNamespace(
-            status=SimpleNamespace(value="succeeded"), progress_percent=80.0
-        )
-        artifact = SimpleNamespace(data=b"video-bytes", mime_type="video/mp4")
-        client = MagicMock()
-        client.submit_video_generation = MagicMock(return_value=job)
-        client.download_video_result = MagicMock(
-            return_value=SimpleNamespace(artifacts=[artifact])
-        )
+        client = video_client(progress_percent=80.0)
         record = artifacts.JobRecord(job_id=artifacts.new_id())
         artifacts.write_job("first", record)
 
-        run_video_job("first", record, client, "a sunset", object())
+        run_video_job("first", record, client, "a sunset", video_properties())
         final = artifacts.read_job("first", record.job_id)
         assert final.status == "ready"
         assert final.percent == 100.0
         assert final.estimated is False
         assert final.artifact_ids
 
+    def test_the_stored_video_is_the_file_the_library_wrote(self, store) -> None:
+        # The library returns a finished video as a file, never as bytes on
+        # the artifact. Reading anything else fails every real job.
+        from ai_api_unified_http.jobs import run_video_job
+
+        client = video_client(b"the-video")
+        record = artifacts.JobRecord(job_id=artifacts.new_id())
+        artifacts.write_job("first", record)
+
+        run_video_job("first", record, client, "a sunset", video_properties())
+        final = artifacts.read_job("first", record.job_id)
+        assert final.status == "ready", final.error
+        [artifact_id] = final.artifact_ids
+        stored = artifacts.read_record("first", artifact_id)
+        assert stored.mime_type == "video/mp4"
+        assert stored.size_bytes == len(b"the-video")
+        assert b"".join(
+            artifacts.read_range("first", artifact_id, 0, stored.size_bytes - 1)
+        ) == (b"the-video")
+
+    def test_nothing_the_job_wrote_stays_on_the_instance(self, store) -> None:
+        from ai_api_unified_http.jobs import run_video_job
+
+        client = video_client()
+        record = artifacts.JobRecord(job_id=artifacts.new_id())
+        artifacts.write_job("first", record)
+
+        run_video_job("first", record, client, "a sunset", video_properties())
+        [directory] = client.output_dirs
+        assert not directory.exists()
+
+    def test_a_job_that_fails_leaves_nothing_behind_either(self, store) -> None:
+        from ai_api_unified_http.jobs import run_video_job
+
+        client = video_client()
+        client.download_video_result.side_effect = RuntimeError("boom")
+        record = artifacts.JobRecord(job_id=artifacts.new_id())
+        artifacts.write_job("first", record)
+
+        run_video_job("first", record, client, "a sunset", video_properties())
+        assert artifacts.read_job("first", record.job_id).status == "failed"
+        [directory] = client.output_dirs
+        assert not directory.exists()
+
+    def test_a_job_the_provider_failed_keeps_its_reason(self, store) -> None:
+        from ai_api_unified.ai_base import AIVideoGenerationStatus
+
+        from ai_api_unified_http.jobs import run_video_job
+
+        client = video_client(
+            status=AIVideoGenerationStatus.FAILED, error_message="content policy"
+        )
+        record = artifacts.JobRecord(job_id=artifacts.new_id())
+        artifacts.write_job("first", record)
+
+        run_video_job("first", record, client, "a sunset", video_properties())
+        final = artifacts.read_job("first", record.job_id)
+        assert (final.status, final.error) == ("failed", "content policy")
+        client.download_video_result.assert_not_called()
+
     def test_a_provider_without_progress_still_produces_a_figure(self, store) -> None:
         # The point the design turns on: the feature cannot be contingent on
         # the provider reporting anything.
         from ai_api_unified_http.jobs import run_video_job
 
-        job = SimpleNamespace(status=SimpleNamespace(value="succeeded"))
-        artifact = SimpleNamespace(data=b"video-bytes", mime_type="video/mp4")
-        client = MagicMock()
-        client.submit_video_generation = MagicMock(return_value=job)
-        client.download_video_result = MagicMock(
-            return_value=SimpleNamespace(artifacts=[artifact])
-        )
+        client = video_client()
         record = artifacts.JobRecord(job_id=artifacts.new_id())
         artifacts.write_job("first", record)
 
-        run_video_job("first", record, client, "a sunset", object())
+        run_video_job("first", record, client, "a sunset", video_properties())
         assert artifacts.read_job("first", record.job_id).status == "ready"
 
     def test_a_provider_failure_becomes_a_terminal_record(self, store) -> None:
@@ -548,7 +595,7 @@ class TestJobRunner:
         record = artifacts.JobRecord(job_id=artifacts.new_id())
         artifacts.write_job("first", record)
 
-        run_video_job("first", record, client, "a sunset", object())
+        run_video_job("first", record, client, "a sunset", video_properties())
         final = artifacts.read_job("first", record.job_id)
         assert final.status == "failed"
         assert "boom" in (final.error or "")
@@ -556,16 +603,11 @@ class TestJobRunner:
     def test_success_with_no_bytes_is_a_failure(self, store) -> None:
         from ai_api_unified_http.jobs import run_video_job
 
-        job = SimpleNamespace(status=SimpleNamespace(value="succeeded"))
-        client = MagicMock()
-        client.submit_video_generation = MagicMock(return_value=job)
-        client.download_video_result = MagicMock(
-            return_value=SimpleNamespace(artifacts=[])
-        )
+        client = video_client(None)
         record = artifacts.JobRecord(job_id=artifacts.new_id())
         artifacts.write_job("first", record)
 
-        run_video_job("first", record, client, "a sunset", object())
+        run_video_job("first", record, client, "a sunset", video_properties())
         assert artifacts.read_job("first", record.job_id).status == "failed"
 
 

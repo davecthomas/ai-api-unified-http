@@ -26,6 +26,7 @@ from ai_api_unified import (
 )
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from video_fake import properties as video_properties
 
 from ai_api_unified_http import artifacts
 from ai_api_unified_http.app import create_app
@@ -191,7 +192,7 @@ class TestVideoJob:
     def _run(self, client: MagicMock) -> artifacts.JobRecord:
         record = artifacts.JobRecord(job_id=artifacts.new_id())
         artifacts.write_job("first", record)
-        run_video_job("first", record, client, "a sunset", object())
+        run_video_job("first", record, client, "a sunset", video_properties())
         return artifacts.read_job("first", record.job_id)
 
     def test_a_refused_key_is_stored_in_the_services_words(self, store: Any) -> None:

@@ -45,6 +45,8 @@ from ai_api_unified.middleware.request_cost import (
 )
 from ai_api_unified.thinking import AIThinkingResolution
 from fastapi.testclient import TestClient
+from video_fake import properties as video_properties
+from video_fake import video_client
 
 from ai_api_unified_http import artifacts, openai_compat, request_record
 from ai_api_unified_http.app import create_app
@@ -577,23 +579,18 @@ class TestVideoJobs:
     def test_the_job_keeps_what_its_calls_cost(self) -> None:
         from ai_api_unified_http.jobs import run_video_job
 
-        job = SimpleNamespace(status=SimpleNamespace(value="succeeded"))
+        client = video_client()
+        answer = client.submit_video_generation.side_effect
 
         def submit(prompt: str, properties: Any) -> Any:
             _billed("submit_video_generation", usd="0.40", model="veo-4")
-            return job
+            return answer(prompt, properties)
 
-        client = MagicMock()
         client.submit_video_generation = MagicMock(side_effect=submit)
-        client.download_video_result = MagicMock(
-            return_value=SimpleNamespace(
-                artifacts=[SimpleNamespace(data=b"bytes", mime_type="video/mp4")]
-            )
-        )
         record = artifacts.JobRecord(job_id=artifacts.new_id(), request_id="job-req-1")
         artifacts.write_job("first", record)
 
-        run_video_job("first", record, client, "a sunset", object())
+        run_video_job("first", record, client, "a sunset", video_properties())
 
         final = artifacts.read_job("first", record.job_id)
         assert final.status == "ready"

@@ -23,8 +23,12 @@ because the instance polled for it is usually not the instance doing the work.
 """
 
 import logging
+import tempfile
 import time
+from pathlib import Path
 from typing import Any, Final
+
+from ai_api_unified import AIBaseVideoProperties
 
 from .artifacts import (
     JobRecord,
@@ -84,13 +88,18 @@ def run_video_job(
     record: JobRecord,
     client: Any,
     prompt: str,
-    properties: Any,
+    properties: AIBaseVideoProperties,
 ) -> None:
     """Generate a video, publishing progress, then store the result.
 
     Runs on a worker thread for the whole generation. Every exit path writes a
     terminal record, so a caller polling for progress always learns the outcome
     instead of watching a job that stopped moving.
+
+    The library hands a finished video back as a file it wrote, not as bytes.
+    Each job gets a directory of its own for that file, removed when the job
+    ends however it ends, so nothing a job wrote stays on the instance. On
+    Cloud Run the temporary directory is the instance's memory.
 
     Args:
         caller: API key label the job belongs to.
@@ -99,8 +108,32 @@ def run_video_job(
         prompt: What to generate.
         properties: The library's video properties object.
     """
-    with collected_records() as collected:
-        _run_video_job(caller, record, client, prompt, properties, collected)
+    with (
+        tempfile.TemporaryDirectory(prefix="video-job-") as directory,
+        collected_records() as collected,
+    ):
+        in_own_directory: AIBaseVideoProperties = properties.model_copy(
+            update={"output_dir": Path(directory), "download_outputs": True}
+        )
+        _run_video_job(caller, record, client, prompt, in_own_directory, collected)
+
+
+def _video_bytes(artifact: Any) -> bytes | None:
+    """A finished video's bytes, read from the file the library wrote.
+
+    None when the library wrote no file: the provider kept the video at an
+    address of its own, which the service does not fetch from.
+    """
+    path: Path | None = getattr(artifact, "file_path", None)
+    if path is None:
+        return None
+    try:
+        return Path(path).read_bytes()
+    finally:
+        # The job's directory is removed with the job, but an engine that
+        # lost the directory between submit and download writes to a shared
+        # one, so the file is removed here too.
+        Path(path).unlink(missing_ok=True)
 
 
 def _run_video_job(
@@ -108,7 +141,7 @@ def _run_video_job(
     record: JobRecord,
     client: Any,
     prompt: str,
-    properties: Any,
+    properties: AIBaseVideoProperties,
     collected: CollectedRecords,
 ) -> None:
     """The job itself, inside the block that collects its calls' records."""
@@ -158,9 +191,7 @@ def _run_video_job(
 
         result: Any = client.download_video_result(provider_job)
         for artifact in getattr(result, "artifacts", []) or []:
-            data: bytes | None = getattr(artifact, "data", None) or getattr(
-                artifact, "content", None
-            )
+            data: bytes | None = _video_bytes(artifact)
             if not data:
                 continue
             stored = store_artifact(
@@ -175,7 +206,7 @@ def _run_video_job(
 
         if not record.artifact_ids:
             record.status = "failed"
-            record.error = "The provider reported success but returned no video data."
+            record.error = "The provider reported success but returned no video file."
         else:
             record.status = "ready"
             record.percent = 100.0
