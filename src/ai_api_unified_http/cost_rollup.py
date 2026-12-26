@@ -29,7 +29,6 @@ and a later one finds it and adds nothing.
 """
 
 import asyncio
-import contextlib
 import hashlib
 import json
 import logging
@@ -43,6 +42,7 @@ from typing import Any, Final
 
 from ai_api_unified.middleware.request_cost import FROZENSET_FREE_OPERATIONS
 from redis.asyncio import Redis
+from redis.exceptions import WatchError
 
 from .run_grants import (
     DEFAULT_REDIS_PREFIX,
@@ -193,75 +193,71 @@ class CostRollupStore:
         digest: str = hashlib.sha256(batch_id.encode()).hexdigest()[:32]
         return f"{self._prefix}cost:batch:{digest}"
 
-    async def _uncounted(
-        self, entries: list[RollupEntry]
-    ) -> tuple[list[RollupEntry], list[str]]:
-        """Drop the entries of batches already counted, and mark the rest.
-
-        Returns:
-            The entries to count, and the markers this call set.
-        """
-        fetches: list[RollupEntry] = [
-            entry for entry in entries if entry.batch_id is not None
-        ]
-        if not fetches:
-            return entries, []
-        keys: list[str] = [self._batch_key(str(entry.batch_id)) for entry in fetches]
-        expiry: int = max(self._retention_seconds, _MIN_BATCH_MARKER_SECONDS)
-        async with self._redis.pipeline(transaction=False) as pipe:
-            for key in keys:
-                pipe.set(key, "1", nx=True, ex=expiry)
-            marked: list[Any] = await pipe.execute()
-        first: set[int] = {
-            id(entry) for entry, was_set in zip(fetches, marked, strict=True) if was_set
-        }
-        return (
-            [
-                entry
-                for entry in entries
-                if entry.batch_id is None or id(entry) in first
-            ],
-            [key for key, was_set in zip(keys, marked, strict=True) if was_set],
-        )
-
     async def add(self, entries: Iterable[RollupEntry]) -> int:
         """Add entries to their days' counters, each batch once.
 
         Returns:
             int: How many entries were counted.
         """
-        counted, markers = await self._uncounted(list(entries))
-        try:
-            await self._count(counted)
-        except Exception:
-            # Left in place, a marker would hide the batch's cost from the
-            # next fetch too.
-            if markers:
-                with contextlib.suppress(Exception):
-                    await self._redis.delete(*markers)
-            raise
-        return len(counted)
+        plain: list[RollupEntry] = []
+        fetches: list[RollupEntry] = []
+        for entry in entries:
+            (plain if entry.batch_id is None else fetches).append(entry)
+        if plain:
+            async with self._redis.pipeline(transaction=False) as pipe:
+                for entry in plain:
+                    self._queue(pipe, entry)
+                await pipe.execute()
+        counted: int = len(plain)
+        for entry in fetches:
+            counted += await self._add_batch(entry)
+        return counted
 
-    async def _count(self, entries: list[RollupEntry]) -> None:
-        """Add entries to their days' counters in one pipeline."""
-        if not entries:
-            return
-        async with self._redis.pipeline(transaction=False) as pipe:
-            for entry in entries:
-                combination: str = entry.combination()
-                hash_key: str = self._hash_key(entry.day, combination)
-                set_key: str = self._set_key(entry.day)
-                pipe.sadd(set_key, combination)
-                pipe.hincrby(hash_key, "usd_pico", entry.usd_pico)
-                pipe.hincrby(hash_key, "requests", 1)
-                pipe.hincrby(hash_key, "failed", int(entry.failed))
-                pipe.hincrby(hash_key, "unpriced_requests", int(entry.unpriced))
-                pipe.hincrby(hash_key, "estimated_requests", int(entry.estimated))
-                pipe.hincrby(hash_key, "input_tokens", entry.input_tokens)
-                pipe.hincrby(hash_key, "output_tokens", entry.output_tokens)
-                pipe.expire(hash_key, self._retention_seconds)
-                pipe.expire(set_key, self._retention_seconds)
-            await pipe.execute()
+    async def _add_batch(self, entry: RollupEntry) -> bool:
+        """Count a batch, unless an earlier fetch of its results did.
+
+        The marker and the counters are written in one transaction, so a
+        connection lost at any point leaves both or neither. When the reply
+        is what was lost, the client raises WatchError and the marker says
+        whether the write landed.
+
+        Returns:
+            bool: Whether this call saw its write succeed.
+        """
+        key: str = self._batch_key(str(entry.batch_id))
+        async with self._redis.pipeline(transaction=True) as pipe:
+            while True:
+                try:
+                    await pipe.watch(key)
+                    if await pipe.exists(key):
+                        return False
+                    pipe.multi()
+                    pipe.set(
+                        key,
+                        "1",
+                        ex=max(self._retention_seconds, _MIN_BATCH_MARKER_SECONDS),
+                    )
+                    self._queue(pipe, entry)
+                    await pipe.execute()
+                    return True
+                except WatchError:
+                    continue
+
+    def _queue(self, pipe: Any, entry: RollupEntry) -> None:
+        """Queue one entry's additions to its day's counters."""
+        combination: str = entry.combination()
+        hash_key: str = self._hash_key(entry.day, combination)
+        set_key: str = self._set_key(entry.day)
+        pipe.sadd(set_key, combination)
+        pipe.hincrby(hash_key, "usd_pico", entry.usd_pico)
+        pipe.hincrby(hash_key, "requests", 1)
+        pipe.hincrby(hash_key, "failed", int(entry.failed))
+        pipe.hincrby(hash_key, "unpriced_requests", int(entry.unpriced))
+        pipe.hincrby(hash_key, "estimated_requests", int(entry.estimated))
+        pipe.hincrby(hash_key, "input_tokens", entry.input_tokens)
+        pipe.hincrby(hash_key, "output_tokens", entry.output_tokens)
+        pipe.expire(hash_key, self._retention_seconds)
+        pipe.expire(set_key, self._retention_seconds)
 
     async def rows(self, start: date, end: date) -> list[dict[str, Any]]:
         """Every combination's counters for each day in the range."""

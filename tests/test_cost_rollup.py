@@ -17,6 +17,8 @@ import pytest
 from ai_api_unified.middleware.observability_runtime import get_observability_context
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from redis.asyncio.client import Pipeline
+from redis.exceptions import ConnectionError as RedisConnectionError
 from starlette.requests import Request
 
 from ai_api_unified_http import auth
@@ -361,20 +363,69 @@ class TestBatchesAreCountedOnce:
 
         asyncio.run(run())
 
-    def test_a_batch_whose_count_failed_is_counted_by_the_next_fetch(
+    @pytest.mark.parametrize("landed", [True, False], ids=["landed", "never sent"])
+    def test_a_connection_lost_while_writing_counts_the_batch_once(
+        self, store: CostRollupStore, monkeypatch: pytest.MonkeyPatch, landed: bool
+    ) -> None:
+        """The spend may be on the server though the reply never came."""
+        cuts: list[str] = []
+
+        def cutting(name: str) -> None:
+            run = getattr(Pipeline, name)
+
+            async def execute(pipe: Any, conn: Any, commands: Any, *args: Any) -> Any:
+                spends = any("HINCRBY" in command[0] for command in commands)
+                if not spends or cuts:
+                    return await run(pipe, conn, commands, *args)
+                cuts.append(name)
+                if landed:
+                    # The client stops watching when it reads the reply, so
+                    # one that never read it is still watching.
+                    watching: bool = pipe.watching
+                    await run(pipe, conn, commands, *args)
+                    pipe.watching = watching
+                raise RedisConnectionError("connection lost")
+
+            monkeypatch.setattr(Pipeline, name, execute)
+
+        cutting("_execute_transaction")
+        cutting("_execute_pipeline")
+
+        async def run() -> None:
+            await self._count(store, _batch_event("b1"))
+            assert cuts
+            await self._count(store, _batch_event("b1"))
+            assert await self._spent(store) == (Decimal(3), 1)
+
+        asyncio.run(run())
+
+    def test_a_batch_redis_never_took_is_counted_by_the_next_fetch(
         self, store: CostRollupStore, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         async def run() -> None:
-            count = store._count
+            with monkeypatch.context() as down:
 
-            async def fail(entries: Any) -> None:
-                raise ConnectionError("redis went away")
+                async def refuse(*args: Any, **kwargs: Any) -> Any:
+                    raise RedisConnectionError("redis is down")
 
-            monkeypatch.setattr(store, "_count", fail)
-            with pytest.raises(ConnectionError):
-                await self._count(store, _batch_event("b1"))
-            monkeypatch.setattr(store, "_count", count)
+                down.setattr(Pipeline, "_execute_transaction", refuse)
+                down.setattr(Pipeline, "immediate_execute_command", refuse)
+                with pytest.raises(RedisConnectionError):
+                    await self._count(store, _batch_event("b1"))
             assert await self._count(store, _batch_event("b1")) == 1
+            assert await self._spent(store) == (Decimal(3), 1)
+
+        asyncio.run(run())
+
+    def test_two_instances_fetching_at_once_count_the_batch_once(
+        self, store: CostRollupStore
+    ) -> None:
+        async def run() -> None:
+            counted = await asyncio.gather(
+                *(self._count(store, _batch_event("b1")) for _ in range(5))
+            )
+            assert sum(counted) == 1
+            assert await self._spent(store) == (Decimal(3), 1)
 
         asyncio.run(run())
 
