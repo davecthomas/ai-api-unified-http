@@ -2998,6 +2998,19 @@
             "description": "Model name; omit to use the engine's default model.",
             "title": "Model"
           },
+          "pin": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Answer this call with one of the router's own models, as `engine:model`, without classifying it. It still falls back along the chain that holds the model. Needs engine `auto`. To use any other model, send `engine` and `model`. Not with `stream`.",
+            "title": "Pin"
+          },
           "prompt": {
             "maxLength": 200000,
             "title": "Prompt",
@@ -3042,6 +3055,19 @@
             ],
             "description": "Timeout for each provider attempt, in seconds. Must be above 0. Retries and fallbacks each get their own, so the whole request can take longer. On the Bedrock engines it is the read timeout of the AWS connection. Omit it for the provider SDK's own timeout.",
             "title": "Request Timeout Seconds"
+          },
+          "route": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Send this call to a tier of the router by name, without classifying it, or to its `default` chain. Needs engine `auto` and a router; a tier it does not have is a 400.",
+            "title": "Route"
           },
           "stream": {
             "default": false,
@@ -3631,6 +3657,19 @@
             "description": "Model name; omit to use the engine's default model.",
             "title": "Model"
           },
+          "pin": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Answer this call with one of the router's own models, as `engine:model`, without classifying it. It still falls back along the chain that holds the model. Needs engine `auto`. To use any other model, send `engine` and `model`. Not with `stream`.",
+            "title": "Pin"
+          },
           "prompt_cache": {
             "anyOf": [
               {
@@ -3641,6 +3680,20 @@
               }
             ],
             "description": "Ask the provider to cache the system prompt and tool definitions for reuse. Engines without a cache control ignore it."
+          },
+          "provider_options": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "maxProperties": 20,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Settings sent to the provider as they are: `top_p`, `top_k`, `seed`, `stop`, `stop_sequences`, `frequency_penalty`, `presence_penalty`, `parallel_tool_calls`, `truncation` and `verbosity`. A provider refuses one it does not have, and a fallback model gets the same ones. Any other name is a 400.",
+            "title": "Provider Options"
           },
           "purpose": {
             "anyOf": [
@@ -3686,6 +3739,45 @@
             ],
             "description": "'none' sends one attempt per model instead of the provider's own retry schedule (the Anthropic and OpenAI SDKs retry a 429, a 5xx, or a timeout twice). Pair it with a short request_timeout_seconds on a deployment whose completions.fallback_on includes 'timeout', so a hung model fails over in seconds rather than after three full deadlines. Omit it for the deployment's completions.retry_policy.",
             "title": "Retry Policy"
+          },
+          "route": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Send this call to a tier of the router by name, without classifying it, or to its `default` chain. Needs engine `auto` and a router; a tier it does not have is a 400.",
+            "title": "Route"
+          },
+          "route_ceiling": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The highest tier the router may pick for this call; a tier that fails does not move above it either.",
+            "title": "Route Ceiling"
+          },
+          "route_floor": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The lowest tier the router may pick for this call. Send the last turn's `route_tier` to keep a conversation from dropping to a lesser model on a short follow-up.",
+            "title": "Route Floor"
           },
           "stream": {
             "default": false,
@@ -6566,14 +6658,554 @@
         "title": "ResponsesRequest",
         "type": "object"
       },
+      "RoutePreviewRequest": {
+        "description": "A request to say where a call would go, and what it could cost.",
+        "properties": {
+          "count_tokens": {
+            "default": false,
+            "description": "Ask the provider to count the prompt where the engine can, rather than estimating from its length.",
+            "title": "Count Tokens",
+            "type": "boolean"
+          },
+          "engine": {
+            "description": "Completions engine token, e.g. 'openai', 'claude', 'google-gemini'. On completions, structured output, and conversation turns, 'auto' lets the difficulty router pick the model: the router of the request's model profile, else the deployment's. `model` is then ignored. With no router configured, 'auto' runs on the configured default model. The response names the model that answered and the tier it was placed in.",
+            "title": "Engine",
+            "type": "string"
+          },
+          "fallback": {
+            "default": true,
+            "description": "Whether the request may be retried on the deployment's fallback chain (completions.fallbacks in models.json) when the requested model is overloaded, rate limited past its backoff, or out of quota. Set false when only the requested model will do. Has no effect on a deployment with no chain. A candidate that failed recently is resting, and a request during its rest starts on the next candidate without asking it. Ignored, and treated as false, on a call made with a run grant key or with a user token that has a models list: such a call stays on the model it was checked against.",
+            "title": "Fallback",
+            "type": "boolean"
+          },
+          "max_response_tokens": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The answer length `usd_max` assumes. Omit for the engine's default.",
+            "title": "Max Response Tokens"
+          },
+          "messages": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A conversation to preview, as on /v1/conversations/turn.",
+            "title": "Messages"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Model name; omit to use the engine's default model.",
+            "title": "Model"
+          },
+          "prompt": {
+            "anyOf": [
+              {
+                "maxLength": 200000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The request to preview. Send this, `messages` or both.",
+            "title": "Prompt"
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.",
+            "examples": [
+              "summarize_ticket"
+            ],
+            "title": "Purpose"
+          },
+          "route": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "As on /v1/conversations/turn.",
+            "title": "Route"
+          },
+          "route_ceiling": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "As on /v1/conversations/turn.",
+            "title": "Route Ceiling"
+          },
+          "route_floor": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "As on /v1/conversations/turn.",
+            "title": "Route Floor"
+          },
+          "system_prompt": {
+            "anyOf": [
+              {
+                "maxLength": 50000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System Prompt"
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "maxLength": 128,
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "maxProperties": 20,
+                "propertyNames": {
+                  "pattern": "^[a-z0-9_]{1,64}$"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Your own data about this call, such as your customer, end-user or project ids, added to every log and cost event it emits as `tag_<name>` fields, so you can filter logs and split spend by it. Send opaque ids, never emails or names: values are logged as sent. At most 20 tags; names are 1 to 64 lowercase letters, digits or underscores; values are strings, numbers or booleans, at most 128 characters as text and not blank. Names the service sets itself are refused, so use your own (`customer_project`, not `project`): team, project, run_id, profile_id, credential_ref, tenant, purpose, a run grant's own tags, and the library's RESERVED_OBSERVABILITY_TAG_KEYS (caller_id, session_id, workflow_id, request_id, service, config_id, config_version, config_env, route_id, route_tier, route_method, router_role, candidate_index, model_pin, classifier_role, guardrail_check, guardrail_flags, speech_session_id). A refused tag is a 400 `invalid_tags` whose `tag` names it. Tags are never sent to the provider and are not part of the cache key.",
+            "examples": [
+              {
+                "ab_bucket": "b",
+                "attempt": 2,
+                "feature": "summaries"
+              }
+            ],
+            "title": "Tags"
+          }
+        },
+        "required": [
+          "engine"
+        ],
+        "title": "RoutePreviewRequest",
+        "type": "object"
+      },
+      "RoutePreviewResponse": {
+        "description": "Where the call would go first, and the most it should cost.\n\nNo model answers, so the record's answering-call fields are null; `calls`\nlists the classifier's calls, which are real and billed.",
+        "properties": {
+          "billed_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many of `calls` the provider reported usage for.",
+            "title": "Billed Calls"
+          },
+          "calls": {
+            "description": "Every provider call the request made, in order. Empty on a cache hit, which made none.",
+            "items": {
+              "$ref": "#/components/schemas/RequestCall"
+            },
+            "title": "Calls",
+            "type": "array"
+          },
+          "confidence": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The classifier's confidence, when it gave one.",
+            "title": "Confidence"
+          },
+          "config_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A hash of the configuration that built the client which answered: its engine, model, fallback chain and router. Two answers with one `config_id` were served under the same setup.",
+            "title": "Config Id"
+          },
+          "config_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The `config_version` label of the deployment's models document.",
+            "title": "Config Version"
+          },
+          "engine": {
+            "description": "The engine that would answer first.",
+            "title": "Engine",
+            "type": "string"
+          },
+          "estimated_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many calls were priced from estimated tokens, as a stream closed before the provider reported its usage is.",
+            "title": "Estimated Calls"
+          },
+          "failed_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many of `calls` ended in an error.",
+            "title": "Failed Calls"
+          },
+          "input_token_source": {
+            "description": "`provider` when the provider counted them, else `estimated`.",
+            "title": "Input Token Source",
+            "type": "string"
+          },
+          "input_tokens": {
+            "description": "The prompt's input tokens.",
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "max_output_tokens": {
+            "description": "The answer length `usd_max` assumes.",
+            "title": "Max Output Tokens",
+            "type": "integer"
+          },
+          "method": {
+            "description": "How the tier was chosen, as in `route_method`; `direct` when no router was asked.",
+            "title": "Method",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The model that would answer first.",
+            "title": "Model"
+          },
+          "pricing_effective_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pricing Effective Date"
+          },
+          "pricing_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pricing Source"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The vendor whose model answered: openai, anthropic, google, ...",
+            "title": "Provider"
+          },
+          "provider_reported_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The exact model the provider named in the answer, such as the dated version behind an alias. `model` is the one asked for. Null when the provider named none: Bedrock, and every image, video, voice and classification call. Never a copy of `model`, so null means unknown.",
+            "title": "Provider Reported Model"
+          },
+          "provider_response_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The provider's own id for the answer; on Bedrock, the AWS request id. Null when the provider gave none.",
+            "title": "Provider Response Id"
+          },
+          "request_elapsed_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long the request was open in the library, in milliseconds: every attempt, fallback and classifier call included.",
+            "title": "Request Elapsed Ms"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The request's id, also in the `X-Request-Id` response header. It is `request_id` in the request's `ai_api_request_cost` event in the cost file and `tag_request_id` on each call's `ai_api_call_cost` event, so keep it beside what the call was for. A caller with a service API key chooses it by sending `X-Request-Id`; otherwise the service makes one.",
+            "title": "Request Id"
+          },
+          "request_operation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The record's `operation`: the library call that was made, such as `asend_conversation`. Null without a record.",
+            "title": "Request Operation"
+          },
+          "request_started_at_utc": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the library opened the request, ISO 8601 UTC.",
+            "title": "Request Started At Utc"
+          },
+          "thinking": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The thinking level that model would apply.",
+            "title": "Thinking"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The router's tier; null off a router or on its default chain.",
+            "title": "Tier"
+          },
+          "unpriced_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many billed calls have an amount the library could not price. Above zero, the request's totals are null.",
+            "title": "Unpriced Calls"
+          },
+          "usd_classifier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the router's classifier calls cost in USD, as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.",
+            "title": "Usd Classifier"
+          },
+          "usd_cost": {
+            "description": "What the preview itself spent classifying.",
+            "title": "Usd Cost",
+            "type": "string"
+          },
+          "usd_input": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the input would cost. Null when the model is unpriced.",
+            "title": "Usd Input"
+          },
+          "usd_max": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The input and a full-length answer, thinking included: the most the first model should cost. A fallback adds to it. Null when the model is unpriced.",
+            "title": "Usd Max"
+          },
+          "usd_wasted": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What was billed for answers the request did not return, such as an attempt before a fallback, in USD as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.",
+            "title": "Usd Wasted"
+          }
+        },
+        "required": [
+          "method",
+          "engine",
+          "input_tokens",
+          "input_token_source",
+          "max_output_tokens",
+          "usd_cost"
+        ],
+        "title": "RoutePreviewResponse",
+        "type": "object"
+      },
       "RouteRequest": {
         "description": "A request to pick a tier without answering it.",
         "properties": {
+          "messages": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A conversation to place, as on /v1/conversations/turn. A history with one engine's tool calls in it stays with that engine's family, as a turn would.",
+            "title": "Messages"
+          },
           "prompt": {
-            "maxLength": 200000,
-            "minLength": 1,
-            "title": "Prompt",
-            "type": "string"
+            "anyOf": [
+              {
+                "maxLength": 200000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The request to place. Send this, `messages` or both.",
+            "title": "Prompt"
           },
           "provider_options": {
             "anyOf": [
@@ -6652,8 +7284,7 @@
           }
         },
         "required": [
-          "router",
-          "prompt"
+          "router"
         ],
         "title": "RouteRequest",
         "type": "object"
@@ -7986,6 +8617,19 @@
             "description": "Model name; omit to use the engine's default model.",
             "title": "Model"
           },
+          "pin": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Answer this call with one of the router's own models, as `engine:model`, without classifying it. It still falls back along the chain that holds the model. Needs engine `auto`. To use any other model, send `engine` and `model`. Not with `stream`.",
+            "title": "Pin"
+          },
           "prompt": {
             "anyOf": [
               {
@@ -8008,6 +8652,20 @@
               }
             ],
             "description": "Ask the provider to cache the system prompt and tool definitions for reuse. Engines without a cache control ignore it."
+          },
+          "provider_options": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "maxProperties": 20,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Settings sent to the provider as they are: `top_p`, `top_k`, `seed`, `stop`, `stop_sequences`, `frequency_penalty`, `presence_penalty`, `parallel_tool_calls`, `truncation` and `verbosity`. A provider refuses one it does not have, and a fallback model gets the same ones. Any other name is a 400.",
+            "title": "Provider Options"
           },
           "purpose": {
             "anyOf": [
@@ -8059,6 +8717,45 @@
             ],
             "description": "'none' sends one attempt per model instead of the provider's own retry schedule (the Anthropic and OpenAI SDKs retry a 429, a 5xx, or a timeout twice). Pair it with a short request_timeout_seconds on a deployment whose completions.fallback_on includes 'timeout', so a hung model fails over in seconds rather than after three full deadlines. Omit it for the deployment's completions.retry_policy.",
             "title": "Retry Policy"
+          },
+          "route": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Send this call to a tier of the router by name, without classifying it, or to its `default` chain. Needs engine `auto` and a router; a tier it does not have is a 400.",
+            "title": "Route"
+          },
+          "route_ceiling": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The highest tier the router may pick for this call; a tier that fails does not move above it either.",
+            "title": "Route Ceiling"
+          },
+          "route_floor": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The lowest tier the router may pick for this call. Send the last turn's `route_tier` to keep a conversation from dropping to a lesser model on a short follow-up.",
+            "title": "Route Floor"
           },
           "system_prompt": {
             "anyOf": [
@@ -12553,6 +13250,78 @@
           }
         },
         "summary": "Pick a tier for a request without answering it",
+        "tags": [
+          "routing"
+        ]
+      }
+    },
+    "/v1/route/preview": {
+      "post": {
+        "description": "Preview a completion, structured call or turn without sending it.\n\nThe tier is picked as the call itself would pick it, by the same client,\nso the classifier's call is real and billed. No answering model is\ncalled, except to count tokens when the request asks for that.",
+        "operationId": "route_preview_v1_route_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoutePreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoutePreviewResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Say where a request would go and what it could cost",
         "tags": [
           "routing"
         ]

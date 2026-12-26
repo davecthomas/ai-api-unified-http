@@ -75,7 +75,7 @@ conversation's, or another caller's. `router_guard.py` refuses it: at startup
 for the service's own router, and for a profile when it is registered and when
 its routed client is built, which catches a profile stored before the check.
 The library's own answer for a shared client is a per-turn floor
-(`route_floor`), which the conversation route does not take yet.
+(`route_floor`), which the conversation route takes from 3.6.0.
 `POST /v1/route` builds a router per request and is not checked.
 
 At startup `verify_default_models` builds the default completions (`auto`,

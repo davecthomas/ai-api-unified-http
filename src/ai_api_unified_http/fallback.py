@@ -191,9 +191,14 @@ def outcome_fields(result: Any) -> dict[str, Any]:
     vendor: str | None = _text_or_none(getattr(result, "provider", None))
     if vendor is not None:
         record["provider"] = vendor
+    # A prompt sent to one tier's own client passed no router to fill the
+    # envelope in; its record has the tier.
+    cost: Any = getattr(result, "cost", None)
     return {
-        "route_tier": _text_or_none(getattr(result, "route_tier", None)),
-        "route_method": _text_or_none(getattr(result, "route_method", None)),
+        "route_tier": _text_or_none(getattr(result, "route_tier", None))
+        or _text_or_none(getattr(cost, "served_by_tier", None)),
+        "route_method": _text_or_none(getattr(result, "route_method", None))
+        or _text_or_none(getattr(cost, "served_by_method", None)),
         "route_confidence": (
             float(confidence)
             if isinstance(confidence, (int, float)) and not isinstance(confidence, bool)

@@ -60,6 +60,7 @@ BODIES: dict[str, dict[str, Any]] = {
     },
     "/v1/embeddings": {"engine": "openai", "inputs": ["hi"]},
     "/v1/tokens/count": {"engine": "claude", "prompt": "hi"},
+    "/v1/route/preview": {"engine": "claude", "prompt": "hi"},
     "/v1/batches": {
         "engine": "claude",
         "requests": [{"custom_id": "a", "prompt": "hi"}],

@@ -718,6 +718,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/route/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Say where a request would go and what it could cost
+         * @description Preview a completion, structured call or turn without sending it.
+         *
+         *     The tier is picked as the call itself would pick it, by the same client,
+         *     so the classifier's call is real and billed. No answering model is
+         *     called, except to count tokens when the request asks for that.
+         */
+        post: operations["route_preview_v1_route_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/run-grants": {
         parameters: {
             query?: never;
@@ -2458,6 +2482,11 @@ export interface components {
              * @description Model name; omit to use the engine's default model.
              */
             model?: string | null;
+            /**
+             * Pin
+             * @description Answer this call with one of the router's own models, as `engine:model`, without classifying it. It still falls back along the chain that holds the model. Needs engine `auto`. To use any other model, send `engine` and `model`. Not with `stream`.
+             */
+            pin?: string | null;
             /** Prompt */
             prompt: string;
             /** @description Ask the provider to cache the system prompt and tool definitions for reuse. Engines without a cache control ignore it. */
@@ -2473,6 +2502,11 @@ export interface components {
              * @description Timeout for each provider attempt, in seconds. Must be above 0. Retries and fallbacks each get their own, so the whole request can take longer. On the Bedrock engines it is the read timeout of the AWS connection. Omit it for the provider SDK's own timeout.
              */
             request_timeout_seconds?: number | null;
+            /**
+             * Route
+             * @description Send this call to a tier of the router by name, without classifying it, or to its `default` chain. Needs engine `auto` and a router; a tier it does not have is a 400.
+             */
+            route?: string | null;
             /**
              * Stream
              * @description When true the response is text/event-stream (SSE). With PII redaction on input only, the prompt is redacted before the stream opens. While redaction covers output, a stream is refused with 400.
@@ -2731,8 +2765,20 @@ export interface components {
              * @description Model name; omit to use the engine's default model.
              */
             model?: string | null;
+            /**
+             * Pin
+             * @description Answer this call with one of the router's own models, as `engine:model`, without classifying it. It still falls back along the chain that holds the model. Needs engine `auto`. To use any other model, send `engine` and `model`. Not with `stream`.
+             */
+            pin?: string | null;
             /** @description Ask the provider to cache the system prompt and tool definitions for reuse. Engines without a cache control ignore it. */
             prompt_cache?: components["schemas"]["PromptCache"] | null;
+            /**
+             * Provider Options
+             * @description Settings sent to the provider as they are: `top_p`, `top_k`, `seed`, `stop`, `stop_sequences`, `frequency_penalty`, `presence_penalty`, `parallel_tool_calls`, `truncation` and `verbosity`. A provider refuses one it does not have, and a fallback model gets the same ones. Any other name is a 400.
+             */
+            provider_options?: {
+                [key: string]: unknown;
+            } | null;
             /**
              * Purpose
              * @description What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.
@@ -2749,6 +2795,21 @@ export interface components {
              * @description 'none' sends one attempt per model instead of the provider's own retry schedule (the Anthropic and OpenAI SDKs retry a 429, a 5xx, or a timeout twice). Pair it with a short request_timeout_seconds on a deployment whose completions.fallback_on includes 'timeout', so a hung model fails over in seconds rather than after three full deadlines. Omit it for the deployment's completions.retry_policy.
              */
             retry_policy?: ("default" | "none") | null;
+            /**
+             * Route
+             * @description Send this call to a tier of the router by name, without classifying it, or to its `default` chain. Needs engine `auto` and a router; a tier it does not have is a 400.
+             */
+            route?: string | null;
+            /**
+             * Route Ceiling
+             * @description The highest tier the router may pick for this call; a tier that fails does not move above it either.
+             */
+            route_ceiling?: string | null;
+            /**
+             * Route Floor
+             * @description The lowest tier the router may pick for this call. Send the last turn's `route_tier` to keep a conversation from dropping to a lesser model on a short follow-up.
+             */
+            route_floor?: string | null;
             /**
              * Stream
              * @description Stream the turn over SSE: `chunk` events with text pieces (`thinking` pieces too with include_thinking), then one `done` event carrying the same body a buffered turn returns, or one `error` event. Every engine streams the turn as the model writes it. A grant key, or a deployment whose guardrails check output, gets the same events in one piece. While PII redaction covers output, a stream is refused with 400.
@@ -4037,12 +4098,255 @@ export interface components {
             [key: string]: unknown;
         };
         /**
+         * RoutePreviewRequest
+         * @description A request to say where a call would go, and what it could cost.
+         */
+        RoutePreviewRequest: {
+            /**
+             * Count Tokens
+             * @description Ask the provider to count the prompt where the engine can, rather than estimating from its length.
+             * @default false
+             */
+            count_tokens: boolean;
+            /**
+             * Engine
+             * @description Completions engine token, e.g. 'openai', 'claude', 'google-gemini'. On completions, structured output, and conversation turns, 'auto' lets the difficulty router pick the model: the router of the request's model profile, else the deployment's. `model` is then ignored. With no router configured, 'auto' runs on the configured default model. The response names the model that answered and the tier it was placed in.
+             */
+            engine: string;
+            /**
+             * Fallback
+             * @description Whether the request may be retried on the deployment's fallback chain (completions.fallbacks in models.json) when the requested model is overloaded, rate limited past its backoff, or out of quota. Set false when only the requested model will do. Has no effect on a deployment with no chain. A candidate that failed recently is resting, and a request during its rest starts on the next candidate without asking it. Ignored, and treated as false, on a call made with a run grant key or with a user token that has a models list: such a call stays on the model it was checked against.
+             * @default true
+             */
+            fallback: boolean;
+            /**
+             * Max Response Tokens
+             * @description The answer length `usd_max` assumes. Omit for the engine's default.
+             */
+            max_response_tokens?: number | null;
+            /**
+             * Messages
+             * @description A conversation to preview, as on /v1/conversations/turn.
+             */
+            messages?: {
+                [key: string]: unknown;
+            }[] | null;
+            /**
+             * Model
+             * @description Model name; omit to use the engine's default model.
+             */
+            model?: string | null;
+            /**
+             * Prompt
+             * @description The request to preview. Send this, `messages` or both.
+             */
+            prompt?: string | null;
+            /**
+             * Purpose
+             * @description What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.
+             * @example summarize_ticket
+             */
+            purpose?: string | null;
+            /**
+             * Route
+             * @description As on /v1/conversations/turn.
+             */
+            route?: string | null;
+            /**
+             * Route Ceiling
+             * @description As on /v1/conversations/turn.
+             */
+            route_ceiling?: string | null;
+            /**
+             * Route Floor
+             * @description As on /v1/conversations/turn.
+             */
+            route_floor?: string | null;
+            /** System Prompt */
+            system_prompt?: string | null;
+            /**
+             * Tags
+             * @description Your own data about this call, such as your customer, end-user or project ids, added to every log and cost event it emits as `tag_<name>` fields, so you can filter logs and split spend by it. Send opaque ids, never emails or names: values are logged as sent. At most 20 tags; names are 1 to 64 lowercase letters, digits or underscores; values are strings, numbers or booleans, at most 128 characters as text and not blank. Names the service sets itself are refused, so use your own (`customer_project`, not `project`): team, project, run_id, profile_id, credential_ref, tenant, purpose, a run grant's own tags, and the library's RESERVED_OBSERVABILITY_TAG_KEYS (caller_id, session_id, workflow_id, request_id, service, config_id, config_version, config_env, route_id, route_tier, route_method, router_role, candidate_index, model_pin, classifier_role, guardrail_check, guardrail_flags, speech_session_id). A refused tag is a 400 `invalid_tags` whose `tag` names it. Tags are never sent to the provider and are not part of the cache key.
+             * @example {
+             *       "ab_bucket": "b",
+             *       "attempt": 2,
+             *       "feature": "summaries"
+             *     }
+             */
+            tags?: {
+                [key: string]: string | number | boolean;
+            } | null;
+        };
+        /**
+         * RoutePreviewResponse
+         * @description Where the call would go first, and the most it should cost.
+         *
+         *     No model answers, so the record's answering-call fields are null; `calls`
+         *     lists the classifier's calls, which are real and billed.
+         */
+        RoutePreviewResponse: {
+            /**
+             * Billed Calls
+             * @description How many of `calls` the provider reported usage for.
+             */
+            billed_calls?: number | null;
+            /**
+             * Calls
+             * @description Every provider call the request made, in order. Empty on a cache hit, which made none.
+             */
+            calls?: components["schemas"]["RequestCall"][];
+            /**
+             * Confidence
+             * @description The classifier's confidence, when it gave one.
+             */
+            confidence?: number | null;
+            /**
+             * Config Id
+             * @description A hash of the configuration that built the client which answered: its engine, model, fallback chain and router. Two answers with one `config_id` were served under the same setup.
+             */
+            config_id?: string | null;
+            /**
+             * Config Version
+             * @description The `config_version` label of the deployment's models document.
+             */
+            config_version?: string | null;
+            /**
+             * Engine
+             * @description The engine that would answer first.
+             */
+            engine: string;
+            /**
+             * Estimated Calls
+             * @description How many calls were priced from estimated tokens, as a stream closed before the provider reported its usage is.
+             */
+            estimated_calls?: number | null;
+            /**
+             * Failed Calls
+             * @description How many of `calls` ended in an error.
+             */
+            failed_calls?: number | null;
+            /**
+             * Input Token Source
+             * @description `provider` when the provider counted them, else `estimated`.
+             */
+            input_token_source: string;
+            /**
+             * Input Tokens
+             * @description The prompt's input tokens.
+             */
+            input_tokens: number;
+            /**
+             * Max Output Tokens
+             * @description The answer length `usd_max` assumes.
+             */
+            max_output_tokens: number;
+            /**
+             * Method
+             * @description How the tier was chosen, as in `route_method`; `direct` when no router was asked.
+             */
+            method: string;
+            /**
+             * Model
+             * @description The model that would answer first.
+             */
+            model?: string | null;
+            /** Pricing Effective Date */
+            pricing_effective_date?: string | null;
+            /** Pricing Source */
+            pricing_source?: string | null;
+            /**
+             * Provider
+             * @description The vendor whose model answered: openai, anthropic, google, ...
+             */
+            provider?: string | null;
+            /**
+             * Provider Reported Model
+             * @description The exact model the provider named in the answer, such as the dated version behind an alias. `model` is the one asked for. Null when the provider named none: Bedrock, and every image, video, voice and classification call. Never a copy of `model`, so null means unknown.
+             */
+            provider_reported_model?: string | null;
+            /**
+             * Provider Response Id
+             * @description The provider's own id for the answer; on Bedrock, the AWS request id. Null when the provider gave none.
+             */
+            provider_response_id?: string | null;
+            /**
+             * Request Elapsed Ms
+             * @description How long the request was open in the library, in milliseconds: every attempt, fallback and classifier call included.
+             */
+            request_elapsed_ms?: number | null;
+            /**
+             * Request Id
+             * @description The request's id, also in the `X-Request-Id` response header. It is `request_id` in the request's `ai_api_request_cost` event in the cost file and `tag_request_id` on each call's `ai_api_call_cost` event, so keep it beside what the call was for. A caller with a service API key chooses it by sending `X-Request-Id`; otherwise the service makes one.
+             */
+            request_id?: string | null;
+            /**
+             * Request Operation
+             * @description The record's `operation`: the library call that was made, such as `asend_conversation`. Null without a record.
+             */
+            request_operation?: string | null;
+            /**
+             * Request Started At Utc
+             * @description When the library opened the request, ISO 8601 UTC.
+             */
+            request_started_at_utc?: string | null;
+            /**
+             * Thinking
+             * @description The thinking level that model would apply.
+             */
+            thinking?: string | null;
+            /**
+             * Tier
+             * @description The router's tier; null off a router or on its default chain.
+             */
+            tier?: string | null;
+            /**
+             * Unpriced Calls
+             * @description How many billed calls have an amount the library could not price. Above zero, the request's totals are null.
+             */
+            unpriced_calls?: number | null;
+            /**
+             * Usd Classifier
+             * @description What the router's classifier calls cost in USD, as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.
+             */
+            usd_classifier?: string | null;
+            /**
+             * Usd Cost
+             * @description What the preview itself spent classifying.
+             */
+            usd_cost: string;
+            /**
+             * Usd Input
+             * @description What the input would cost. Null when the model is unpriced.
+             */
+            usd_input?: string | null;
+            /**
+             * Usd Max
+             * @description The input and a full-length answer, thinking included: the most the first model should cost. A fallback adds to it. Null when the model is unpriced.
+             */
+            usd_max?: string | null;
+            /**
+             * Usd Wasted
+             * @description What was billed for answers the request did not return, such as an attempt before a fallback, in USD as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.
+             */
+            usd_wasted?: string | null;
+        };
+        /**
          * RouteRequest
          * @description A request to pick a tier without answering it.
          */
         RouteRequest: {
-            /** Prompt */
-            prompt: string;
+            /**
+             * Messages
+             * @description A conversation to place, as on /v1/conversations/turn. A history with one engine's tool calls in it stays with that engine's family, as a turn would.
+             */
+            messages?: {
+                [key: string]: unknown;
+            }[] | null;
+            /**
+             * Prompt
+             * @description The request to place. Send this, `messages` or both.
+             */
+            prompt?: string | null;
             /**
              * Provider Options
              * @description Routing options such as route, route_floor, and route_ceiling, as the library accepts them.
@@ -4670,10 +4974,22 @@ export interface components {
              * @description Model name; omit to use the engine's default model.
              */
             model?: string | null;
+            /**
+             * Pin
+             * @description Answer this call with one of the router's own models, as `engine:model`, without classifying it. It still falls back along the chain that holds the model. Needs engine `auto`. To use any other model, send `engine` and `model`. Not with `stream`.
+             */
+            pin?: string | null;
             /** Prompt */
             prompt?: string | null;
             /** @description Ask the provider to cache the system prompt and tool definitions for reuse. Engines without a cache control ignore it. */
             prompt_cache?: components["schemas"]["PromptCache"] | null;
+            /**
+             * Provider Options
+             * @description Settings sent to the provider as they are: `top_p`, `top_k`, `seed`, `stop`, `stop_sequences`, `frequency_penalty`, `presence_penalty`, `parallel_tool_calls`, `truncation` and `verbosity`. A provider refuses one it does not have, and a fallback model gets the same ones. Any other name is a 400.
+             */
+            provider_options?: {
+                [key: string]: unknown;
+            } | null;
             /**
              * Purpose
              * @description What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.
@@ -4697,6 +5013,21 @@ export interface components {
              * @description 'none' sends one attempt per model instead of the provider's own retry schedule (the Anthropic and OpenAI SDKs retry a 429, a 5xx, or a timeout twice). Pair it with a short request_timeout_seconds on a deployment whose completions.fallback_on includes 'timeout', so a hung model fails over in seconds rather than after three full deadlines. Omit it for the deployment's completions.retry_policy.
              */
             retry_policy?: ("default" | "none") | null;
+            /**
+             * Route
+             * @description Send this call to a tier of the router by name, without classifying it, or to its `default` chain. Needs engine `auto` and a router; a tier it does not have is a 400.
+             */
+            route?: string | null;
+            /**
+             * Route Ceiling
+             * @description The highest tier the router may pick for this call; a tier that fails does not move above it either.
+             */
+            route_ceiling?: string | null;
+            /**
+             * Route Floor
+             * @description The lowest tier the router may pick for this call. Send the last turn's `route_tier` to keep a conversation from dropping to a lesser model on a short follow-up.
+             */
+            route_floor?: string | null;
             /** System Prompt */
             system_prompt?: string | null;
             /**
@@ -7322,6 +7653,66 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    route_preview_v1_route_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoutePreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoutePreviewResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

@@ -111,6 +111,7 @@ PROFILE_PATHS: Final[frozenset[str]] = frozenset(
         "/v1/speech-to-speech",
         "/v1/speech-to-speech/capabilities",
         "/v1/route",
+        "/v1/route/preview",
         "/openai/v1/chat/completions",
         "/openai/v1/responses",
         "/openai/v1/embeddings",

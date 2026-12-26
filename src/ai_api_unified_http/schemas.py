@@ -146,6 +146,64 @@ class CachedRequest(BaseModel):
     )
 
 
+class RoutedRequest(BaseModel):
+    """The choices a request may make for itself when the router answers it."""
+
+    route: str | None = Field(
+        default=None,
+        max_length=64,
+        description=(
+            "Send this call to a tier of the router by name, without "
+            "classifying it, or to its `default` chain. Needs engine `auto` "
+            "and a router; a tier it does not have is a 400."
+        ),
+    )
+    pin: str | None = Field(
+        default=None,
+        max_length=300,
+        description=(
+            "Answer this call with one of the router's own models, as "
+            "`engine:model`, without classifying it. It still falls back "
+            "along the chain that holds the model. Needs engine `auto`. To "
+            "use any other model, send `engine` and `model`. Not with "
+            "`stream`."
+        ),
+    )
+
+
+class TunedRequest(RoutedRequest):
+    """The router's limits and the provider settings of one call."""
+
+    route_floor: str | None = Field(
+        default=None,
+        max_length=64,
+        description=(
+            "The lowest tier the router may pick for this call. Send the "
+            "last turn's `route_tier` to keep a conversation from dropping "
+            "to a lesser model on a short follow-up."
+        ),
+    )
+    route_ceiling: str | None = Field(
+        default=None,
+        max_length=64,
+        description=(
+            "The highest tier the router may pick for this call; a tier "
+            "that fails does not move above it either."
+        ),
+    )
+    provider_options: dict[str, Any] | None = Field(
+        default=None,
+        max_length=20,
+        description=(
+            "Settings sent to the provider as they are: `top_p`, `top_k`, "
+            "`seed`, `stop`, `stop_sequences`, `frequency_penalty`, "
+            "`presence_penalty`, `parallel_tool_calls`, `truncation` and "
+            "`verbosity`. A provider refuses one it does not have, and a "
+            "fallback model gets the same ones. Any other name is a 400."
+        ),
+    )
+
+
 class EngineSelection(BaseModel):
     """Common provider-selection fields accepted by every model-invoking route."""
 
@@ -514,7 +572,7 @@ class BuiltinToolOutcome(BaseModel):
     )
 
 
-class CompletionRequest(EngineSelection, TaggedRequest, CachedRequest):
+class CompletionRequest(EngineSelection, TaggedRequest, CachedRequest, RoutedRequest):
     prompt: str = Field(max_length=MAX_PROMPT_CHARS)
     attachments: list[Attachment] | None = Field(
         default=None,
@@ -553,7 +611,7 @@ class CompletionRequest(EngineSelection, TaggedRequest, CachedRequest):
     )
 
 
-class StructuredRequest(EngineSelection, TaggedRequest, CachedRequest):
+class StructuredRequest(EngineSelection, TaggedRequest, CachedRequest, TunedRequest):
     prompt: str | None = Field(default=None, max_length=MAX_PROMPT_CHARS)
     messages: list[dict[str, Any]] | None = Field(
         default=None, max_length=MAX_CONVERSATION_MESSAGES
@@ -1391,7 +1449,9 @@ class ToolSchema(BaseModel):
     )
 
 
-class ConversationTurnRequest(EngineSelection, TaggedRequest, CachedRequest):
+class ConversationTurnRequest(
+    EngineSelection, TaggedRequest, CachedRequest, TunedRequest
+):
     engine: str | None = Field(
         default=None,
         description=(
@@ -2848,7 +2908,20 @@ class RouteRequest(TaggedRequest):
             "the service does not have."
         )
     )
-    prompt: str = Field(min_length=1, max_length=MAX_PROMPT_CHARS)
+    prompt: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_PROMPT_CHARS,
+        description="The request to place. Send this, `messages` or both.",
+    )
+    messages: list[dict[str, Any]] | None = Field(
+        default=None,
+        description=(
+            "A conversation to place, as on /v1/conversations/turn. A "
+            "history with one engine's tool calls in it stays with that "
+            "engine's family, as a turn would."
+        ),
+    )
     provider_options: dict[str, Any] | None = Field(
         default=None,
         description=(
@@ -2856,6 +2929,95 @@ class RouteRequest(TaggedRequest):
             "as the library accepts them."
         ),
     )
+
+
+class RoutePreviewRequest(EngineSelection, TaggedRequest):
+    """A request to say where a call would go, and what it could cost."""
+
+    prompt: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_PROMPT_CHARS,
+        description="The request to preview. Send this, `messages` or both.",
+    )
+    messages: list[dict[str, Any]] | None = Field(
+        default=None,
+        description="A conversation to preview, as on /v1/conversations/turn.",
+    )
+    system_prompt: str | None = Field(default=None, max_length=MAX_SYSTEM_PROMPT_CHARS)
+    max_response_tokens: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "The answer length `usd_max` assumes. Omit for the engine's default."
+        ),
+    )
+    route: str | None = Field(
+        default=None, max_length=64, description="As on /v1/conversations/turn."
+    )
+    route_floor: str | None = Field(
+        default=None, max_length=64, description="As on /v1/conversations/turn."
+    )
+    route_ceiling: str | None = Field(
+        default=None, max_length=64, description="As on /v1/conversations/turn."
+    )
+    count_tokens: bool = Field(
+        default=False,
+        description=(
+            "Ask the provider to count the prompt where the engine can, "
+            "rather than estimating from its length."
+        ),
+    )
+    fallback: bool = Field(default=True, description=FALLBACK_DESCRIPTION)
+
+
+class RoutePreviewResponse(RequestRecord):
+    """Where the call would go first, and the most it should cost.
+
+    No model answers, so the record's answering-call fields are null; `calls`
+    lists the classifier's calls, which are real and billed.
+    """
+
+    tier: str | None = Field(
+        default=None,
+        description="The router's tier; null off a router or on its default chain.",
+    )
+    method: str = Field(
+        description=(
+            "How the tier was chosen, as in `route_method`; `direct` when no "
+            "router was asked."
+        )
+    )
+    confidence: float | None = Field(
+        default=None, description="The classifier's confidence, when it gave one."
+    )
+    engine: str = Field(description="The engine that would answer first.")
+    model: str | None = Field(
+        default=None, description="The model that would answer first."
+    )
+    thinking: str | None = Field(
+        default=None, description="The thinking level that model would apply."
+    )
+    input_tokens: int = Field(description="The prompt's input tokens.")
+    input_token_source: str = Field(
+        description="`provider` when the provider counted them, else `estimated`."
+    )
+    max_output_tokens: int = Field(description="The answer length `usd_max` assumes.")
+    usd_input: str | None = Field(
+        default=None,
+        description="What the input would cost. Null when the model is unpriced.",
+    )
+    usd_max: str | None = Field(
+        default=None,
+        description=(
+            "The input and a full-length answer, thinking included: the most "
+            "the first model should cost. A fallback adds to it. Null when "
+            "the model is unpriced."
+        ),
+    )
+    pricing_source: str | None = None
+    pricing_effective_date: str | None = None
+    usd_cost: str = Field(description="What the preview itself spent classifying.")
 
 
 class RouteResponse(RequestRecord):

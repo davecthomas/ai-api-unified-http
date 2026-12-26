@@ -15,8 +15,8 @@ tier would raise the next conversation's, and with the deployment's router,
 the next caller's. So "ratchet" is refused wherever this service would put
 it on a pooled client: the deployment's router stops the service at
 startup, and a profile's router is refused when the profile is saved or
-used. A conversation that has to hold its tier needs a per-turn floor
-(`route_floor`) instead, which the conversation route does not take yet.
+used. A conversation that has to hold its tier sends the last turn's
+`route_tier` as `route_floor` instead (call_options.py).
 
 POST /v1/route builds a classify-only router for each request, so nothing
 is shared there and its `followup` is left alone.

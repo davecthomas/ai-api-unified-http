@@ -1142,6 +1142,7 @@ standard runners on public repositories.
 | GET | `/v1/models?engine=` | Model catalog: lifecycle and pricing |
 | GET | `/v1/catalog` | Every engine and model the library supports |
 | POST | `/v1/route` | Pick a router tier for a request without answering it |
+| POST | `/v1/route/preview` | Which model a request would go to, and the most it should cost |
 | POST | `/v1/batches` | Submit many prompts as one job, at batch pricing |
 | GET | `/v1/batches/{id}?engine=` | Batch status and counts |
 | GET | `/v1/batches/{id}/results?engine=` | Per-request results, once ended |
@@ -1595,6 +1596,33 @@ The response names the model that answered in `engine` and `model`, the tier
 in `route_tier`, and how the tier was chosen in `route_method`. `usd_cost` is
 priced at the answering model, and `usd_total` adds the classifier call.
 
+**Choosing for one call** (3.6.0). With `engine: "auto"`:
+
+| Field | Does | On |
+|---|---|---|
+| `route` | Sends the call to a tier by name, or to the `default` chain, without classifying it | `/v1/completions`, `/v1/structured`, `/v1/conversations/turn` |
+| `pin` | Answers with one of the router's own models, as `engine:model`, without classifying; it still falls back along that model's chain. Not with `stream` | the same three |
+| `route_floor` | The lowest tier the router may pick | `/v1/structured`, `/v1/conversations/turn` |
+| `route_ceiling` | The highest tier it may pick, or move to when a tier fails | the same two |
+
+To hold a conversation at its tier, send the last answer's `route_tier` as
+`route_floor`. A tier or model the router does not have, a floor above the
+ceiling, or any of these on a request that names an engine answers 400. The
+library lets a pin name any model; here it must be one of the router's,
+because each new name would add a client to the router every caller shares. To
+use another model, send `engine` and `model`: the call starts there and falls
+back along the deployment's chain.
+
+**Preview** (3.6.0). `POST /v1/route/preview` takes an `engine`, a `prompt` or
+`messages`, and the fields above except `pin`, and says where the call would
+go without sending it: `tier`, `method`, `confidence`, `engine`, `model`,
+`thinking`, `input_tokens`, and two amounts. `usd_input` is the prompt's cost
+and `usd_max` adds a full `max_response_tokens` answer, the most the first
+model should cost. The classifier's call is real, and `usd_cost` is what it
+cost. `count_tokens: true` has the provider count the prompt where the engine
+can; otherwise the count is an estimate, as `input_token_source` says. A user
+token needs the `completions` capability.
+
 **Classify only** (1.37.0). A caller that runs the tier's candidates itself
 sends its router document to `POST /v1/route` and gets the tier back without
 an answer:
@@ -1610,6 +1638,8 @@ an answer:
  "provider_options": {"route_floor": "standard"}}
 ```
 
+From 3.6.0 it takes `messages` too, with or instead of `prompt`.
+
 The router document has the same shape as `router` in `models.json`. The
 answer gives `tier`, `method`, `confidence`, the deciding `classifier`,
 `candidates` as `engine:model` strings, `thinking`, and `usd_cost`, which is
@@ -1624,6 +1654,23 @@ keys (`typesafe` for Jev), and the cost goes to the profile. A fallback the
 profile has no key for is skipped, and a main classifier without one sends
 every request to `default_tier`. Without a profile, the service's own keys
 are used. Run grant keys and user tokens cannot call this endpoint.
+
+### Provider settings
+
+From 3.6.0 `/v1/structured` and `/v1/conversations/turn` take
+`provider_options`, settings that go to the provider as they are: `top_p`,
+`top_k`, `seed`, `stop`, `stop_sequences`, `frequency_penalty`,
+`presence_penalty`, `parallel_tool_calls`, `truncation` and `verbosity`. A
+provider refuses a setting it does not have, and a fallback model is sent the
+same ones.
+
+Any other name answers 400. The library merges whatever it is given into the
+provider's request, which is safe for a program with its own keys. Here every
+caller shares the provider keys, so a request could otherwise replace its
+`messages` or `model` after the personal-data filter and the model deny list
+had read them, name another caller's stored response or sandbox, have the
+provider keep the conversation (`store`), or pick a service tier that costs
+more than the service records.
 
 ### Structured output schemas
 

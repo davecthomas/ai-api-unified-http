@@ -1,7 +1,13 @@
 # src/ai_api_unified_http/routes_route.py
 
 """
-POST /v1/route: pick a tier for a request without answering it.
+Where a request would go, without answering it.
+
+POST /v1/route/preview says which model an answering route would use for a
+request, and the most it should cost, on the deployment's own router or the
+profile's.
+
+POST /v1/route picks a tier from a router document the caller sends.
 
 A caller that runs the tier's candidates itself (the meta-harness runs each
 as a coding run) sends its router document and the request text, and gets
@@ -17,15 +23,33 @@ import logging
 from typing import Any, Final
 
 from ai_api_unified import AIFactory, AiRouteClassifier, AIRouterConfig
+from ai_api_unified.ai_base import AIRoutePreview
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
+from .call_options import CallOptionError, routing_options
+from .conversation_token import InvalidConversationTokenError
 from .profiles import ProfileScope
 from .request_record import collected_records, record_fields
 from .request_tags import apply_request_tags
-from .routes_v1 import _profile_scope
-from .schemas import ErrorResponse, RouteRequest, RouteResponse
+from .routes_v1 import (
+    _caller_of,
+    _client_for,
+    _expand_conversation_tokens,
+    _optional,
+    _profile_scope,
+    may_fall_back,
+    require_text_within_limit,
+)
+from .sandbox_ids import SandboxIdError, verified_sandbox_ids
+from .schemas import (
+    ErrorResponse,
+    RoutePreviewRequest,
+    RoutePreviewResponse,
+    RouteRequest,
+    RouteResponse,
+)
 
 ROUTE_PATH: Final[str] = "/v1/route"
 
@@ -89,6 +113,27 @@ def _names_sandbox(value: Any) -> bool:
     return False
 
 
+def _history(http_request: Request, request: Any) -> list[dict[str, Any]] | None:
+    """The request's messages as an answering route would read them.
+
+    Raises:
+        HTTPException: 400 when there is neither a prompt nor a message, or
+            a conversation token cannot be read; 413 when the text is over
+            the limit.
+    """
+    if request.prompt is None and not request.messages:
+        raise HTTPException(status_code=400, detail="Provide prompt or messages.")
+    require_text_within_limit(request)
+    if not request.messages:
+        return None
+    try:
+        return verified_sandbox_ids(
+            _expand_conversation_tokens(request.messages), _caller_of(http_request)
+        )
+    except (InvalidConversationTokenError, SandboxIdError) as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
 def _build(config: AIRouterConfig, scope: ProfileScope | None) -> AiRouteClassifier:
     """The classify-only router, on the profile's keys when there is one."""
     if scope is None:
@@ -129,6 +174,7 @@ async def route(http_request: Request, request: RouteRequest) -> RouteResponse:
                 "container_id or environment)."
             ),
         )
+    messages: list[dict[str, Any]] | None = _history(http_request, request)
     config: AIRouterConfig = _router_config(request.router)
     scope: ProfileScope | None = await _profile_scope(http_request, None)
     try:
@@ -139,7 +185,9 @@ async def route(http_request: Request, request: RouteRequest) -> RouteResponse:
     try:
         with collected_records() as collected:
             decision: Any = await classifier.aclassify_route(
-                request.prompt, provider_options=request.provider_options
+                request.prompt,
+                provider_options=request.provider_options,
+                **_optional(messages=messages),
             )
     except ValueError as error:
         # A route, floor, or ceiling naming no tier.
@@ -166,3 +214,74 @@ async def route(http_request: Request, request: RouteRequest) -> RouteResponse:
         # The router's own configuration, not the classifier client's.
         **{**record_fields(collected), "config_id": decision.config_id},
     )
+
+
+@router.post(
+    "/route/preview",
+    responses={
+        400: {"model": ErrorResponse},
+        401: {"model": ErrorResponse},
+        403: {"model": ErrorResponse},
+    },
+    summary="Say where a request would go and what it could cost",
+)
+async def route_preview(
+    http_request: Request, request: RoutePreviewRequest
+) -> RoutePreviewResponse:
+    """Preview a completion, structured call or turn without sending it.
+
+    The tier is picked as the call itself would pick it, by the same client,
+    so the classifier's call is real and billed. No answering model is
+    called, except to count tokens when the request asks for that.
+    """
+    apply_request_tags(request.tags, request.purpose)
+    messages: list[dict[str, Any]] | None = _history(http_request, request)
+    scope: ProfileScope | None = await _profile_scope(
+        http_request, request.engine, model=request.model
+    )
+    client: Any = _client_for(
+        scope,
+        request.engine,
+        request.model,
+        may_fall_back(http_request, request.fallback),
+    )
+    try:
+        options: dict[str, Any] = routing_options(client, request, streamed=False)
+    except CallOptionError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    with collected_records() as collected:
+        preview: AIRoutePreview = await client.apreview_route(
+            request.prompt,
+            messages=messages,
+            system_prompt=request.system_prompt,
+            max_response_tokens=request.max_response_tokens,
+            provider_options=options or None,
+            bool_count_tokens=request.count_tokens,
+        )
+    applied: Any = preview.thinking.applied if preview.thinking is not None else None
+    return RoutePreviewResponse(
+        tier=preview.tier,
+        method=preview.method,
+        confidence=preview.confidence,
+        engine=preview.engine,
+        model=preview.model,
+        thinking=applied.value if applied is not None else None,
+        input_tokens=preview.input_tokens,
+        input_token_source=preview.input_token_source,
+        max_output_tokens=preview.max_output_tokens,
+        usd_input=_usd(preview.usd_input),
+        usd_max=_usd(preview.usd_max),
+        pricing_source=preview.pricing_source,
+        pricing_effective_date=(
+            preview.pricing_effective_date.isoformat()
+            if preview.pricing_effective_date is not None
+            else None
+        ),
+        usd_cost=str(preview.classifier_usd),
+        **{**record_fields(collected), "config_id": preview.config_id},
+    )
+
+
+def _usd(amount: Any) -> str | None:
+    """An amount as a decimal string, or None when it is not known."""
+    return str(amount) if amount is not None else None

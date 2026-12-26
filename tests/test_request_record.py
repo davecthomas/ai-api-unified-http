@@ -629,12 +629,12 @@ class TestVoiceAnswers:
         monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")
         monkeypatch.setenv(artifacts.ARTIFACT_DIR_ENV, str(tmp_path / "artifacts"))
         monkeypatch.setattr(
-            AIVoiceOpenAI, "_synthesize_audio_bytes", lambda self, **_: b"mp3-bytes"
+            AIVoiceOpenAI, "_read_with_realtime", lambda self, **_: b"mp3-bytes"
         )
         monkeypatch.setattr(
             AIVoiceOpenAI, "get_audio_duration", lambda self, *_, **__: 1.0
         )
-        voice = AIVoiceOpenAI(engine="openai", model_name="tts-1-hd")
+        voice = AIVoiceOpenAI(engine="openai", model_name="gpt-realtime-2.1-mini")
         with patch(
             "ai_api_unified_http.routes_v1.get_voice_client", return_value=voice
         ):
@@ -651,8 +651,8 @@ class TestVoiceAnswers:
         assert body["request_id"] == "say-1"
         assert body["request_operation"] == "text_to_voice"
         [call] = body["calls"]
-        assert (call["model"], call["served"]) == ("tts-1-hd", True)
-        # This model reports nothing to price: unknown, and never zero.
+        assert (call["model"], call["served"]) == ("gpt-realtime-2.1-mini", True)
+        # The call reported nothing to price: unknown, and never zero.
         assert body["usd_cost"] is None
         assert body["usd_total"] is None
 
@@ -670,13 +670,7 @@ class TestVoiceAnswers:
             return b"mp3-bytes"
 
         monkeypatch.setattr(AIVoiceOpenAI, "_read_with_realtime", read)
-        realtime = AIVoiceOpenAI(engine="openai", model_name="gpt-realtime-2.1-mini")
-        with patch(
-            "ai_api_unified_http.routes_v1.get_voice_client", return_value=realtime
-        ):
-            body: dict[str, Any] = client.post(
-                "/v1/speech", json={"text": "hello"}
-            ).json()
+        body: dict[str, Any] = client.post("/v1/speech", json={"text": "hello"}).json()
         assert Decimal(body["usd_cost"]) == Decimal("0.0018")
         assert Decimal(body["usd_total"]) == Decimal("0.0018")
         # An answer the library was not told was returned counts as waste.

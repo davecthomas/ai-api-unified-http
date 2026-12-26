@@ -50,6 +50,11 @@ from ai_api_unified import (
     media_part,
 )
 from ai_api_unified.ai_credentials import credential_provider_for_engine
+from ai_api_unified.completions.ai_router_completions import (
+    ROUTE_METHOD_OVERRIDE,
+    TAG_ROUTE_METHOD,
+    TAG_ROUTE_TIER,
+)
 from ai_api_unified.middleware.observability_runtime import push_observability_tags
 from ai_api_unified.middleware.request_cost import request_cost_scope
 from ai_api_unified.middleware.response_cache import (
@@ -95,6 +100,7 @@ from .builtin_tools import (
     tool_engine,
     with_builtin_fee,
 )
+from .call_options import CallOptionError, checked_provider_settings, routing_options
 from .catalog import CatalogResponse, catalog_json, described_models
 from .clients import (
     get_completions_client,
@@ -469,6 +475,7 @@ async def _completion_as_turn(
     scope: ProfileScope | None,
     documents: list[tuple[bytes, str, str | None]],
     builtin_tools: tuple[AIBuiltinTool, ...] | None = None,
+    pin: str | None = None,
 ) -> CompletionResponse | StreamingResponse:
     """A completion sent as a one-message conversation turn.
 
@@ -507,7 +514,9 @@ async def _completion_as_turn(
         "max_response_tokens": request.max_response_tokens,
         "request_timeout_seconds": request.request_timeout_seconds,
         "prompt_cache": _cache_hint(request.prompt_cache),
-        "provider_options": _provider_options(None, request.thinking),
+        "provider_options": _provider_options(
+            None, request.thinking, extra=_optional(model=pin)
+        ),
     }
     if builtin_tools:
         call_kwargs["builtin_tools"] = builtin_tools
@@ -931,16 +940,18 @@ def _provider_options(
     retry_policy: str | None,
     thinking: str | None = None,
     include_thinking: bool = False,
+    extra: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Build the per-call provider options a request asked for.
 
-    Every key is reserved by the library: every engine reads them for that
-    call, and none is forwarded to the provider. `thinking_level` is the
+    Every key named here is reserved by the library: every engine reads them
+    for that call, and none is forwarded to the provider. `extra` is what
+    `_call_options` allowed. `thinking_level` is the
     conversation and structured calls' form of the per-call level that a
     text prompt carries on its params object; `include_thinking` asks for
     the model's reasoning text where the provider returns it only on request.
     """
-    options: dict[str, Any] = {}
+    options: dict[str, Any] = dict(extra or {})
     if retry_policy is not None:
         options["retry_policy"] = retry_policy
     if thinking is not None:
@@ -948,6 +959,38 @@ def _provider_options(
     if include_thinking:
         options["include_thinking"] = True
     return options or None
+
+
+def _call_options(client: Any, request: Any) -> dict[str, Any]:
+    """A request's routing choices and provider settings, checked.
+
+    Raises:
+        HTTPException: 400 for one this call cannot take.
+    """
+    try:
+        return {
+            **checked_provider_settings(getattr(request, "provider_options", None)),
+            **routing_options(
+                client, request, streamed=getattr(request, "stream", False)
+            ),
+        }
+    except CallOptionError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+async def _tier_client(client: Any, tier: str) -> Any:
+    """The router's client for one tier, for a prompt call.
+
+    The library's prompt call takes no `route` option; its documentation
+    says to call the tier's own client. The tags are the ones the router
+    puts on a call it routes, so the cost record names the tier here too.
+    """
+    # Built on first use, which can load a provider SDK.
+    chosen: Any = await run_in_threadpool(client.for_tier, tier)
+    push_observability_tags(
+        {TAG_ROUTE_TIER: tier, TAG_ROUTE_METHOD: ROUTE_METHOD_OVERRIDE}
+    )
+    return chosen
 
 
 def _pricing_client(
@@ -1390,6 +1433,10 @@ async def completions(
         may_fall_back(http_request, request.fallback)
         and not pins_first_model(request.builtin_tools, profile=scope is not None),
     )
+    options: dict[str, Any] = _call_options(client, request)
+    if "route" in options:
+        client = await _tier_client(client, options["route"])
+    pin: str | None = options.get("model")
     # Checked against the model's specs before any provider call, so a tool
     # the deployment or the model refuses costs nothing.
     builtin_tools: tuple[AIBuiltinTool, ...] | None = requested_builtin_tools(
@@ -1414,7 +1461,7 @@ async def completions(
         ]
     if documents or builtin_tools:
         return await _completion_as_turn(
-            client, request, scope, documents, builtin_tools
+            client, request, scope, documents, builtin_tools, pin
         )
 
     # Both call paths take the same parameters object, so attachments work on
@@ -1453,6 +1500,7 @@ async def completions(
         max_response_tokens=request.max_response_tokens,
         request_timeout_seconds=request.request_timeout_seconds,
         other_params=params,
+        **_optional(model=pin),
     )
     route: ServedRoute = served_route_of_result(
         client, request.engine, request.model, result
@@ -1544,6 +1592,7 @@ async def structured(
         request.model,
         may_fall_back(http_request, request.fallback),
     )
+    options: dict[str, Any] = _call_options(client, request)
     try:
         # The library reads a sandbox id off an assistant message here too.
         messages: list[dict[str, Any]] | None = (
@@ -1562,7 +1611,9 @@ async def structured(
         **_optional(max_response_tokens=request.max_response_tokens),
         request_timeout_seconds=request.request_timeout_seconds,
         prompt_cache=_cache_hint(request.prompt_cache),
-        provider_options=_provider_options(request.retry_policy, request.thinking),
+        provider_options=_provider_options(
+            request.retry_policy, request.thinking, extra=options
+        ),
         **_optional(temperature=request.temperature),
     )
     route: ServedRoute = served_route_of_result(
@@ -1664,6 +1715,7 @@ async def conversation_turn(
         may_fall_back(http_request, request.fallback)
         and not pins_first_model(request.builtin_tools, profile=scope is not None),
     )
+    options: dict[str, Any] = _call_options(client, request)
     builtin_tools: tuple[AIBuiltinTool, ...] | None = requested_builtin_tools(
         request.builtin_tools,
         client,
@@ -1685,7 +1737,7 @@ async def conversation_turn(
         "request_timeout_seconds": request.request_timeout_seconds,
         "prompt_cache": _cache_hint(request.prompt_cache),
         "provider_options": _provider_options(
-            request.retry_policy, request.thinking, request.include_thinking
+            request.retry_policy, request.thinking, request.include_thinking, options
         ),
         **_optional(temperature=request.temperature),
     }
