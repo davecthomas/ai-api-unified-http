@@ -1669,13 +1669,7 @@ From 3.6.0 `/v1/structured` and `/v1/conversations/turn` take
 provider refuses a setting it does not have, and a fallback model is sent the
 same ones.
 
-Any other name answers 400. The library merges whatever it is given into the
-provider's request, which is safe for a program with its own keys. Here every
-caller shares the provider keys, so a request could otherwise replace its
-`messages` or `model` after the personal-data filter and the model deny list
-had read them, name another caller's stored response or sandbox, have the
-provider keep the conversation (`store`), or pick a service tier that costs
-more than the service records.
+Any other name answers 400.
 
 ### Structured output schemas
 
@@ -2074,11 +2068,6 @@ An image goes in as `{"artifact_id": "..."}`, one of your own artifacts, or as
 `{"mime_type": "image/png", "data": "<base64>"}`. A path or an address is not
 taken, since the service would read it with its own access. `/v1/videos` takes
 bodies up to `HTTP_MAX_MEDIA_REQUEST_BYTES`.
-
-Veo's `output_gcs_uri` and `source_video` are not offered. Each is a `gs://`
-address, which Google would write to or read with this service's cloud
-identity. Settings that only Amazon Nova and OpenAI Sora have are not either,
-because those models are retired.
 
 A finished video's artifact also carries `width`, `height`,
 `duration_seconds`, `fps` and `has_audio`, each null when the engine does not
@@ -2924,25 +2913,6 @@ docker run --rm --network none ghcr.io/davecthomas/ai-api-unified-http:3.6.0 \
 ```
 
 From a checkout, run `poetry run python -m ai_api_unified_http.catalog`.
-
-### What the library has and this service does not pass on
-
-The service offers what ai-api-unified offers. These are the exceptions, each
-with its reason.
-
-| Not offered | Why |
-|---|---|
-| `run_batch`, which waits for a whole batch | It would hold a connection open for hours. Submit, poll and collect instead. |
-| Batches under a model profile | A batch is polled long after it is submitted, and its id does not record which profile's keys it went out on. |
-| A provider's sandbox or container id | Every caller shares the provider account, so one caller's id would open another's files. |
-| `base_url` on a request | The service would send its own provider key to that address. |
-| Other `provider_options` than [the listed ones](#provider-settings) | They can replace the request's own fields, or change how the provider stores and bills the call. |
-| A `pin` outside the router's models | Each one builds a client the service would keep for good. |
-| The router's ratchet | It raises the tier for every later caller, since callers share a router. |
-| Veo's `output_gcs_uri` and `source_video` | Google would open the bucket with this service's identity. |
-| Settings of Amazon Nova and OpenAI Sora | Those models are retired. |
-| `dimensions` on `/v1/embeddings` | The library sets the size per client from its configuration, not per call. |
-| The service's own options on `/openai/v1/` routes | Those take what OpenAI's API takes. Use the `/v1/` route for the rest. |
 
 ### Conversations are stateless
 
