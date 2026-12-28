@@ -58,6 +58,7 @@ COST_FIELDS: set[str] = {
     "billed_calls",
     "failed_calls",
     "unpriced_calls",
+    "estimated_calls",
     "calls",
 }
 SCHEMA: dict[str, Any] = {

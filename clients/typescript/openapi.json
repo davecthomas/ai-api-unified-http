@@ -5559,6 +5559,18 @@
             "title": "Error",
             "type": "string"
           },
+          "estimated_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many billed calls were priced from estimated tokens, as speech whose connection was lost partway is.",
+            "title": "Estimated Calls"
+          },
           "failed_calls": {
             "anyOf": [
               {
@@ -7360,6 +7372,18 @@
             ],
             "description": "The exception's class name when the call failed. Never its message.",
             "title": "Error Type"
+          },
+          "estimated": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the library estimated the call's tokens, and so its cost, because the provider did not report them in full.",
+            "title": "Estimated"
           },
           "fallback_reason": {
             "anyOf": [

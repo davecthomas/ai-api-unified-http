@@ -822,6 +822,13 @@ class RequestCall(BaseModel):
             "`usd_cost` is a charge of unknown size, not a free call."
         ),
     )
+    estimated: bool | None = Field(
+        default=None,
+        description=(
+            "Whether the library estimated the call's tokens, and so its cost, "
+            "because the provider did not report them in full."
+        ),
+    )
     unpriced_requests: int | None = Field(
         default=None,
         description=(
@@ -3237,6 +3244,13 @@ class ErrorResponse(BaseModel):
         default=None,
         description="How many billed calls the library could not price.",
     )
+    estimated_calls: int | None = Field(
+        default=None,
+        description=(
+            "How many billed calls were priced from estimated tokens, as "
+            "speech whose connection was lost partway is."
+        ),
+    )
     calls: list[RequestCall] = Field(
         default_factory=list,
         description=(
@@ -3264,6 +3278,7 @@ class ErrorResponse(BaseModel):
                 "billed_calls",
                 "failed_calls",
                 "unpriced_calls",
+                "estimated_calls",
                 "calls",
             ):
                 body.pop(name, None)

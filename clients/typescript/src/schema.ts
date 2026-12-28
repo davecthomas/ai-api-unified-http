@@ -3752,6 +3752,11 @@ export interface components {
              */
             error: string;
             /**
+             * Estimated Calls
+             * @description How many billed calls were priced from estimated tokens, as speech whose connection was lost partway is.
+             */
+            estimated_calls?: number | null;
+            /**
              * Failed Calls
              * @description How many of `calls` ended in an error.
              */
@@ -4555,6 +4560,11 @@ export interface components {
              * @description The exception's class name when the call failed. Never its message.
              */
             error_type?: string | null;
+            /**
+             * Estimated
+             * @description Whether the library estimated the call's tokens, and so its cost, because the provider did not report them in full.
+             */
+            estimated?: boolean | null;
             /** Fallback Reason */
             fallback_reason?: string | null;
             /** Input Tokens */

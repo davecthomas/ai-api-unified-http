@@ -1238,8 +1238,8 @@ error body of a request that reached a provider also has:
 - `usd_total`: what its calls cost. `"0"` means the provider charged for none
   of them. Null means it charged for one with no known price, so the cost is
   unknown.
-- `billed_calls`, `failed_calls` and `unpriced_calls`, and `calls`, the same
-  list an answer has.
+- `billed_calls`, `failed_calls`, `unpriced_calls` and (3.10.0)
+  `estimated_calls`, and `calls`, the same list an answer has.
 - `usage`: the tokens billed for an answer that could not be returned. That
   is one cut off at the token limit, one that is not the JSON asked for, or a
   refusal the provider bills. Null otherwise.
@@ -1551,8 +1551,9 @@ what the cost event has for it (`call_id`, `role`, `provider_engine`, `model`,
 `provider_reported_model`, `provider_response_id`, `outcome`, `error_type`,
 `fallback_reason`, tokens, `usd_cost`, `served`), plus what that event leaves
 out: `provider`, `operation`, `elapsed_ms`, `route_method`,
-`cached_input_tokens` and, from 3.7.0, `billed`. A failed call has its error's class name and never its
-message. `usd_wasted` is what
+`cached_input_tokens`, `billed` (3.7.0) and `estimated` (3.10.0), which says
+the call's tokens and cost are the library's estimate. A failed call has its
+error's class name and never its message. `usd_wasted` is what
 was billed for answers that were not returned, and `usd_classifier` is the
 router's classifier calls; both are part of `usd_total`.
 

@@ -455,7 +455,8 @@ class TestSpeechThatEndsEarly:
         body: dict[str, Any] = response.json()
         assert body["error"] == code
         assert "artifact" not in body
-        assert body["billed_calls"] == 1
+        assert (body["billed_calls"], body["estimated_calls"]) == (1, 0)
+        assert body["calls"][0]["estimated"] is False
         assert Decimal(body["usd_total"]) == _price(20, 200)
 
     @pytest.mark.parametrize("path", [SPEECH, DIALOGUE_STREAM])
@@ -480,6 +481,28 @@ class TestSpeechThatEndsEarly:
         assert error["chunks_delivered"] == 1
         assert error["billed_calls"] == 1
         assert Decimal(error["usd_total"]) == _price(20, 200)
+
+    @pytest.mark.parametrize("path", [SPEECH, DIALOGUE_STREAM])
+    def test_a_connection_lost_partway_costs_what_had_come(
+        self, client: TestClient, gemini: FakeGemini, path: str
+    ) -> None:
+        def lose_the_second(index: int) -> None:
+            if index == 1:
+                raise ConnectionError("lost")
+
+        gemini.responses = [_counted(PIECES[0], spoken=50), _counted(None, "STOP")]
+        gemini.before = lose_the_second
+        response = client.post(path, json=TestAnAnswerWithNoSpeech.BODIES[path])
+        events = _events(response.text)
+        assert [name for name, _ in events] == ["start", "audio", "error"]
+        error: dict[str, Any] = events[-1][1]
+        assert error["error"] == "stream_failed"
+        assert error["billed_calls"] == 1
+        # Google's last count before the loss, so the cost is an estimate.
+        assert Decimal(error["usd_total"]) == _price(20, 50)
+        assert error["estimated_calls"] == 1
+        [call] = error["calls"]
+        assert call["estimated"] is True
 
 
 class TestTheBudget:
