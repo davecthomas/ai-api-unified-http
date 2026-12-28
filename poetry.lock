@@ -2,14 +2,14 @@
 
 [[package]]
 name = "ai-api-unified"
-version = "4.30.0"
+version = "4.32.0"
 description = "Unified access layer for AI completions (LLM), embedding (semantic), image, video, and voice services"
 optional = false
 python-versions = "<3.15,>=3.11"
 groups = ["main"]
 files = [
-    {file = "ai_api_unified-4.30.0-py3-none-any.whl", hash = "sha256:77778e59de73c93d7dd17c7a4156bd7fb82758cc0cc3595453f4f2302d731fd1"},
-    {file = "ai_api_unified-4.30.0.tar.gz", hash = "sha256:3fc068da6f8066937b8cf793d7f975a9b40568d6381f0ac20e57e953da991106"},
+    {file = "ai_api_unified-4.32.0-py3-none-any.whl", hash = "sha256:fa1ef555f723b948a047efb942293e4482985ccaacdd342455cf9ad85b840caf"},
+    {file = "ai_api_unified-4.32.0.tar.gz", hash = "sha256:2e9912c144fb6367720e3a757c0f9ce4216bb9b44bc051f8e236891d811574a2"},
 ]
 
 [package.dependencies]
@@ -6089,4 +6089,4 @@ dev = ["black", "fakeredis", "httpx", "pytest", "ruff"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<3.14"
-content-hash = "1f4cb8db968f0d7ed8b3f71092c77a9ce8953ca5761396f812a938f00c6c9ce1"
+content-hash = "31c17d30b3c1d92f747ff92094369fe52442337df7208e19120859f3e375c0ab"

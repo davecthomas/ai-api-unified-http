@@ -919,6 +919,88 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/speech/dialogue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Speak a dialogue, each speaker in their own voice, and store it
+         * @description Speak a dialogue in one request, store it, and return a reference.
+         *
+         *     Args:
+         *         http_request: The incoming request, read for the caller's label so the
+         *             clip is stored under the caller who asked for it.
+         *         request: The turns, each speaker's voice, and the format.
+         *
+         *     Returns:
+         *         SpeechDialogueResponse: A reference to the stored clip.
+         */
+        post: operations["speech_dialogue_v1_speech_dialogue_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/speech/dialogue/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Speak a dialogue and send the audio as it is made (SSE)
+         * @description Speak a dialogue, sending each piece of audio as the engine makes it.
+         *
+         *     Args:
+         *         http_request: The incoming request, read for its model profile.
+         *         request: The turns and each speaker's voice.
+         *
+         *     Returns:
+         *         StreamingResponse: `text/event-stream` of the audio.
+         */
+        post: operations["speech_dialogue_stream_v1_speech_dialogue_stream_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/speech/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Speak text and send the audio as it is made (SSE)
+         * @description Speak text, sending each piece of audio as the engine makes it.
+         *
+         *     Args:
+         *         http_request: The incoming request, read for its model profile.
+         *         request: Text, voice, and delivery.
+         *
+         *     Returns:
+         *         StreamingResponse: `text/event-stream` of the audio.
+         */
+        post: operations["speech_stream_v1_speech_stream_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/structured": {
         parameters: {
             query?: never;
@@ -1306,6 +1388,8 @@ export interface components {
          *         capability: What the model is used for.
          *         engines: The engine tokens that run it this way, aliases included.
          *         pricing: The full registry price, or None when the registry has none.
+         *         speech: What the model can do when it reads text aloud. Set on every
+         *             text_to_speech use, and None on the rest.
          */
         AICatalogModelUse: {
             capability: components["schemas"]["AIModelCapability"];
@@ -1331,6 +1415,35 @@ export interface components {
              * @description What the capability is for: the same sentence for every model.
              */
             readonly purpose: string;
+            speech?: components["schemas"]["AICatalogSpeechFeatures"] | null;
+        };
+        /**
+         * AICatalogSpeechFeatures
+         * @description What a text-to-speech model can do through this library. A voice client
+         *     reports the same on `selected_model.capabilities`.
+         *
+         *     Attributes:
+         *         supports_audio_chunks: stream_audio_chunks() works with it.
+         *         max_speakers: The most speakers one request can have, each with a
+         *             voice. 1 means the model reads with one voice.
+         *         supports_multi_speaker: dialogue_to_voice() works with it.
+         */
+        AICatalogSpeechFeatures: {
+            /**
+             * Max Speakers
+             * @default 1
+             */
+            max_speakers: number;
+            /**
+             * Supports Audio Chunks
+             * @default false
+             */
+            supports_audio_chunks: boolean;
+            /**
+             * Supports Multi Speaker
+             * @description Whether one request can have more than one speaker.
+             */
+            readonly supports_multi_speaker: boolean;
         };
         /**
          * AIDescriptionSource
@@ -5055,6 +5168,250 @@ export interface components {
             spent_usd: string;
         };
         /**
+         * SpeechDialogueRequest
+         * @description A dialogue to speak and store, each speaker in their own voice.
+         */
+        SpeechDialogueRequest: {
+            /**
+             * Audio Format
+             * @description An `audio_formats.key` from /v1/voices; omit for the default.
+             */
+            audio_format?: string | null;
+            /**
+             * Engine
+             * @description The voice engine: `openai`, `google`, `azure` or `elevenlabs`. Omit for the deployment's. It must have credentials here.
+             */
+            engine?: string | null;
+            /**
+             * Model
+             * @description A `models.name` from /v1/voices; omit for `default_model`. A name the engine does not list is refused with a 400, and one the deployment's allow/deny lists refuse with a 403. The azure engine chooses its own model and refuses this field.
+             */
+            model?: string | null;
+            /**
+             * Purpose
+             * @description What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.
+             * @example summarize_ticket
+             */
+            purpose?: string | null;
+            /**
+             * Speaker Voices
+             * @description The `voice_id` of each speaker, by the name the turns use. A speaker with no voice is a 400, and so are more speakers than the model's `max_speakers`. A voice no turn uses is ignored.
+             * @example {
+             *       "Ann": "Kore",
+             *       "Ben": "Puck"
+             *     }
+             */
+            speaker_voices: {
+                [key: string]: string;
+            };
+            /**
+             * Tags
+             * @description Your own data about this call, such as your customer, end-user or project ids, added to every log and cost event it emits as `tag_<name>` fields, so you can filter logs and split spend by it. Send opaque ids, never emails or names: values are logged as sent. At most 20 tags; names are 1 to 64 lowercase letters, digits or underscores; values are strings, numbers or booleans, at most 128 characters as text and not blank. Names the service sets itself are refused, so use your own (`customer_project`, not `project`): team, project, run_id, profile_id, credential_ref, tenant, purpose, a run grant's own tags, and the library's RESERVED_OBSERVABILITY_TAG_KEYS (caller_id, session_id, workflow_id, request_id, service, config_id, config_version, config_env, route_id, route_tier, route_method, router_role, candidate_index, model_pin, classifier_role, guardrail_check, guardrail_flags, speech_session_id). A refused tag is a 400 `invalid_tags` whose `tag` names it. Tags are never sent to the provider and are not part of the cache key.
+             * @example {
+             *       "ab_bucket": "b",
+             *       "attempt": 2,
+             *       "feature": "summaries"
+             *     }
+             */
+            tags?: {
+                [key: string]: string | number | boolean;
+            } | null;
+            /**
+             * Turns
+             * @description What is said, in order. The texts and styles together are at most 20,000 characters.
+             */
+            turns: components["schemas"]["SpeechDialogueTurn"][];
+        };
+        /**
+         * SpeechDialogueResponse
+         * @description A stored dialogue, addressed rather than inlined.
+         */
+        SpeechDialogueResponse: {
+            artifact: components["schemas"]["ArtifactRef"];
+            /** Audio Format */
+            audio_format?: string | null;
+            /**
+             * Billed Calls
+             * @description How many of `calls` the provider charged for, whether or not the library could price them.
+             */
+            billed_calls?: number | null;
+            /**
+             * Calls
+             * @description Every provider call the request made, in order. Empty on a cache hit, which made none.
+             */
+            calls?: components["schemas"]["RequestCall"][];
+            /**
+             * Config Id
+             * @description A hash of the configuration that built the client which answered: its engine, model, fallback chain and router. Two answers with one `config_id` were served under the same setup.
+             */
+            config_id?: string | null;
+            /**
+             * Config Version
+             * @description The `config_version` label of the deployment's models document.
+             */
+            config_version?: string | null;
+            /**
+             * Duration Seconds
+             * @description Length of the clip, when the engine can measure it.
+             */
+            duration_seconds?: number | null;
+            /** Engine */
+            engine: string;
+            /**
+             * Estimated Calls
+             * @description How many calls were priced from estimated tokens, as a stream closed before the provider reported its usage is.
+             */
+            estimated_calls?: number | null;
+            /**
+             * Failed Calls
+             * @description How many of `calls` ended in an error.
+             */
+            failed_calls?: number | null;
+            /**
+             * Model
+             * @description The speech model that spoke the dialogue.
+             */
+            model?: string | null;
+            /**
+             * Provider
+             * @description The vendor whose model answered: openai, anthropic, google, ...
+             */
+            provider?: string | null;
+            /**
+             * Provider Reported Model
+             * @description The exact model the provider named in the answer, such as the dated version behind an alias. `model` is the one asked for. Null when the provider named none: Bedrock, and every image, video, voice and classification call. Never a copy of `model`, so null means unknown.
+             */
+            provider_reported_model?: string | null;
+            /**
+             * Provider Response Id
+             * @description The provider's own id for the answer; on Bedrock, the AWS request id. Null when the provider gave none.
+             */
+            provider_response_id?: string | null;
+            /**
+             * Request Elapsed Ms
+             * @description How long the request was open in the library, in milliseconds: every attempt, fallback and classifier call included.
+             */
+            request_elapsed_ms?: number | null;
+            /**
+             * Request Id
+             * @description The request's id, also in the `X-Request-Id` response header. It is `request_id` in the request's `ai_api_request_cost` event in the cost file and `tag_request_id` on each call's `ai_api_call_cost` event, so keep it beside what the call was for. A caller with a service API key chooses it by sending `X-Request-Id`; otherwise the service makes one.
+             */
+            request_id?: string | null;
+            /**
+             * Request Operation
+             * @description The record's `operation`: the library call that was made, such as `asend_conversation`. Null without a record.
+             */
+            request_operation?: string | null;
+            /**
+             * Request Started At Utc
+             * @description When the library opened the request, ISO 8601 UTC.
+             */
+            request_started_at_utc?: string | null;
+            /**
+             * Speaker Voices
+             * @description The `voice_id` each speaker had, in speaking order.
+             */
+            speaker_voices: {
+                [key: string]: string;
+            };
+            /**
+             * Unpriced Calls
+             * @description How many billed calls have an amount the library could not price: the model has no price on record, or the provider reported no usage. Above zero, the request's totals are null: the cost is unknown, not zero.
+             */
+            unpriced_calls?: number | null;
+            /**
+             * Usd Classifier
+             * @description What the router's classifier calls cost in USD, as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.
+             */
+            usd_classifier?: string | null;
+            /**
+             * Usd Cost
+             * @description What the answering call cost in USD, as a decimal string. "0" for an answer served from the response cache. Null when the model is unpriced or the provider reported nothing to price.
+             */
+            usd_cost?: string | null;
+            /**
+             * Usd Total
+             * @description Everything the request spent in USD, as a decimal string: `usd_cost` plus any attempt that was billed and not used. Null when any call was unpriced.
+             */
+            usd_total?: string | null;
+            /**
+             * Usd Wasted
+             * @description What was billed for answers the request did not return, such as an attempt before a fallback, in USD as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.
+             */
+            usd_wasted?: string | null;
+        };
+        /**
+         * SpeechDialogueStreamRequest
+         * @description A dialogue to speak and send as it is made, each speaker in their own voice.
+         */
+        SpeechDialogueStreamRequest: {
+            /**
+             * Engine
+             * @description The voice engine: `openai`, `google`, `azure` or `elevenlabs`. Omit for the deployment's. It must have credentials here.
+             */
+            engine?: string | null;
+            /**
+             * Model
+             * @description A `models.name` from /v1/voices; omit for `default_model`. A name the engine does not list is refused with a 400, and one the deployment's allow/deny lists refuse with a 403. The azure engine chooses its own model and refuses this field.
+             */
+            model?: string | null;
+            /**
+             * Purpose
+             * @description What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.
+             * @example summarize_ticket
+             */
+            purpose?: string | null;
+            /**
+             * Speaker Voices
+             * @description The `voice_id` of each speaker, by the name the turns use. A speaker with no voice is a 400, and so are more speakers than the model's `max_speakers`. A voice no turn uses is ignored.
+             * @example {
+             *       "Ann": "Kore",
+             *       "Ben": "Puck"
+             *     }
+             */
+            speaker_voices: {
+                [key: string]: string;
+            };
+            /**
+             * Tags
+             * @description Your own data about this call, such as your customer, end-user or project ids, added to every log and cost event it emits as `tag_<name>` fields, so you can filter logs and split spend by it. Send opaque ids, never emails or names: values are logged as sent. At most 20 tags; names are 1 to 64 lowercase letters, digits or underscores; values are strings, numbers or booleans, at most 128 characters as text and not blank. Names the service sets itself are refused, so use your own (`customer_project`, not `project`): team, project, run_id, profile_id, credential_ref, tenant, purpose, a run grant's own tags, and the library's RESERVED_OBSERVABILITY_TAG_KEYS (caller_id, session_id, workflow_id, request_id, service, config_id, config_version, config_env, route_id, route_tier, route_method, router_role, candidate_index, model_pin, classifier_role, guardrail_check, guardrail_flags, speech_session_id). A refused tag is a 400 `invalid_tags` whose `tag` names it. Tags are never sent to the provider and are not part of the cache key.
+             * @example {
+             *       "ab_bucket": "b",
+             *       "attempt": 2,
+             *       "feature": "summaries"
+             *     }
+             */
+            tags?: {
+                [key: string]: string | number | boolean;
+            } | null;
+            /**
+             * Turns
+             * @description What is said, in order. The texts and styles together are at most 20,000 characters.
+             */
+            turns: components["schemas"]["SpeechDialogueTurn"][];
+        };
+        /**
+         * SpeechDialogueTurn
+         * @description One thing one speaker says.
+         */
+        SpeechDialogueTurn: {
+            /**
+             * Speaker
+             * @description A key of `speaker_voices`. It is not read aloud.
+             */
+            speaker: string;
+            /**
+             * Style
+             * @description How to say it, e.g. 'calm, amused'. It is not read aloud.
+             */
+            style?: string | null;
+            /**
+             * Text
+             * @description What the speaker says.
+             */
+            text: string;
+        };
+        /**
          * SpeechRequest
          * @description Text to synthesize, and how it should sound.
          *
@@ -5231,6 +5588,56 @@ export interface components {
              */
             usd_wasted?: string | null;
             /** Voice Id */
+            voice_id?: string | null;
+        };
+        /**
+         * SpeechStreamRequest
+         * @description Text to speak and send as it is made.
+         *
+         *     The model decides the audio's format, and speaks at its own rate, so
+         *     `audio_format`, `speaking_rate` and `use_ssml` are refused here rather
+         *     than dropped.
+         */
+        SpeechStreamRequest: {
+            /**
+             * Emotion Prompt
+             * @description Direction for delivery, e.g. 'sound cheerful'. Refused when the model reports no emotion control.
+             */
+            emotion_prompt?: string | null;
+            /**
+             * Engine
+             * @description The voice engine: `openai`, `google`, `azure` or `elevenlabs`. Omit for the deployment's. It must have credentials here.
+             */
+            engine?: string | null;
+            /**
+             * Model
+             * @description A `models.name` from /v1/voices; omit for `default_model`. A name the engine does not list is refused with a 400, and one the deployment's allow/deny lists refuse with a 403. The azure engine chooses its own model and refuses this field.
+             */
+            model?: string | null;
+            /**
+             * Purpose
+             * @description What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.
+             * @example summarize_ticket
+             */
+            purpose?: string | null;
+            /**
+             * Tags
+             * @description Your own data about this call, such as your customer, end-user or project ids, added to every log and cost event it emits as `tag_<name>` fields, so you can filter logs and split spend by it. Send opaque ids, never emails or names: values are logged as sent. At most 20 tags; names are 1 to 64 lowercase letters, digits or underscores; values are strings, numbers or booleans, at most 128 characters as text and not blank. Names the service sets itself are refused, so use your own (`customer_project`, not `project`): team, project, run_id, profile_id, credential_ref, tenant, purpose, a run grant's own tags, and the library's RESERVED_OBSERVABILITY_TAG_KEYS (caller_id, session_id, workflow_id, request_id, service, config_id, config_version, config_env, route_id, route_tier, route_method, router_role, candidate_index, model_pin, classifier_role, guardrail_check, guardrail_flags, speech_session_id). A refused tag is a 400 `invalid_tags` whose `tag` names it. Tags are never sent to the provider and are not part of the cache key.
+             * @example {
+             *       "ab_bucket": "b",
+             *       "attempt": 2,
+             *       "feature": "summaries"
+             *     }
+             */
+            tags?: {
+                [key: string]: string | number | boolean;
+            } | null;
+            /** Text */
+            text: string;
+            /**
+             * Voice Id
+             * @description From /v1/voices; omit for the engine's default.
+             */
             voice_id?: string | null;
         };
         /**
@@ -6279,12 +6686,19 @@ export interface components {
          * VoiceCapabilities
          * @description What the configured voice engine can and cannot do.
          *
-         *     Engines differ enough that a caller cannot assume. OpenAI streams and has
-         *     no emotion control; Google has emotion control and speech to text and does
-         *     not stream. Reading this before building a request avoids finding out by
-         *     being refused.
+         *     Engines differ enough that a caller cannot assume, and so do the models
+         *     of one engine: on Google, some send speech as it is made and speak a
+         *     dialogue, and some do neither. Reading this before building a request
+         *     avoids finding out by being refused.
          */
         VoiceCapabilities: {
+            /** @description The format of the audio the stream routes send; null when the model does not stream. */
+            audio_chunk_format?: components["schemas"]["AudioFormatInfo"] | null;
+            /**
+             * Max Speakers
+             * @description The most speakers one dialogue can have. 1 means the model reads with one voice.
+             */
+            max_speakers?: number | null;
             /** Max Speaking Rate */
             max_speaking_rate?: number | null;
             /** Min Speaking Rate */
@@ -6304,6 +6718,11 @@ export interface components {
              * @description Locales the engine speaks, when it lists them.
              */
             supported_locales?: string[] | null;
+            /**
+             * Supports Audio Chunks
+             * @description Whether /v1/speech/stream works with the model.
+             */
+            supports_audio_chunks?: boolean | null;
             /** Supports Audio Profiles */
             supports_audio_profiles?: boolean | null;
             /** Supports Batch Synthesis */
@@ -6312,6 +6731,11 @@ export interface components {
             supports_custom_voice?: boolean | null;
             /** Supports Emotion Control */
             supports_emotion_control?: boolean | null;
+            /**
+             * Supports Multi Speaker
+             * @description Whether /v1/speech/dialogue works with the model.
+             */
+            supports_multi_speaker?: boolean | null;
             /** Supports Pronunciation Lexicon */
             supports_pronunciation_lexicon?: boolean | null;
             /** Supports Prosody Settings */
@@ -6320,7 +6744,10 @@ export interface components {
             supports_speech_to_text?: boolean | null;
             /** Supports Ssml */
             supports_ssml?: boolean | null;
-            /** Supports Streaming */
+            /**
+             * Supports Streaming
+             * @description Whether the library asks the provider for a stream when it makes a whole clip. It does not say whether /v1/speech/stream works: `supports_audio_chunks` does.
+             */
             supports_streaming?: boolean | null;
             /** Supports Viseme Events */
             supports_viseme_events?: boolean | null;
@@ -8764,6 +9191,240 @@ export interface operations {
             };
             /** @description Failed Dependency */
             424: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    speech_dialogue_v1_speech_dialogue_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SpeechDialogueRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpeechDialogueResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    speech_dialogue_stream_v1_speech_dialogue_stream_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SpeechDialogueStreamRequest"];
+            };
+        };
+        responses: {
+            /** @description Server-sent events: `start` with the audio's format, an `audio` event for each piece (base64), then `done` with the request's record and cost, or `error`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    speech_stream_v1_speech_stream_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SpeechStreamRequest"];
+            };
+        };
+        responses: {
+            /** @description Server-sent events: `start` with the audio's format, an `audio` event for each piece (base64), then `done` with the request's record and cost, or `error`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
                 headers: {
                     [name: string]: unknown;
                 };

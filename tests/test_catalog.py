@@ -115,6 +115,29 @@ class TestCompleteness:
         assert named == 4
 
 
+def test_every_text_to_speech_use_says_what_its_routes_can_do(
+    body: dict[str, Any],
+) -> None:
+    # What a caller reads to choose a model for /v1/speech/stream or
+    # /v1/speech/dialogue, before it holds a voice list.
+    uses: list[tuple[str, dict[str, Any]]] = [
+        (model["model"], use) for model in body["models"] for use in model["uses"]
+    ]
+    for model, use in uses:
+        assert (use["speech"] is not None) == (
+            use["capability"] == "text_to_speech"
+        ), model
+    speech: dict[str, dict[str, Any]] = {
+        model: use["speech"] for model, use in uses if use["speech"] is not None
+    }
+    assert speech["gemini-3.8-flash-tts"] == {
+        "supports_audio_chunks": True,
+        "max_speakers": 2,
+        "supports_multi_speaker": True,
+    }
+    assert speech["gpt-realtime-2.1-mini"]["supports_audio_chunks"] is False
+
+
 def test_the_engines_the_openai_model_list_reads_are_in_the_catalog() -> None:
     # Imported at the top: conftest empties the module's own copy.
     assert LISTED_MODEL_ENGINES

@@ -117,5 +117,5 @@ class CharBudget:
             self.in_use -= weight
 
 
-# The worker's budget for /v1/speech.
+# The worker's budget for every speech route.
 SPEECH_BUDGET: Final[CharBudget] = CharBudget(SPEECH_CHAR_BUDGET)

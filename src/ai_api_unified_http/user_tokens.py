@@ -99,6 +99,9 @@ CAPABILITY_ROUTES: Final[dict[str, frozenset[tuple[str, str]]]] = {
     "speech": frozenset(
         {
             ("POST", "/v1/speech"),
+            ("POST", "/v1/speech/stream"),
+            ("POST", "/v1/speech/dialogue"),
+            ("POST", "/v1/speech/dialogue/stream"),
             ("GET", "/v1/voices"),
             ("GET", "/v1/artifacts/"),
             ("POST", "/v1/transcriptions"),
