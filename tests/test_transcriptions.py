@@ -280,7 +280,21 @@ class TestWhatATranscriptionCost:
         assert (answered["model"], answered["served"]) == (self.GEMINI, True)
         assert (body["billed_calls"], body["failed_calls"]) == (1, 1)
 
-    def test_an_engine_with_no_price_is_unknown_and_never_zero(
+    def test_openais_model_is_priced_by_the_length_of_the_audio(
+        self, client: TestClient
+    ) -> None:
+        self.openai.audio.transcriptions.create.return_value = SimpleNamespace(
+            text="hi", usage=SimpleNamespace(type="duration", seconds=120)
+        )
+        response = self._post(client, "openai")
+        assert response.status_code == 200, response.text
+        body: dict[str, Any] = response.json()
+        assert body["audio_seconds"] == 120
+        # Two minutes of gpt-transcribe at $0.0045.
+        assert Decimal(body["usd_cost"]) == Decimal("0.009")
+        assert (body["billed_calls"], body["unpriced_calls"]) == (1, 0)
+
+    def test_an_answer_with_no_length_is_unknown_and_never_zero(
         self, client: TestClient
     ) -> None:
         self.openai.audio.transcriptions.create.return_value = SimpleNamespace(

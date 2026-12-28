@@ -270,6 +270,7 @@ _FAILED_OUTCOME_FIELDS: Final[tuple[str, ...]] = (
     "billed_calls",
     "failed_calls",
     "unpriced_calls",
+    "estimated_calls",
 )
 
 

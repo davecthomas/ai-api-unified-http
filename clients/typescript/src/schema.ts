@@ -1471,7 +1471,10 @@ export interface components {
          * @description Provenance-stamped pricing for one model in one canonical unit.
          *
          *     Exactly one rate shape is populated to match ``unit``: token_rates for
-         *     token/character units, or the matching per_* field for image/second/minute.
+         *     token units, or the matching per_* field for the others.
+         *
+         *     ``upcoming`` holds announced token rates that have not started yet.
+         *     get_model_pricing() returns the rates of the day it is called.
          */
         AIModelPricing: {
             /**
@@ -1506,6 +1509,7 @@ export interface components {
             tiers?: components["schemas"]["AIPricingTier"][] | null;
             token_rates?: components["schemas"]["AITokenRates"] | null;
             unit: components["schemas"]["PricingUnit"];
+            upcoming?: components["schemas"]["AIUpcomingRates"] | null;
         };
         /**
          * AIPricingTier
@@ -1562,6 +1566,18 @@ export interface components {
             output_per_1m?: string | null;
             /** Reasoning Per 1M */
             reasoning_per_1m?: string | null;
+        };
+        /**
+         * AIUpcomingRates
+         * @description Token rates a provider has announced, and the day they start.
+         */
+        AIUpcomingRates: {
+            /**
+             * Effective Date
+             * Format: date
+             */
+            effective_date: string;
+            token_rates: components["schemas"]["AITokenRates"];
         };
         /**
          * ArtifactRef
@@ -3736,6 +3752,11 @@ export interface components {
              */
             error: string;
             /**
+             * Estimated Calls
+             * @description How many billed calls were priced from estimated tokens, as speech whose connection was lost partway is.
+             */
+            estimated_calls?: number | null;
+            /**
              * Failed Calls
              * @description How many of `calls` ended in an error.
              */
@@ -4242,7 +4263,13 @@ export interface components {
          * @enum {string}
          */
         ModelLifecycleStatus: "active" | "deprecated" | "retired";
-        /** ModelPricing */
+        /**
+         * ModelPricing
+         * @description What a model costs, in the unit its provider bills.
+         *
+         *     One price is set to match `unit`: `token_rates` for tokens, or the `per_`
+         *     field for characters, minutes, seconds or images. Prices are strings.
+         */
         ModelPricing: {
             /** Confidence */
             confidence: string;
@@ -4252,11 +4279,26 @@ export interface components {
             effective_date: string;
             /** Notes */
             notes?: string | null;
+            /** Per 1M Characters Usd */
+            per_1m_characters_usd?: string | null;
+            /** Per Image Usd */
+            per_image_usd?: string | null;
+            /** Per Minute Usd */
+            per_minute_usd?: string | null;
+            /** Per Second Usd */
+            per_second_usd?: string | null;
             /** Source */
             source: string;
+            /** Tiers */
+            tiers?: components["schemas"]["PricingTier"][];
             token_rates?: components["schemas"]["TokenRates"] | null;
-            /** Unit */
+            /**
+             * Unit
+             * @description One of: token, character, minute, second, image.
+             */
             unit: string;
+            /** @description Prices the provider has announced. They replace `token_rates` on their `effective_date` (UTC), here and in what a call costs. */
+            upcoming?: components["schemas"]["UpcomingRates"] | null;
         };
         /** ModelProfileDeleteResponse */
         ModelProfileDeleteResponse: {
@@ -4374,6 +4416,25 @@ export interface components {
             } | null;
             /** Text */
             text?: string | null;
+        };
+        /**
+         * PricingTier
+         * @description A rate that applies under one condition, such as a long prompt.
+         */
+        PricingTier: {
+            /**
+             * Above Input Tokens
+             * @description The whole request bills at this tier when its prompt is longer than this. Null when the tier does not depend on length.
+             */
+            above_input_tokens?: number | null;
+            /**
+             * Label
+             * @description The condition, e.g. `context>200k` or `1080p`.
+             */
+            label: string;
+            /** Per Unit Usd */
+            per_unit_usd?: string | null;
+            token_rates?: components["schemas"]["TokenRates"] | null;
         };
         /**
          * PricingUnit
@@ -4499,6 +4560,11 @@ export interface components {
              * @description The exception's class name when the call failed. Never its message.
              */
             error_type?: string | null;
+            /**
+             * Estimated
+             * @description Whether the library estimated the call's tokens, and so its cost, because the provider did not report them in full.
+             */
+            estimated?: boolean | null;
             /** Fallback Reason */
             fallback_reason?: string | null;
             /** Input Tokens */
@@ -6193,6 +6259,11 @@ export interface components {
             input_per_1m: string;
             /** Output Per 1M */
             output_per_1m?: string | null;
+            /**
+             * Reasoning Per 1M
+             * @description Thinking tokens, on a model that prices them apart.
+             */
+            reasoning_per_1m?: string | null;
         };
         /**
          * TokenUsage
@@ -6514,6 +6585,15 @@ export interface components {
              * @description What was billed for answers the request did not return, such as an attempt before a fallback, in USD as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.
              */
             usd_wasted?: string | null;
+        };
+        /**
+         * UpcomingRates
+         * @description Token prices a provider has announced, and the day they start.
+         */
+        UpcomingRates: {
+            /** Effective Date */
+            effective_date: string;
+            token_rates: components["schemas"]["TokenRates"];
         };
         /**
          * UserTokenRequest
@@ -6847,6 +6927,8 @@ export interface components {
              * @description The value to send as `model` to /v1/speech.
              */
             name: string;
+            /** @description What the model costs. Null when there is no price on record. */
+            pricing?: components["schemas"]["ModelPricing"] | null;
         };
         /**
          * WebSource

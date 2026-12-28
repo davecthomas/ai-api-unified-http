@@ -12,6 +12,7 @@ list is the caller's 400; one the allow/deny lists refuse is a 403; one
 import json
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -25,6 +26,7 @@ from fastapi.testclient import TestClient
 
 from ai_api_unified_http import clients, cost
 from ai_api_unified_http.profiles import ProfileCredentialError
+from ai_api_unified_http.routes_v1 import _voice_model_info
 
 REPO_ROOT: Path = Path(__file__).resolve().parent.parent
 VOICES: str = "/v1/voices"
@@ -211,3 +213,19 @@ class TestEngineChoice:
         response = client.get(VOICES, params={"engine": "elevenlabs"})
         assert response.status_code == 503, response.text
         assert response.json()["error"] == "provider_not_configured"
+
+
+def test_each_model_says_what_it_costs_in_its_own_unit(
+    client: TestClient, models_document: Callable[..., None]
+) -> None:
+    body: dict[str, Any] = client.get(VOICES).json()
+    prices: dict[str, Any] = {m["name"]: m["pricing"] for m in body["models"]}
+    assert prices["tts-1"]["unit"] == "character"
+    assert prices["tts-1"]["per_1m_characters_usd"] == "15.00"
+    assert prices["tts-1"]["token_rates"] is None
+    assert prices["gpt-realtime-2.1-mini"]["unit"] == "token"
+    assert prices["gpt-realtime-2.1-mini"]["token_rates"]["output_per_1m"] == "20.00"
+
+
+def test_a_model_with_no_price_on_record_says_null() -> None:
+    assert _voice_model_info(SimpleNamespace(name="openai_hd")).pricing is None

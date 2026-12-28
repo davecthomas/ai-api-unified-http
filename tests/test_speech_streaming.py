@@ -17,6 +17,7 @@ import threading
 import time
 import wave
 from collections.abc import AsyncIterator, Callable, Iterator
+from decimal import Decimal
 from functools import partial
 from types import SimpleNamespace
 from typing import Any, ClassVar
@@ -24,6 +25,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from ai_api_unified import AiProviderRequestError
+from ai_api_unified.pricing import get_model_pricing
 from ai_api_unified.voice.ai_voice_google import AIVoiceGoogle
 from fastapi.testclient import TestClient
 from google.genai import types as genai_types
@@ -55,11 +57,14 @@ TURNS: list[dict[str, str]] = [
 VOICES: dict[str, str] = {"Ann": "Kore", "Ben": "Puck"}
 
 
-def _response(audio: bytes, mime_type: str = PCM_TYPE) -> SimpleNamespace:
+def _response(
+    audio: bytes, mime_type: str = PCM_TYPE, finish: str | None = None
+) -> SimpleNamespace:
     """One Gemini response carrying a piece of audio."""
     data = SimpleNamespace(data=audio, mime_type=mime_type)
     content = SimpleNamespace(parts=[SimpleNamespace(inline_data=data)])
-    return SimpleNamespace(candidates=[SimpleNamespace(content=content)])
+    candidate = SimpleNamespace(content=content, finish_reason=finish)
+    return SimpleNamespace(candidates=[candidate])
 
 
 class FakeGemini:
@@ -87,10 +92,14 @@ class FakeGemini:
         return self._stream()
 
     def _stream(self) -> Iterator[SimpleNamespace]:
+        # Google's last response says why it finished, as its own do.
+        last: int = len(self.pieces) - 1
+        spoken: list[SimpleNamespace] = [
+            _response(piece, finish="STOP" if index == last else None)
+            for index, piece in enumerate(self.pieces)
+        ]
         try:
-            for index, response in enumerate(
-                self.responses or [_response(piece) for piece in self.pieces]
-            ):
+            for index, response in enumerate(self.responses or spoken):
                 self.before(index)
                 yield response
         finally:
@@ -175,7 +184,7 @@ class TestStreamedSpeech:
         assert done["request_operation"] == "stream_audio_chunks"
         [call] = done["calls"]
         assert (call["model"], call["served"], call["billed"]) == (MODEL, True, True)
-        # No price on record: unknown, and never zero.
+        # This answer has no token counts: unknown, and never zero.
         assert (done["unpriced_calls"], done["usd_cost"]) == (1, None)
         assert done["usd_total"] is None
 
@@ -367,6 +376,153 @@ class TestAnAnswerWithNoSpeech:
         assert (first, last) == ("start", "error")
         assert (error["error"], error["chunks_delivered"]) == (code, 0)
         assert said in error["detail"]
+
+
+def _counted(
+    audio: bytes | None, finish: str | None = None, spoken: int = 200
+) -> genai_types.GenerateContentResponse:
+    """An answer in Google's own type, with the token counts it reports."""
+    blob = genai_types.Blob(data=audio, mime_type=PCM_TYPE)
+    parts = [genai_types.Part(inline_data=blob)] if audio else []
+    return genai_types.GenerateContentResponse(
+        candidates=[
+            genai_types.Candidate(
+                content=genai_types.Content(role="model", parts=parts),
+                finish_reason=finish,
+            )
+        ],
+        usage_metadata=genai_types.GenerateContentResponseUsageMetadata(
+            prompt_token_count=20, candidates_token_count=spoken
+        ),
+        model_version=f"{MODEL}-001",
+        response_id="resp-1",
+    )
+
+
+def _price(text_tokens: int, audio_tokens: int) -> Decimal:
+    """The cost at today's rates, which double on 2027-01-01."""
+    pricing = get_model_pricing("google", MODEL)
+    assert pricing is not None and pricing.token_rates is not None
+    rates = pricing.token_rates
+    assert rates.output_per_1m is not None
+    spent = text_tokens * rates.input_per_1m + audio_tokens * rates.output_per_1m
+    return spent / 1_000_000
+
+
+class TestWhatSpeechCosts:
+    """From library 4.33.0 a speech call is priced from Google's own counts."""
+
+    @pytest.mark.parametrize("path", TestAnAnswerWithNoSpeech.BODIES)
+    def test_the_answer_has_its_cost_and_who_gave_it(
+        self, client: TestClient, gemini: FakeGemini, path: str
+    ) -> None:
+        whole: bool = path in ("/v1/speech", DIALOGUE)
+        gemini.responses = (
+            [_counted(b"".join(PIECES), "STOP")]
+            if whole
+            # Google's counts grow with the audio; the last is the total.
+            else [_counted(PIECES[0], spoken=50), _counted(PIECES[1], "STOP")]
+        )
+        response = client.post(path, json=TestAnAnswerWithNoSpeech.BODIES[path])
+        assert response.status_code == 200, response.text
+        record: dict[str, Any] = (
+            response.json() if whole else _events(response.text)[-1][1]
+        )
+        assert Decimal(record["usd_cost"]) == _price(20, 200)
+        assert Decimal(record["usd_total"]) == _price(20, 200)
+        assert (record["billed_calls"], record["unpriced_calls"]) == (1, 0)
+        assert record["provider_reported_model"] == f"{MODEL}-001"
+        assert record["provider_response_id"] == "resp-1"
+
+
+class TestSpeechThatEndsEarly:
+    """Google stops before the text does. Before library 4.33.0 the part it
+    spoke came back as if it were whole, and a stream ended with `done`."""
+
+    ENDINGS: ClassVar[list[tuple[str, int, str]]] = [
+        ("SAFETY", 422, "provider_refused"),
+        ("PROHIBITED_CONTENT", 422, "provider_refused"),
+        ("MAX_TOKENS", 502, "provider_error"),
+    ]
+
+    @pytest.mark.parametrize("path", ["/v1/speech", DIALOGUE])
+    @pytest.mark.parametrize(("finish", "status", "code"), ENDINGS)
+    def test_a_whole_clip_is_refused_with_its_cost(
+        self,
+        client: TestClient,
+        gemini: FakeGemini,
+        path: str,
+        finish: str,
+        status: int,
+        code: str,
+    ) -> None:
+        gemini.responses = [_counted(PIECES[0], finish)]
+        response = client.post(path, json=TestAnAnswerWithNoSpeech.BODIES[path])
+        assert response.status_code == status, response.text
+        body: dict[str, Any] = response.json()
+        assert body["error"] == code
+        assert "artifact" not in body
+        assert (body["billed_calls"], body["estimated_calls"]) == (1, 0)
+        assert body["calls"][0]["estimated"] is False
+        assert Decimal(body["usd_total"]) == _price(20, 200)
+
+    @pytest.mark.parametrize("path", [SPEECH, DIALOGUE_STREAM])
+    @pytest.mark.parametrize(("finish", "status", "code"), ENDINGS)
+    def test_a_stream_sends_what_it_has_and_then_the_error(
+        self,
+        client: TestClient,
+        gemini: FakeGemini,
+        path: str,
+        finish: str,
+        status: int,
+        code: str,
+    ) -> None:
+        gemini.responses = [_counted(PIECES[0], spoken=50), _counted(None, finish)]
+        response = client.post(path, json=TestAnAnswerWithNoSpeech.BODIES[path])
+        assert response.status_code == 200, response.text
+        events = _events(response.text)
+        assert [name for name, _ in events] == ["start", "audio", "error"]
+        assert _audio(events) == PIECES[:1]
+        error: dict[str, Any] = events[-1][1]
+        assert error["error"] == (code if status == 422 else "stream_failed")
+        assert error["chunks_delivered"] == 1
+        assert error["billed_calls"] == 1
+        assert Decimal(error["usd_total"]) == _price(20, 200)
+
+    @pytest.mark.parametrize("path", [SPEECH, DIALOGUE_STREAM])
+    def test_a_stream_that_just_stops_is_not_done(
+        self, client: TestClient, gemini: FakeGemini, path: str
+    ) -> None:
+        # No finish reason: the connection was cut, and nothing raised.
+        gemini.responses = [_counted(PIECES[0], spoken=50)]
+        response = client.post(path, json=TestAnAnswerWithNoSpeech.BODIES[path])
+        events = _events(response.text)
+        assert [name for name, _ in events] == ["start", "audio", "error"]
+        error: dict[str, Any] = events[-1][1]
+        assert error["error"] == "stream_failed"
+        assert (error["billed_calls"], error["estimated_calls"]) == (1, 1)
+
+    @pytest.mark.parametrize("path", [SPEECH, DIALOGUE_STREAM])
+    def test_a_connection_lost_partway_costs_what_had_come(
+        self, client: TestClient, gemini: FakeGemini, path: str
+    ) -> None:
+        def lose_the_second(index: int) -> None:
+            if index == 1:
+                raise ConnectionError("lost")
+
+        gemini.responses = [_counted(PIECES[0], spoken=50), _counted(None, "STOP")]
+        gemini.before = lose_the_second
+        response = client.post(path, json=TestAnAnswerWithNoSpeech.BODIES[path])
+        events = _events(response.text)
+        assert [name for name, _ in events] == ["start", "audio", "error"]
+        error: dict[str, Any] = events[-1][1]
+        assert error["error"] == "stream_failed"
+        assert error["billed_calls"] == 1
+        # Google's last count before the loss, so the cost is an estimate.
+        assert Decimal(error["usd_total"]) == _price(20, 50)
+        assert error["estimated_calls"] == 1
+        [call] = error["calls"]
+        assert call["estimated"] is True
 
 
 class TestTheBudget:

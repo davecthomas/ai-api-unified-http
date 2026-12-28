@@ -297,7 +297,8 @@ def _call_fields(item: Any) -> dict[str, Any]:
     The event's compact form drops the vendor, the library call that made
     the provider call, how long it took, how the route was chosen, the
     tokens read from a prompt cache, and whether the provider charged for
-    the call. The line item has them.
+    the call. The line item has them. The event says a call's tokens are an
+    estimate only when they are; here every call says which.
 
     A batch is named by the id its caller holds, and not at all when the
     route has not said which that is.
@@ -310,6 +311,7 @@ def _call_fields(item: Any) -> dict[str, Any]:
         "cached_input_tokens": item.cached_input_tokens,
         "billed": item.billed,
         **item.to_event_fields(),
+        "estimated": item.estimated,
     }
     if fields.pop("batch_id", None) is not None:
         presented: Any = (_NOTES.get() or {}).get(_BATCH_ID_NOTE)
@@ -514,8 +516,8 @@ def failed_request_fields(source: Any = None) -> dict[str, Any]:
 
     Returns:
         dict[str, Any]: `usage`, `usd_total`, `billed_calls`,
-            `failed_calls`, `unpriced_calls` and `calls`; empty when no
-            provider call was made. `usd_total` is "0" when the provider
+            `failed_calls`, `unpriced_calls`, `estimated_calls` and `calls`;
+            empty when no provider call was made. `usd_total` is "0" when the provider
             charged for none of the calls, and None when it charged for one
             the library could not price.
     """
@@ -533,6 +535,7 @@ def failed_request_fields(source: Any = None) -> dict[str, Any]:
         "billed_calls": sum(report.billed_calls for report in reports),
         "failed_calls": sum(report.failed_calls for report in reports),
         "unpriced_calls": unpriced,
+        "estimated_calls": sum(report.estimated_calls for report in reports),
         "calls": [_call_fields(item) for item in calls],
     }
 

@@ -12,6 +12,7 @@ because both are silent-wrong-answer risks rather than crashes.
 import base64
 import datetime
 from decimal import Decimal
+from typing import Any, ClassVar
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -19,7 +20,22 @@ from ai_api_unified import (
     AiProviderCapabilityUnsupportedError,
     ModelLifecycleStatus,
 )
+from ai_api_unified.pricing import (
+    DICT_MODEL_INFO,
+    AIModelPricing,
+    AIPricingTier,
+    AITokenRates,
+    AIUpcomingRates,
+)
 from fastapi.testclient import TestClient
+
+from ai_api_unified_http.routes_v1 import _model_pricing
+from ai_api_unified_http.schemas import (
+    ModelPricing,
+    PricingTier,
+    TokenRates,
+    UpcomingRates,
+)
 
 
 class TestEmbeddings:
@@ -187,6 +203,8 @@ class TestModels:
         pricing.source = "https://example.test/pricing"
         pricing.confidence = "high"
         pricing.token_rates = rates
+        pricing.tiers = None
+        pricing.upcoming = None
         pricing.notes = None
         info.pricing = pricing
         return info
@@ -285,3 +303,41 @@ class TestModels:
         from ai_api_unified_http.routes_v1 import _registry_entry
 
         assert _registry_entry("model-that-does-not-exist") is None
+
+
+class TestAModelsPrice:
+    """`/v1/models` and `/v1/voices` give a price in full, whatever its unit."""
+
+    PRICES: ClassVar[list[AIModelPricing]] = [
+        info.pricing for info in DICT_MODEL_INFO.values() if info.pricing is not None
+    ]
+
+    def test_no_field_the_library_has_is_missing(self) -> None:
+        pairs = [
+            (AIModelPricing, ModelPricing),
+            (AITokenRates, TokenRates),
+            (AIPricingTier, PricingTier),
+            (AIUpcomingRates, UpcomingRates),
+        ]
+        for library, ours in pairs:
+            assert set(ours.model_fields) == set(library.model_fields), library
+
+    def test_every_price_on_record_is_the_librarys_as_strings(self) -> None:
+        for price in self.PRICES:
+            expected: dict[str, Any] = price.model_dump(mode="json")
+            expected["tiers"] = expected["tiers"] or []
+            served = _model_pricing(price)
+            assert served is not None
+            assert served.model_dump() == expected, price.source
+
+    def test_the_record_has_each_kind_of_price(self) -> None:
+        # So the test above cannot pass on token prices alone.
+        served = [_model_pricing(price) for price in self.PRICES]
+        for field in (
+            "per_1m_characters_usd",
+            "per_minute_usd",
+            "tiers",
+            "upcoming",
+            "token_rates",
+        ):
+            assert any(getattr(price, field) for price in served), field

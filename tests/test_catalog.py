@@ -12,19 +12,20 @@ import json
 import os
 import subprocess
 import sys
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
-from unittest.mock import patch
+from typing import Any, ClassVar
+from unittest.mock import MagicMock, patch
 
 import pytest
 from ai_api_unified import AIModelCatalog, get_model_catalog
 from ai_api_unified.__version__ import __version__ as library_version
 from ai_api_unified.ai_provider_registry import DICT_TUPLE_AI_PROVIDER_REGISTRY
-from ai_api_unified.pricing import DICT_MODEL_INFO
+from ai_api_unified.pricing import DICT_MODEL_INFO, pricing_registry
 from fastapi.testclient import TestClient
 
+from ai_api_unified_http import catalog
 from ai_api_unified_http.__version__ import __version__ as service_version
 from ai_api_unified_http.app import create_app
 from ai_api_unified_http.openai_compat import LISTED_MODEL_ENGINES
@@ -382,3 +383,35 @@ def test_the_command_prints_what_the_route_serves(
     # Only the document is on stdout, byte for byte the route's.
     assert completed.stdout == client.get(CATALOG).content + b"\n"
     assert completed.stderr == b""
+
+
+class TestAPriceThatChangesWhileTheServiceRuns:
+    MODEL: ClassVar[tuple[str, str]] = ("google", "gemini-3.8-flash-tts")
+
+    def _price_on(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch, day: date
+    ) -> dict[str, Any]:
+        clock = MagicMock(wraps=datetime)
+        clock.now.side_effect = lambda tz=None: datetime(
+            day.year, day.month, day.day, 12, tzinfo=UTC
+        )
+        monkeypatch.setattr(pricing_registry, "datetime", clock)
+        monkeypatch.setattr(catalog, "datetime", clock)
+        body = client.get(CATALOG).json()
+        [use] = _models(body)[self.MODEL]["uses"]
+        return use["pricing"]
+
+    def test_the_catalog_is_not_yesterdays(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The catalog is kept between requests. Google's announced price
+        # starts on its day, on a service that was started before it.
+        before = self._price_on(client, monkeypatch, date(2026, 12, 31))
+        after = self._price_on(client, monkeypatch, date(2027, 1, 1))
+        assert before["upcoming"]["effective_date"] == "2027-01-01"
+        assert after["token_rates"] == before["upcoming"]["token_rates"]
+        assert after["token_rates"] != before["token_rates"]
+        assert after["upcoming"] is None
+
+    def test_it_is_built_once_a_day(self) -> None:
+        assert catalog.catalog_json() is catalog.catalog_json()
