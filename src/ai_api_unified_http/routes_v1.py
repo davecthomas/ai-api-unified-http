@@ -3097,6 +3097,29 @@ async def _refs_for(caller: str, record: JobRecord) -> list[ArtifactRef]:
 # switches engines reports the truth without a code change.
 
 
+def _each_voice_first(voices: list[Any]) -> list[Any]:
+    """Order a voice list so that every voice comes before any repeat.
+
+    Google lists each of its voices once per locale, all of one voice's
+    locales together, so the first page held three voices of thirty.
+
+    Args:
+        voices: The library's voice selections, in its order.
+
+    Returns:
+        list[Any]: The same entries: each voice's first, in the library's
+            order, then each voice's second, and so on.
+    """
+    seen: Counter[str] = Counter()
+    ranks: list[int] = []
+    for voice in voices:
+        voice_id: str = getattr(voice, "voice_id", "")
+        ranks.append(seen[voice_id])
+        seen[voice_id] += 1
+    order: list[int] = sorted(range(len(voices)), key=ranks.__getitem__)
+    return [voices[index] for index in order]
+
+
 def _voice_info(voice: Any) -> VoiceInfo:
     """Convert a library voice selection into the response model."""
     return VoiceInfo(
@@ -3459,6 +3482,7 @@ async def voices(
     locale: str | None = None,
     model: Annotated[str | None, Query(max_length=200)] = None,
     engine: Annotated[str | None, Query(max_length=64)] = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
 ) -> VoiceCatalogResponse:
     """List the voices, models and formats available, with capabilities.
 
@@ -3469,6 +3493,7 @@ async def voices(
         model: Describe this speech model rather than the default; one of
             the response's `models`. Its capabilities become `capabilities`.
         engine: Describe this voice engine rather than the deployment's.
+        offset: Where the page of voices starts: a response's `next_offset`.
 
     Returns:
         VoiceCatalogResponse: Voices, models, formats, capabilities, and
@@ -3487,6 +3512,8 @@ async def voices(
         )
     else:
         available = list(getattr(client, "list_available_voices", None) or [])
+    page_end: int = offset + MAX_VOICES_RETURNED
+    page: list[Any] = _each_voice_first(available)[offset:page_end]
 
     models: list[Any] = list(getattr(client, "list_models_capabilities", None) or [])
     default_model: str | None = (
@@ -3501,8 +3528,9 @@ async def voices(
         model_selectable=str(getattr(client, "engine", "")).lower()
         in FROZENSET_MODEL_NAME_VOICE_ENGINES,
         default_model=default_model,
-        voices=[_voice_info(v) for v in available[:MAX_VOICES_RETURNED]],
+        voices=[_voice_info(v) for v in page],
         total_voices=len(available),
+        next_offset=page_end if page_end < len(available) else None,
         audio_formats=[
             _audio_format_info(f)
             for f in getattr(client, "list_output_formats", None) or []

@@ -1268,6 +1268,7 @@ export interface paths {
          *         model: Describe this speech model rather than the default; one of
          *             the response's `models`. Its capabilities become `capabilities`.
          *         engine: Describe this voice engine rather than the deployment's.
+         *         offset: Where the page of voices starts: a response's `next_offset`.
          *
          *     Returns:
          *         VoiceCatalogResponse: Voices, models, formats, capabilities, and
@@ -6790,11 +6791,19 @@ export interface components {
              */
             models?: components["schemas"]["VoiceModelInfo"][];
             /**
+             * Next Offset
+             * @description Where the next page starts: send it back as the `offset` query parameter. Null when this page is the last.
+             */
+            next_offset?: number | null;
+            /**
              * Total Voices
-             * @description How many voices the engine has, which may exceed the number returned. Narrow with the `locale` query parameter.
+             * @description How many entries the engine has, which may exceed the number returned. A voice counts once for each locale it is listed in. Narrow with the `locale` query parameter.
              */
             total_voices: number;
-            /** Voices */
+            /**
+             * Voices
+             * @description One page of voices, one entry per voice and locale. Every voice is listed once before any is listed again in another locale.
+             */
             voices: components["schemas"]["VoiceInfo"][];
         };
         /**
@@ -9963,6 +9972,7 @@ export interface operations {
                 locale?: string | null;
                 model?: string | null;
                 engine?: string | null;
+                offset?: number;
             };
             header?: never;
             path?: never;

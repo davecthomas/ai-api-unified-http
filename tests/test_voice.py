@@ -19,6 +19,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from ai_api_unified.voice.ai_voice_base import AIVoiceCapabilities
+from ai_api_unified.voice.ai_voice_google import AIVoiceGoogle
 from ai_api_unified.voice.audio_models import AudioFormat
 from fastapi.testclient import TestClient
 
@@ -205,6 +206,61 @@ class TestCatalogue:
 
         assert len(body["voices"]) == MAX_VOICES_RETURNED
         assert body["total_voices"] == MAX_VOICES_RETURNED + 250
+
+    def test_every_entry_is_reachable_page_by_page(self, client: TestClient) -> None:
+        many = [_voice(f"v{n}") for n in range(MAX_VOICES_RETURNED * 2 + 50)]
+        seen: list[str] = []
+        offsets: list[int | None] = [0]
+        with _pooled(_client(voices=many)):
+            while offsets[-1] is not None:
+                body = client.get(
+                    "/v1/voices", params={"offset": offsets[-1]}, headers=_auth()
+                ).json()
+                seen += [voice["voice_id"] for voice in body["voices"]]
+                offsets.append(body["next_offset"])
+
+        assert offsets == [0, MAX_VOICES_RETURNED, MAX_VOICES_RETURNED * 2, None]
+        assert seen == [voice.voice_id for voice in many]
+
+    def test_a_list_that_fits_exactly_has_no_next_page(
+        self, client: TestClient
+    ) -> None:
+        many = [_voice(f"v{n}") for n in range(MAX_VOICES_RETURNED)]
+        with _pooled(_client(voices=many)):
+            body = client.get("/v1/voices", headers=_auth()).json()
+        assert len(body["voices"]) == MAX_VOICES_RETURNED
+        assert body["next_offset"] is None
+
+    def test_an_offset_past_the_end_is_an_empty_page(self, client: TestClient) -> None:
+        with _pooled(_client(voices=[_voice("a")])):
+            body = client.get("/v1/voices?offset=500", headers=_auth()).json()
+        assert (body["voices"], body["next_offset"]) == ([], None)
+        assert body["total_voices"] == 1
+
+    def test_a_negative_offset_is_refused(self, client: TestClient) -> None:
+        response = client.get("/v1/voices?offset=-1", headers=_auth())
+        assert response.status_code == 422
+
+    def test_every_google_voice_is_on_the_first_page(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The library's own list: each voice once per locale, one voice's
+        # locales together. The first 200 held three voices of thirty.
+        monkeypatch.setattr(
+            AIVoiceGoogle, "_create_tts_client", lambda self: MagicMock()
+        )
+        google = AIVoiceGoogle(engine="google", model_name="gemini-3.8-flash-tts")
+        library = google.list_available_voices
+        names: set[str] = {voice.voice_id for voice in library}
+        assert len(library) > MAX_VOICES_RETURNED > len(names)
+
+        with _pooled(_client(voices=library)):
+            body = client.get("/v1/voices", headers=_auth()).json()
+
+        first = body["voices"][: len(names)]
+        assert {voice["voice_id"] for voice in first} == names
+        assert {voice["locale"] for voice in first} == {library[0].locale}
+        assert body["total_voices"] == len(library)
 
     def test_a_locale_narrows_the_list(self, client: TestClient) -> None:
         fake = _client()
