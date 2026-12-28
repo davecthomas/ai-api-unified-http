@@ -1,4 +1,4 @@
-# ai-api-unified-http 3.8.0
+# ai-api-unified-http 3.8.1
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -2760,6 +2760,11 @@ a `style` are not read aloud. The models with `supports_multi_speaker` take a
 dialogue of up to `max_speakers` speakers, two today; more is a 400, and so is
 a speaker with no voice. The texts and styles together are at most 20,000
 characters.
+
+**When Google sends no speech.** On every speech route, an answer with no audio,
+or streamed audio in a format other than the one promised, is a 502
+`provider_error`, and a text Google blocks is a 422 `provider_refused` whose
+`detail` gives its reason. Before 3.8.1 each was a 500.
 
 `voice.engine` in `config/models.json` selects the engine and has no default;
 without it every speech endpoint answers 503 naming the setting. The shipped file sets
