@@ -55,9 +55,9 @@ MAX_ATTACHMENTS: Final[int] = 8
 # Longest text one speech request will synthesize.
 MAX_SPEECH_CHARS: Final[int] = 20_000
 
-# Voices returned by the catalogue in one response. Google publishes over two
-# thousand, so an unfiltered list is a payload rather than a menu. The response
-# reports the true total alongside the page, and `locale` narrows it.
+# Voice entries returned by the catalogue in one response. Google publishes over
+# two thousand, so the whole list is a payload rather than a menu. The response
+# reports the true total and where the next page starts, and `locale` narrows it.
 MAX_VOICES_RETURNED: Final[int] = 200
 
 AUTO_ENGINE_DESCRIPTION: Final[str] = (
@@ -2369,12 +2369,25 @@ class VoiceCatalogResponse(BaseModel):
         default=None,
         description="The model a speech request that names none gets.",
     )
-    voices: list[VoiceInfo]
+    voices: list[VoiceInfo] = Field(
+        description=(
+            "One page of voices, one entry per voice and locale. Every voice "
+            "is listed once before any is listed again in another locale."
+        )
+    )
     total_voices: int = Field(
         description=(
-            "How many voices the engine has, which may exceed the number "
-            "returned. Narrow with the `locale` query parameter."
+            "How many entries the engine has, which may exceed the number "
+            "returned. A voice counts once for each locale it is listed in. "
+            "Narrow with the `locale` query parameter."
         )
+    )
+    next_offset: int | None = Field(
+        default=None,
+        description=(
+            "Where the next page starts: send it back as the `offset` query "
+            "parameter. Null when this page is the last."
+        ),
     )
     audio_formats: list[AudioFormatInfo]
     capabilities: VoiceCapabilities

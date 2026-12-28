@@ -1,4 +1,4 @@
-# ai-api-unified-http 3.8.1
+# ai-api-unified-http 3.9.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -2603,9 +2603,14 @@ curl "$BASE/v1/voices?locale=en-GB" -H "Authorization: Bearer $KEY"
 It reports the engine's own answers: its voices, the formats it produces, its
 defaults, and what it supports. Those differ enough to matter, between engines
 and between one engine's models: on Google, some models send speech as it is
-made and speak a dialogue, and some do neither. `total_voices` reports the real
-count even when the list is paged, because one engine publishes several
-thousand.
+made and speak a dialogue, and some do neither.
+
+**Voices.** Each entry in `voices` is one voice in one locale, and a response
+holds at most 200, because one engine publishes several thousand.
+`total_voices` is the real count. From 3.9.0 every voice is listed once before
+any is listed again in another locale, and `next_offset` says where the next
+page starts: send it back as `/v1/voices?offset=200`. It is null on the last
+page. `locale` returns only that locale's voices.
 
 **Engines.** From 3.6.0 a speech request names its voice engine with `engine`:
 `openai`, `google`, `azure` or `elevenlabs`. `GET /v1/voices?engine=<engine>`
