@@ -144,7 +144,7 @@
         "type": "object"
       },
       "AICatalogModelUse": {
-        "description": "One capability of a model, and what it costs there.\n\nA model has two uses with the same capability when two engines bill it\ndifferently, as OpenAI's Decisions API does.\n\nAttributes:\n    capability: What the model is used for.\n    engines: The engine tokens that run it this way, aliases included.\n    pricing: The full registry price, or None when the registry has none.",
+        "description": "One capability of a model, and what it costs there.\n\nA model has two uses with the same capability when two engines bill it\ndifferently, as OpenAI's Decisions API does.\n\nAttributes:\n    capability: What the model is used for.\n    engines: The engine tokens that run it this way, aliases included.\n    pricing: The full registry price, or None when the registry has none.\n    speech: What the model can do when it reads text aloud. Set on every\n        text_to_speech use, and None on the rest.",
         "properties": {
           "capability": {
             "$ref": "#/components/schemas/AIModelCapability"
@@ -199,6 +199,16 @@
             "readOnly": true,
             "title": "Purpose",
             "type": "string"
+          },
+          "speech": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AICatalogSpeechFeatures"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -209,6 +219,32 @@
           "output_usd_per_1m_tokens"
         ],
         "title": "AICatalogModelUse",
+        "type": "object"
+      },
+      "AICatalogSpeechFeatures": {
+        "description": "What a text-to-speech model can do through this library. A voice client\nreports the same on `selected_model.capabilities`.\n\nAttributes:\n    supports_audio_chunks: stream_audio_chunks() works with it.\n    max_speakers: The most speakers one request can have, each with a\n        voice. 1 means the model reads with one voice.\n    supports_multi_speaker: dialogue_to_voice() works with it.",
+        "properties": {
+          "max_speakers": {
+            "default": 1,
+            "title": "Max Speakers",
+            "type": "integer"
+          },
+          "supports_audio_chunks": {
+            "default": false,
+            "title": "Supports Audio Chunks",
+            "type": "boolean"
+          },
+          "supports_multi_speaker": {
+            "description": "Whether one request can have more than one speaker.",
+            "readOnly": true,
+            "title": "Supports Multi Speaker",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "supports_multi_speaker"
+        ],
+        "title": "AICatalogSpeechFeatures",
         "type": "object"
       },
       "AIDescriptionSource": {
@@ -8703,6 +8739,571 @@
         "title": "RunGrantSpend",
         "type": "object"
       },
+      "SpeechDialogueRequest": {
+        "additionalProperties": false,
+        "description": "A dialogue to speak and store, each speaker in their own voice.",
+        "properties": {
+          "audio_format": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An `audio_formats.key` from /v1/voices; omit for the default.",
+            "title": "Audio Format"
+          },
+          "engine": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The voice engine: `openai`, `google`, `azure` or `elevenlabs`. Omit for the deployment's. It must have credentials here.",
+            "title": "Engine"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A `models.name` from /v1/voices; omit for `default_model`. A name the engine does not list is refused with a 400, and one the deployment's allow/deny lists refuse with a 403. The azure engine chooses its own model and refuses this field.",
+            "title": "Model"
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.",
+            "examples": [
+              "summarize_ticket"
+            ],
+            "title": "Purpose"
+          },
+          "speaker_voices": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The `voice_id` of each speaker, by the name the turns use. A speaker with no voice is a 400, and so are more speakers than the model's `max_speakers`. A voice no turn uses is ignored.",
+            "examples": [
+              {
+                "Ann": "Kore",
+                "Ben": "Puck"
+              }
+            ],
+            "propertyNames": {
+              "maxLength": 200,
+              "minLength": 1
+            },
+            "title": "Speaker Voices",
+            "type": "object"
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "maxLength": 128,
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "maxProperties": 20,
+                "propertyNames": {
+                  "pattern": "^[a-z0-9_]{1,64}$"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Your own data about this call, such as your customer, end-user or project ids, added to every log and cost event it emits as `tag_<name>` fields, so you can filter logs and split spend by it. Send opaque ids, never emails or names: values are logged as sent. At most 20 tags; names are 1 to 64 lowercase letters, digits or underscores; values are strings, numbers or booleans, at most 128 characters as text and not blank. Names the service sets itself are refused, so use your own (`customer_project`, not `project`): team, project, run_id, profile_id, credential_ref, tenant, purpose, a run grant's own tags, and the library's RESERVED_OBSERVABILITY_TAG_KEYS (caller_id, session_id, workflow_id, request_id, service, config_id, config_version, config_env, route_id, route_tier, route_method, router_role, candidate_index, model_pin, classifier_role, guardrail_check, guardrail_flags, speech_session_id). A refused tag is a 400 `invalid_tags` whose `tag` names it. Tags are never sent to the provider and are not part of the cache key.",
+            "examples": [
+              {
+                "ab_bucket": "b",
+                "attempt": 2,
+                "feature": "summaries"
+              }
+            ],
+            "title": "Tags"
+          },
+          "turns": {
+            "description": "What is said, in order. The texts and styles together are at most 20,000 characters.",
+            "items": {
+              "$ref": "#/components/schemas/SpeechDialogueTurn"
+            },
+            "minItems": 1,
+            "title": "Turns",
+            "type": "array"
+          }
+        },
+        "required": [
+          "turns",
+          "speaker_voices"
+        ],
+        "title": "SpeechDialogueRequest",
+        "type": "object"
+      },
+      "SpeechDialogueResponse": {
+        "description": "A stored dialogue, addressed rather than inlined.",
+        "properties": {
+          "artifact": {
+            "$ref": "#/components/schemas/ArtifactRef"
+          },
+          "audio_format": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Audio Format"
+          },
+          "billed_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many of `calls` the provider charged for, whether or not the library could price them.",
+            "title": "Billed Calls"
+          },
+          "calls": {
+            "description": "Every provider call the request made, in order. Empty on a cache hit, which made none.",
+            "items": {
+              "$ref": "#/components/schemas/RequestCall"
+            },
+            "title": "Calls",
+            "type": "array"
+          },
+          "config_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A hash of the configuration that built the client which answered: its engine, model, fallback chain and router. Two answers with one `config_id` were served under the same setup.",
+            "title": "Config Id"
+          },
+          "config_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The `config_version` label of the deployment's models document.",
+            "title": "Config Version"
+          },
+          "duration_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Length of the clip, when the engine can measure it.",
+            "title": "Duration Seconds"
+          },
+          "engine": {
+            "title": "Engine",
+            "type": "string"
+          },
+          "estimated_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many calls were priced from estimated tokens, as a stream closed before the provider reported its usage is.",
+            "title": "Estimated Calls"
+          },
+          "failed_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many of `calls` ended in an error.",
+            "title": "Failed Calls"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The speech model that spoke the dialogue.",
+            "title": "Model"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The vendor whose model answered: openai, anthropic, google, ...",
+            "title": "Provider"
+          },
+          "provider_reported_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The exact model the provider named in the answer, such as the dated version behind an alias. `model` is the one asked for. Null when the provider named none: Bedrock, and every image, video, voice and classification call. Never a copy of `model`, so null means unknown.",
+            "title": "Provider Reported Model"
+          },
+          "provider_response_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The provider's own id for the answer; on Bedrock, the AWS request id. Null when the provider gave none.",
+            "title": "Provider Response Id"
+          },
+          "request_elapsed_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long the request was open in the library, in milliseconds: every attempt, fallback and classifier call included.",
+            "title": "Request Elapsed Ms"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The request's id, also in the `X-Request-Id` response header. It is `request_id` in the request's `ai_api_request_cost` event in the cost file and `tag_request_id` on each call's `ai_api_call_cost` event, so keep it beside what the call was for. A caller with a service API key chooses it by sending `X-Request-Id`; otherwise the service makes one.",
+            "title": "Request Id"
+          },
+          "request_operation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The record's `operation`: the library call that was made, such as `asend_conversation`. Null without a record.",
+            "title": "Request Operation"
+          },
+          "request_started_at_utc": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the library opened the request, ISO 8601 UTC.",
+            "title": "Request Started At Utc"
+          },
+          "speaker_voices": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The `voice_id` each speaker had, in speaking order.",
+            "title": "Speaker Voices",
+            "type": "object"
+          },
+          "unpriced_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How many billed calls have an amount the library could not price: the model has no price on record, or the provider reported no usage. Above zero, the request's totals are null: the cost is unknown, not zero.",
+            "title": "Unpriced Calls"
+          },
+          "usd_classifier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the router's classifier calls cost in USD, as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.",
+            "title": "Usd Classifier"
+          },
+          "usd_cost": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the answering call cost in USD, as a decimal string. \"0\" for an answer served from the response cache. Null when the model is unpriced or the provider reported nothing to price.",
+            "title": "Usd Cost"
+          },
+          "usd_total": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Everything the request spent in USD, as a decimal string: `usd_cost` plus any attempt that was billed and not used. Null when any call was unpriced.",
+            "title": "Usd Total"
+          },
+          "usd_wasted": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What was billed for answers the request did not return, such as an attempt before a fallback, in USD as a decimal string; part of `usd_total`. Null without a record or when a call was unpriced.",
+            "title": "Usd Wasted"
+          }
+        },
+        "required": [
+          "artifact",
+          "engine",
+          "speaker_voices"
+        ],
+        "title": "SpeechDialogueResponse",
+        "type": "object"
+      },
+      "SpeechDialogueStreamRequest": {
+        "additionalProperties": false,
+        "description": "A dialogue to speak and send as it is made, each speaker in their own voice.",
+        "properties": {
+          "engine": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The voice engine: `openai`, `google`, `azure` or `elevenlabs`. Omit for the deployment's. It must have credentials here.",
+            "title": "Engine"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A `models.name` from /v1/voices; omit for `default_model`. A name the engine does not list is refused with a 400, and one the deployment's allow/deny lists refuse with a 403. The azure engine chooses its own model and refuses this field.",
+            "title": "Model"
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.",
+            "examples": [
+              "summarize_ticket"
+            ],
+            "title": "Purpose"
+          },
+          "speaker_voices": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The `voice_id` of each speaker, by the name the turns use. A speaker with no voice is a 400, and so are more speakers than the model's `max_speakers`. A voice no turn uses is ignored.",
+            "examples": [
+              {
+                "Ann": "Kore",
+                "Ben": "Puck"
+              }
+            ],
+            "propertyNames": {
+              "maxLength": 200,
+              "minLength": 1
+            },
+            "title": "Speaker Voices",
+            "type": "object"
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "maxLength": 128,
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "maxProperties": 20,
+                "propertyNames": {
+                  "pattern": "^[a-z0-9_]{1,64}$"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Your own data about this call, such as your customer, end-user or project ids, added to every log and cost event it emits as `tag_<name>` fields, so you can filter logs and split spend by it. Send opaque ids, never emails or names: values are logged as sent. At most 20 tags; names are 1 to 64 lowercase letters, digits or underscores; values are strings, numbers or booleans, at most 128 characters as text and not blank. Names the service sets itself are refused, so use your own (`customer_project`, not `project`): team, project, run_id, profile_id, credential_ref, tenant, purpose, a run grant's own tags, and the library's RESERVED_OBSERVABILITY_TAG_KEYS (caller_id, session_id, workflow_id, request_id, service, config_id, config_version, config_env, route_id, route_tier, route_method, router_role, candidate_index, model_pin, classifier_role, guardrail_check, guardrail_flags, speech_session_id). A refused tag is a 400 `invalid_tags` whose `tag` names it. Tags are never sent to the provider and are not part of the cache key.",
+            "examples": [
+              {
+                "ab_bucket": "b",
+                "attempt": 2,
+                "feature": "summaries"
+              }
+            ],
+            "title": "Tags"
+          },
+          "turns": {
+            "description": "What is said, in order. The texts and styles together are at most 20,000 characters.",
+            "items": {
+              "$ref": "#/components/schemas/SpeechDialogueTurn"
+            },
+            "minItems": 1,
+            "title": "Turns",
+            "type": "array"
+          }
+        },
+        "required": [
+          "turns",
+          "speaker_voices"
+        ],
+        "title": "SpeechDialogueStreamRequest",
+        "type": "object"
+      },
+      "SpeechDialogueTurn": {
+        "additionalProperties": false,
+        "description": "One thing one speaker says.",
+        "properties": {
+          "speaker": {
+            "description": "A key of `speaker_voices`. It is not read aloud.",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Speaker",
+            "type": "string"
+          },
+          "style": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How to say it, e.g. 'calm, amused'. It is not read aloud.",
+            "title": "Style"
+          },
+          "text": {
+            "description": "What the speaker says.",
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "speaker",
+          "text"
+        ],
+        "title": "SpeechDialogueTurn",
+        "type": "object"
+      },
       "SpeechRequest": {
         "description": "Text to synthesize, and how it should sound.\n\nThe result is stored rather than inlined, exactly as a generated image is,\nso it comes back as a reference and is fetched with a progress bar and a\nresumable range.",
         "properties": {
@@ -9123,6 +9724,128 @@
           "engine"
         ],
         "title": "SpeechResponse",
+        "type": "object"
+      },
+      "SpeechStreamRequest": {
+        "additionalProperties": false,
+        "description": "Text to speak and send as it is made.\n\nThe model decides the audio's format, and speaks at its own rate, so\n`audio_format`, `speaking_rate` and `use_ssml` are refused here rather\nthan dropped.",
+        "properties": {
+          "emotion_prompt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Direction for delivery, e.g. 'sound cheerful'. Refused when the model reports no emotion control.",
+            "title": "Emotion Prompt"
+          },
+          "engine": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The voice engine: `openai`, `google`, `azure` or `elevenlabs`. Omit for the deployment's. It must have credentials here.",
+            "title": "Engine"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A `models.name` from /v1/voices; omit for `default_model`. A name the engine does not list is refused with a 400, and one the deployment's allow/deny lists refuse with a 403. The azure engine chooses its own model and refuses this field.",
+            "title": "Model"
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What this call is for, such as `summarize_ticket`: the library's per-call purpose hint. It is the top-level `purpose` field of the call's cost events, so spend can be split by it. A short fixed label, not free text: at most 128 characters, not blank. Only a service API key may set it; from a run grant key or a user token it is a 400 `invalid_tags` whose `tag` is `purpose`. Never sent to the provider.",
+            "examples": [
+              "summarize_ticket"
+            ],
+            "title": "Purpose"
+          },
+          "tags": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "maxLength": 128,
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ]
+                },
+                "maxProperties": 20,
+                "propertyNames": {
+                  "pattern": "^[a-z0-9_]{1,64}$"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Your own data about this call, such as your customer, end-user or project ids, added to every log and cost event it emits as `tag_<name>` fields, so you can filter logs and split spend by it. Send opaque ids, never emails or names: values are logged as sent. At most 20 tags; names are 1 to 64 lowercase letters, digits or underscores; values are strings, numbers or booleans, at most 128 characters as text and not blank. Names the service sets itself are refused, so use your own (`customer_project`, not `project`): team, project, run_id, profile_id, credential_ref, tenant, purpose, a run grant's own tags, and the library's RESERVED_OBSERVABILITY_TAG_KEYS (caller_id, session_id, workflow_id, request_id, service, config_id, config_version, config_env, route_id, route_tier, route_method, router_role, candidate_index, model_pin, classifier_role, guardrail_check, guardrail_flags, speech_session_id). A refused tag is a 400 `invalid_tags` whose `tag` names it. Tags are never sent to the provider and are not part of the cache key.",
+            "examples": [
+              {
+                "ab_bucket": "b",
+                "attempt": 2,
+                "feature": "summaries"
+              }
+            ],
+            "title": "Tags"
+          },
+          "text": {
+            "maxLength": 20000,
+            "title": "Text",
+            "type": "string"
+          },
+          "voice_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "From /v1/voices; omit for the engine's default.",
+            "title": "Voice Id"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "SpeechStreamRequest",
         "type": "object"
       },
       "SpeechToSpeechCapabilitiesResponse": {
@@ -11698,8 +12421,31 @@
         "type": "object"
       },
       "VoiceCapabilities": {
-        "description": "What the configured voice engine can and cannot do.\n\nEngines differ enough that a caller cannot assume. OpenAI streams and has\nno emotion control; Google has emotion control and speech to text and does\nnot stream. Reading this before building a request avoids finding out by\nbeing refused.",
+        "description": "What the configured voice engine can and cannot do.\n\nEngines differ enough that a caller cannot assume, and so do the models\nof one engine: on Google, some send speech as it is made and speak a\ndialogue, and some do neither. Reading this before building a request\navoids finding out by being refused.",
         "properties": {
+          "audio_chunk_format": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AudioFormatInfo"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The format of the audio the stream routes send; null when the model does not stream."
+          },
+          "max_speakers": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The most speakers one dialogue can have. 1 means the model reads with one voice.",
+            "title": "Max Speakers"
+          },
           "max_speaking_rate": {
             "anyOf": [
               {
@@ -11767,6 +12513,18 @@
             "description": "Locales the engine speaks, when it lists them.",
             "title": "Supported Locales"
           },
+          "supports_audio_chunks": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether /v1/speech/stream works with the model.",
+            "title": "Supports Audio Chunks"
+          },
           "supports_audio_profiles": {
             "anyOf": [
               {
@@ -11810,6 +12568,18 @@
               }
             ],
             "title": "Supports Emotion Control"
+          },
+          "supports_multi_speaker": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether /v1/speech/dialogue works with the model.",
+            "title": "Supports Multi Speaker"
           },
           "supports_pronunciation_lexicon": {
             "anyOf": [
@@ -11864,6 +12634,7 @@
                 "type": "null"
               }
             ],
+            "description": "Whether the library asks the provider for a stream when it makes a whole clip. It does not say whether /v1/speech/stream works: `supports_audio_chunks` does.",
             "title": "Supports Streaming"
           },
           "supports_viseme_events": {
@@ -12141,7 +12912,7 @@
   "info": {
     "description": "HTTP interface to the ai-api-unified Python library. Breaking API changes bump the URI version (/v1 -> /v2); the service itself follows semantic versioning independently.",
     "title": "ai-api-unified-http",
-    "version": "3.7.0"
+    "version": "3.8.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -15139,6 +15910,273 @@
           }
         },
         "summary": "What the caller's speech-to-speech model supports"
+      }
+    },
+    "/v1/speech/dialogue": {
+      "post": {
+        "description": "Speak a dialogue in one request, store it, and return a reference.\n\nArgs:\n    http_request: The incoming request, read for the caller's label so the\n        clip is stored under the caller who asked for it.\n    request: The turns, each speaker's voice, and the format.\n\nReturns:\n    SpeechDialogueResponse: A reference to the stored clip.",
+        "operationId": "speech_dialogue_v1_speech_dialogue_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SpeechDialogueRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpeechDialogueResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Speak a dialogue, each speaker in their own voice, and store it"
+      }
+    },
+    "/v1/speech/dialogue/stream": {
+      "post": {
+        "description": "Speak a dialogue, sending each piece of audio as the engine makes it.\n\nArgs:\n    http_request: The incoming request, read for its model profile.\n    request: The turns and each speaker's voice.\n\nReturns:\n    StreamingResponse: `text/event-stream` of the audio.",
+        "operationId": "speech_dialogue_stream_v1_speech_dialogue_stream_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SpeechDialogueStreamRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Server-sent events: `start` with the audio's format, an `audio` event for each piece (base64), then `done` with the request's record and cost, or `error`."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Speak a dialogue and send the audio as it is made (SSE)"
+      }
+    },
+    "/v1/speech/stream": {
+      "post": {
+        "description": "Speak text, sending each piece of audio as the engine makes it.\n\nArgs:\n    http_request: The incoming request, read for its model profile.\n    request: Text, voice, and delivery.\n\nReturns:\n    StreamingResponse: `text/event-stream` of the audio.",
+        "operationId": "speech_stream_v1_speech_stream_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SpeechStreamRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Server-sent events: `start` with the audio's format, an `audio` event for each piece (base64), then `done` with the request's record and cost, or `error`."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Speak text and send the audio as it is made (SSE)"
       }
     },
     "/v1/structured": {

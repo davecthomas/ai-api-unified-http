@@ -274,9 +274,24 @@ class TestVoiceEngines:
     def _call(app: FastAPI, token: str, route: str, named: dict[str, str]) -> Any:
         if route == "/v1/voices":
             return _as(app, token).get(route, params=named)
-        return _as(app, token).post(route, json={"text": "hi", **named})
+        said: dict[str, Any] = {"text": "hi"}
+        if "dialogue" in route:
+            said = {
+                "turns": [{"speaker": "Ann", "text": "hi"}],
+                "speaker_voices": {"Ann": "Kore"},
+            }
+        return _as(app, token).post(route, json={**said, **named})
 
-    @pytest.mark.parametrize("route", ["/v1/speech", "/v1/voices"])
+    @pytest.mark.parametrize(
+        "route",
+        [
+            "/v1/speech",
+            "/v1/speech/stream",
+            "/v1/speech/dialogue",
+            "/v1/speech/dialogue/stream",
+            "/v1/voices",
+        ],
+    )
     @pytest.mark.parametrize(
         ("allowed", "named", "opened"),
         [

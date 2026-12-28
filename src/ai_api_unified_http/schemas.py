@@ -9,9 +9,17 @@ ai-api-unified call signatures they map onto (see docs/technical-design.md).
 """
 
 import re
-from typing import Annotated, Any, Final, Literal
+from typing import Annotated, Any, Final, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, WithJsonSchema, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    WithJsonSchema,
+    field_validator,
+    model_validator,
+)
 
 from .request_record import current_request_id
 
@@ -2255,14 +2263,43 @@ class AudioFormatInfo(BaseModel):
 class VoiceCapabilities(BaseModel):
     """What the configured voice engine can and cannot do.
 
-    Engines differ enough that a caller cannot assume. OpenAI streams and has
-    no emotion control; Google has emotion control and speech to text and does
-    not stream. Reading this before building a request avoids finding out by
-    being refused.
+    Engines differ enough that a caller cannot assume, and so do the models
+    of one engine: on Google, some send speech as it is made and speak a
+    dialogue, and some do neither. Reading this before building a request
+    avoids finding out by being refused.
     """
 
     supports_ssml: bool | None = None
-    supports_streaming: bool | None = None
+    supports_streaming: bool | None = Field(
+        default=None,
+        description=(
+            "Whether the library asks the provider for a stream when it "
+            "makes a whole clip. It does not say whether /v1/speech/stream "
+            "works: `supports_audio_chunks` does."
+        ),
+    )
+    supports_audio_chunks: bool | None = Field(
+        default=None,
+        description="Whether /v1/speech/stream works with the model.",
+    )
+    audio_chunk_format: AudioFormatInfo | None = Field(
+        default=None,
+        description=(
+            "The format of the audio the stream routes send; null when the "
+            "model does not stream."
+        ),
+    )
+    supports_multi_speaker: bool | None = Field(
+        default=None,
+        description="Whether /v1/speech/dialogue works with the model.",
+    )
+    max_speakers: int | None = Field(
+        default=None,
+        description=(
+            "The most speakers one dialogue can have. 1 means the model "
+            "reads with one voice."
+        ),
+    )
     supports_speech_to_text: bool | None = None
     supports_emotion_control: bool | None = None
     supports_word_timestamps: bool | None = None
@@ -2345,15 +2382,9 @@ class VoiceCatalogResponse(BaseModel):
     default_audio_format: str | None = None
 
 
-class SpeechRequest(TaggedRequest):
-    """Text to synthesize, and how it should sound.
+class SpeechModelChoice(TaggedRequest):
+    """The voice engine and model a speech request may name."""
 
-    The result is stored rather than inlined, exactly as a generated image is,
-    so it comes back as a reference and is fetched with a progress bar and a
-    resumable range.
-    """
-
-    text: str = Field(max_length=MAX_SPEECH_CHARS)
     engine: str | None = Field(
         default=None,
         max_length=64,
@@ -2372,6 +2403,17 @@ class SpeechRequest(TaggedRequest):
             "engine chooses its own model and refuses this field."
         ),
     )
+
+
+class SpeechRequest(SpeechModelChoice):
+    """Text to synthesize, and how it should sound.
+
+    The result is stored rather than inlined, exactly as a generated image is,
+    so it comes back as a reference and is fetched with a progress bar and a
+    resumable range.
+    """
+
+    text: str = Field(max_length=MAX_SPEECH_CHARS)
     voice_id: str | None = Field(
         default=None, description="From /v1/voices; omit for the engine's default."
     )
@@ -2404,6 +2446,116 @@ class SpeechResponse(MediaOutcome):
         default=None, description="The speech model that spoke the clip."
     )
     voice_id: str | None = None
+    audio_format: str | None = None
+    duration_seconds: float | None = Field(
+        default=None, description="Length of the clip, when the engine can measure it."
+    )
+
+
+class SpeechStreamRequest(SpeechModelChoice):
+    """Text to speak and send as it is made.
+
+    The model decides the audio's format, and speaks at its own rate, so
+    `audio_format`, `speaking_rate` and `use_ssml` are refused here rather
+    than dropped.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(max_length=MAX_SPEECH_CHARS)
+    voice_id: str | None = Field(
+        default=None, description="From /v1/voices; omit for the engine's default."
+    )
+    emotion_prompt: str | None = Field(
+        default=None,
+        description=(
+            "Direction for delivery, e.g. 'sound cheerful'. Refused when the "
+            "model reports no emotion control."
+        ),
+    )
+
+
+# A speaker's name in a dialogue. Trimmed as the library trims it, so the
+# turns and `speaker_voices` still match.
+SpeakerName = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+]
+
+
+class SpeechDialogueTurn(BaseModel):
+    """One thing one speaker says."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    speaker: SpeakerName = Field(
+        description="A key of `speaker_voices`. It is not read aloud."
+    )
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] = (
+        Field(description="What the speaker says.")
+    )
+    style: str | None = Field(
+        default=None,
+        description="How to say it, e.g. 'calm, amused'. It is not read aloud.",
+    )
+
+
+class SpeechDialogueStreamRequest(SpeechModelChoice):
+    """A dialogue to speak and send as it is made, each speaker in their own voice."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    turns: list[SpeechDialogueTurn] = Field(
+        min_length=1,
+        description=(
+            "What is said, in order. The texts and styles together are at "
+            f"most {MAX_SPEECH_CHARS:,} characters."
+        ),
+    )
+    speaker_voices: dict[SpeakerName, str] = Field(
+        description=(
+            "The `voice_id` of each speaker, by the name the turns use. A "
+            "speaker with no voice is a 400, and so are more speakers than "
+            "the model's `max_speakers`. A voice no turn uses is ignored."
+        ),
+        examples=[{"Ann": "Kore", "Ben": "Puck"}],
+    )
+
+    @property
+    def chars(self) -> int:
+        """The characters sent to the engine to be spoken or followed."""
+        return sum(len(turn.text) + len(turn.style or "") for turn in self.turns)
+
+    @model_validator(mode="after")
+    def _within_the_limit(self) -> Self:
+        """Hold a dialogue to the limit one text has."""
+        if self.chars > MAX_SPEECH_CHARS:
+            raise ValueError(
+                f"The dialogue has {self.chars:,} characters of text and "
+                f"style; the most is {MAX_SPEECH_CHARS:,}."
+            )
+        return self
+
+
+class SpeechDialogueRequest(SpeechDialogueStreamRequest):
+    """A dialogue to speak and store, each speaker in their own voice."""
+
+    audio_format: str | None = Field(
+        default=None,
+        description="An `audio_formats.key` from /v1/voices; omit for the default.",
+    )
+
+
+class SpeechDialogueResponse(MediaOutcome):
+    """A stored dialogue, addressed rather than inlined."""
+
+    artifact: ArtifactRef
+    engine: str
+    model: str | None = Field(
+        default=None, description="The speech model that spoke the dialogue."
+    )
+    speaker_voices: dict[str, str] = Field(
+        description="The `voice_id` each speaker had, in speaking order."
+    )
     audio_format: str | None = None
     duration_seconds: float | None = Field(
         default=None, description="Length of the clip, when the engine can measure it."

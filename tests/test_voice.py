@@ -3,9 +3,9 @@
 """
 The voice catalogue, and the guards in front of synthesis.
 
-Engines differ more here than anywhere else in the API. One streams and has no
-emotion control; another has emotion control and speech to text and does not
-stream; one publishes nine voices and another publishes several thousand. A
+Engines differ more here than anywhere else in the API. One has no emotion
+control; another has emotion control and speech to text, and streams on some of
+its models; one publishes nine voices and another publishes several thousand. A
 caller cannot assume any of it, which is why the catalogue exists and why these
 tests care that it reports the engine's own answers rather than a table.
 
@@ -178,7 +178,11 @@ class TestCatalogue:
         fake.selected_model.capabilities = described
         with _pooled(fake):
             caps = client.get("/v1/voices", headers=_auth()).json()["capabilities"]
-        assert set(caps) == set(type(described).model_fields)
+        # Worked out by the library, but fields all the same to a caller.
+        assert set(caps) == {
+            *type(described).model_fields,
+            *type(described).model_computed_fields,
+        }
         assert caps["supported_languages"] == ["en", "fr"]
         assert caps["supported_locales"] == ["en-US"]
         [audio_format] = caps["supported_audio_formats"]

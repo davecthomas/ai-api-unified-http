@@ -65,6 +65,9 @@ record: 2026-08-04.
 | `GET /v1/artifacts/{id}/content` | Stream an artifact, resumably |
 | `GET /v1/voices` | Voice catalogue, formats, and engine capabilities |
 | `POST /v1/speech` | Text to speech, stored for streamed retrieval |
+| `POST /v1/speech/stream` | Text to speech, sent as it is made (SSE) |
+| `POST /v1/speech/dialogue` | A dialogue of several speakers, stored for streamed retrieval |
+| `POST /v1/speech/dialogue/stream` | A dialogue, sent as it is made (SSE) |
 | `GET /healthz` | Liveness and versions |
 
 Every path under `/v1` requires a bearer token. `/healthz` and the OpenAPI

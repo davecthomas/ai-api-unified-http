@@ -69,6 +69,15 @@ BODIES: dict[str, dict[str, Any]] = {
     "/v1/images": {"prompt": "a sunset"},
     "/v1/videos": {"prompt": "a sunset"},
     "/v1/speech": {"text": "hi"},
+    "/v1/speech/stream": {"text": "hi"},
+    "/v1/speech/dialogue": {
+        "turns": [{"speaker": "Ann", "text": "hi"}],
+        "speaker_voices": {"Ann": "Kore"},
+    },
+    "/v1/speech/dialogue/stream": {
+        "turns": [{"speaker": "Ann", "text": "hi"}],
+        "speaker_voices": {"Ann": "Kore"},
+    },
     "/v1/transcriptions": {"audio_base64": "AAAA", "mime_type": "audio/wav"},
     "/v1/route": {"router": {}, "prompt": "hi"},
     "/v1/classify/choice": {

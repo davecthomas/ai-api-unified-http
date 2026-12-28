@@ -15,7 +15,7 @@ import binascii
 import contextvars
 import logging
 from collections import Counter
-from collections.abc import AsyncIterator, Awaitable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
 from decimal import Decimal
 from functools import partial
@@ -47,13 +47,17 @@ from ai_api_unified import (
     AIThinkingLevel,
     AITool,
     AITurnResult,
+    AIVoiceDialogueTurn,
     SupportedDataType,
     aspeech_to_text_with_fallback,
     get_model_info,
     list_speech_to_text_engines,
     media_part,
 )
-from ai_api_unified.ai_base import DICT_EMBEDDINGS_MEDIA_MIME_PREFIXES
+from ai_api_unified.ai_base import (
+    DICT_EMBEDDINGS_MEDIA_MIME_PREFIXES,
+    aiter_in_thread,
+)
 from ai_api_unified.ai_credentials import credential_provider_for_engine
 from ai_api_unified.ai_provider_exceptions import AiProviderError
 from ai_api_unified.completions.ai_router_completions import (
@@ -142,6 +146,7 @@ from .media_limits import TextTooLargeError, check_text_within_limit
 from .media_options import MediaOptionError, image_properties, video_properties
 from .profiles import ProfileScope, issuer_of, resolve_profile
 from .request_record import (
+    CollectedRecords,
     billed_usage_of,
     collected_records,
     current_request_id,
@@ -194,8 +199,12 @@ from .schemas import (
     NotImplementedResponse,
     PromptCache,
     RunGrantSpend,
+    SpeechDialogueRequest,
+    SpeechDialogueResponse,
+    SpeechDialogueStreamRequest,
     SpeechRequest,
     SpeechResponse,
+    SpeechStreamRequest,
     StructuredRequest,
     StructuredResponse,
     TemperatureResolution,
@@ -220,6 +229,12 @@ from .speech_budget import (
     SPEECH_BUDGET,
     BudgetWaitTimeout,
     CallerLeft,
+)
+from .speech_streaming import (
+    in_its_turn,
+    recorded,
+    speech_events,
+    stream_budget_chars,
 )
 from .speech_tmp import in_own_tmp
 from .streaming import (
@@ -3072,9 +3087,12 @@ async def _refs_for(caller: str, record: JobRecord) -> list[ArtifactRef]:
 # clip is stored and the response carries a reference, which is fetched with a
 # progress bar and a resumable range.
 #
-# The catalogue exists because engines differ in ways a caller cannot guess.
-# One streams and has no emotion control; another has emotion control and
-# speech to text and does not stream. Those answers come from the library's own
+# The stream routes send the audio as the engine makes it instead, as
+# server-sent events (speech_streaming.py), and store nothing.
+#
+# The catalogue exists because engines, and one engine's models, differ in
+# ways a caller cannot guess: emotion control, speech to text, audio sent as
+# it is made, several speakers. Those answers come from the library's own
 # published capabilities rather than from a table here, so a deployment that
 # switches engines reports the truth without a code change.
 
@@ -3094,9 +3112,16 @@ def _voice_info(voice: Any) -> VoiceInfo:
 def _voice_capabilities(capabilities: Any) -> VoiceCapabilities:
     """Convert a library voice capabilities object into the response model."""
     formats: Any = getattr(capabilities, "supported_audio_formats", None)
+    chunk_format: Any = getattr(capabilities, "audio_chunk_format", None)
     return VoiceCapabilities(
         supports_ssml=getattr(capabilities, "supports_ssml", None),
         supports_streaming=getattr(capabilities, "supports_streaming", None),
+        supports_audio_chunks=getattr(capabilities, "supports_audio_chunks", None),
+        audio_chunk_format=(
+            _audio_format_info(chunk_format) if chunk_format is not None else None
+        ),
+        supports_multi_speaker=getattr(capabilities, "supports_multi_speaker", None),
+        max_speakers=getattr(capabilities, "max_speakers", None),
         supports_speech_to_text=getattr(capabilities, "supports_speech_to_text", None),
         supports_emotion_control=getattr(
             capabilities, "supports_emotion_control", None
@@ -3286,6 +3311,138 @@ def _check_speaking_rate(capabilities: Any, speaker: str, rate: float) -> None:
         )
 
 
+def _check_text(text: str) -> None:
+    """Refuse blank text.
+
+    The library refuses it with a plain ValueError, which would reach the
+    caller as a 500.
+
+    Raises:
+        HTTPException: 400 when there is nothing to speak.
+    """
+    if not text.strip():
+        raise HTTPException(
+            status_code=400, detail="text is blank: there is nothing to speak."
+        )
+
+
+def _check_emotion_control(
+    capabilities: Any, speaker: str, emotion_prompt: str | None
+) -> None:
+    """Refuse a delivery instruction the model would drop.
+
+    The model publishes the answer, and a request it cannot honor would
+    otherwise be synthesized and billed without the instruction.
+
+    Raises:
+        HTTPException: 400 when the model reports no emotion control.
+    """
+    if emotion_prompt and not getattr(capabilities, "supports_emotion_control", False):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"{speaker} reports no emotion control, so emotion_prompt "
+                f"cannot be honoured. GET /v1/voices reports what each model "
+                f"supports."
+            ),
+        )
+
+
+def _check_default(client: Any, what: str, value: Any) -> None:
+    """Refuse a request that needs a default the engine does not publish.
+
+    The library's base class defaults the voice and the format to None and
+    every concrete provider requires them, so saying so beats a TypeError
+    from inside the provider.
+
+    Raises:
+        HTTPException: 503 when `value` is None.
+    """
+    if value is None:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                f"The {getattr(client, 'engine', 'configured')} voice engine "
+                f"offers no default {what}. Name one explicitly; "
+                f"GET /v1/voices lists what it has."
+            ),
+        )
+
+
+def _check_audio_chunks(capabilities: Any, speaker: str) -> AudioFormatInfo:
+    """The format the model streams, or a refusal when it does not stream.
+
+    Raises:
+        HTTPException: 400 when the model returns only whole clips.
+    """
+    audio_format: Any = getattr(capabilities, "audio_chunk_format", None)
+    if audio_format is None:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"{speaker} does not send speech as it is made. Use a model "
+                f"whose capabilities in GET /v1/voices have "
+                f"supports_audio_chunks, or the route without /stream."
+            ),
+        )
+    return _audio_format_info(audio_format)
+
+
+def _dialogue_voices(
+    client: Any, request: SpeechDialogueStreamRequest, speaker: str
+) -> dict[str, Any]:
+    """The library voice of each speaker who has a turn, in speaking order.
+
+    The library checks the same three things, with a plain ValueError for two
+    of them that would reach the caller as a 500.
+
+    Raises:
+        HTTPException: 400 when the model reads with one voice, a speaker
+            has no voice or one the model does not have, or there are more
+            speakers than the model takes.
+    """
+    capabilities: Any = _speech_capabilities(client)
+    if not getattr(capabilities, "supports_multi_speaker", False):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"{speaker} reads with one voice. Use a model whose "
+                f"capabilities in GET /v1/voices have supports_multi_speaker, "
+                f"or /v1/speech for each speaker."
+            ),
+        )
+    speakers: list[str] = list(dict.fromkeys(turn.speaker for turn in request.turns))
+    voiceless: list[str] = [
+        name for name in speakers if name not in request.speaker_voices
+    ]
+    if voiceless:
+        raise HTTPException(
+            status_code=400,
+            detail=f"speaker_voices names no voice for {', '.join(voiceless)}.",
+        )
+    most: int = getattr(capabilities, "max_speakers", 1)
+    if len(speakers) > most:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"The dialogue has {len(speakers)} speakers. {speaker} takes "
+                f"at most {most}."
+            ),
+        )
+    return {
+        name: _resolve_voice(client, request.speaker_voices[name], speaker)
+        for name in speakers
+    }
+
+
+def _dialogue_turns(request: SpeechDialogueStreamRequest) -> list[AIVoiceDialogueTurn]:
+    """The request's turns as the library's own."""
+    return [
+        AIVoiceDialogueTurn(speaker=turn.speaker, text=turn.text, style=turn.style)
+        for turn in request.turns
+    ]
+
+
 @router.get(
     "/voices",
     responses={
@@ -3435,6 +3592,270 @@ async def _stopped(task: "asyncio.Task[bool] | None") -> None:
     await asyncio.wait({task})
 
 
+async def _stored_clip(
+    http_request: Request, client: Any, audio: bytes, audio_format: Any
+) -> tuple[ArtifactRecord, float | None]:
+    """Store a clip under its caller and measure it.
+
+    Returns:
+        tuple[ArtifactRecord, float | None]: The stored clip, and its length
+            in seconds, None when the engine cannot measure it.
+
+    Raises:
+        HTTPException: 502 when the engine returned no audio.
+    """
+    if not audio:
+        raise HTTPException(
+            status_code=502,
+            detail="The voice engine returned no audio for this request.",
+        )
+    extension: str = getattr(audio_format, "file_extension", "") or ""
+    stored: ArtifactRecord = await run_in_threadpool(
+        partial(
+            store_artifact,
+            _caller_of(http_request),
+            audio,
+            mime_type=_AUDIO_MIME_TYPES.get(
+                extension.lower(), "application/octet-stream"
+            ),
+            kind="audio",
+            engine=str(getattr(client, "engine", "")) or None,
+        )
+    )
+    duration: float | None
+    try:
+        duration = await run_in_threadpool(
+            in_own_tmp, partial(client.get_audio_duration, audio)
+        )
+    except Exception:  # noqa: BLE001 - a missing duration must not fail the call
+        # The clip exists and has been paid for; reporting its length is a
+        # convenience, not the result.
+        duration = None
+    if duration is not None and duration <= 0:
+        # The engine could not measure this format and answered zero. A clip
+        # with bytes has a length; zero here means unknown, and null says that
+        # where 0.0 would read as a measurement.
+        duration = None
+    return stored, duration
+
+
+async def _speech_stream(
+    http_request: Request,
+    client: Any,
+    chars: int,
+    open_stream: Callable[[], Iterator[bytes]],
+    start: dict[str, Any],
+) -> StreamingResponse:
+    """Answer with speech as the engine makes it.
+
+    The first audio is waited for (up to PEEK_SECONDS) before the response
+    starts, so a request the engine refuses gets the status a stored clip's
+    would.
+
+    Args:
+        http_request: The incoming request.
+        client: The voice client that speaks.
+        chars: The characters sent to the engine.
+        open_stream: Calls the library. No provider request is sent until
+            the stream it returns is read.
+        start: What the `start` event says besides the engine and model.
+
+    Raises:
+        HTTPException: 400 when the library refuses the request's values;
+            503 when the worker's speech budget stays taken.
+    """
+    try:
+        stream: Iterator[bytes] = open_stream()
+    except ValueError as error:
+        if has_own_handler(error):
+            raise
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    engine: str = str(getattr(client, "engine", ""))
+    model: str | None = _speech_model_name(client)
+    collected: CollectedRecords = CollectedRecords()
+    pieces: AsyncIterator[bytes] = in_its_turn(
+        _speech_turn(http_request, stream_budget_chars(chars)),
+        aiter_in_thread(recorded(stream, collected)),
+    )
+    await anext(pieces)
+    return StreamingResponse(
+        speech_events(
+            await peek_first_event(pieces),
+            start={"engine": engine, "model": model, **start},
+            engine=engine,
+            model=model,
+            collected=collected,
+        ),
+        media_type=SSE_MEDIA_TYPE,
+        headers=SSE_HEADERS,
+    )
+
+
+_SPEECH_ERRORS: dict[int | str, dict[str, Any]] = {
+    status: {"model": ErrorResponse} for status in (400, 401, 403, 502, 503)
+}
+_SPEECH_STREAM_RESPONSES: dict[int | str, dict[str, Any]] = {
+    200: {
+        "description": (
+            "Server-sent events: `start` with the audio's format, an `audio` "
+            "event for each piece (base64), then `done` with the request's "
+            "record and cost, or `error`."
+        ),
+        "content": {SSE_MEDIA_TYPE: {"schema": {"type": "string"}}},
+    },
+    **_SPEECH_ERRORS,
+}
+
+
+@router.post(
+    "/speech/stream",
+    response_class=StreamingResponse,
+    responses=_SPEECH_STREAM_RESPONSES,
+    summary="Speak text and send the audio as it is made (SSE)",
+)
+async def speech_stream(
+    http_request: Request, request: SpeechStreamRequest
+) -> StreamingResponse:
+    """Speak text, sending each piece of audio as the engine makes it.
+
+    Args:
+        http_request: The incoming request, read for its model profile.
+        request: Text, voice, and delivery.
+
+    Returns:
+        StreamingResponse: `text/event-stream` of the audio.
+    """
+    apply_request_tags(request.tags, request.purpose)
+    _check_text(request.text)
+    scope: ProfileScope | None = await _profile_scope(
+        http_request, request.engine, "voice", model=request.model
+    )
+    client = await run_in_threadpool(
+        _voice_client, request.model, scope, request.engine
+    )
+    capabilities: Any = _speech_capabilities(client)
+    speaker: str = _speaker(client)
+    audio_format: AudioFormatInfo = _check_audio_chunks(capabilities, speaker)
+    _check_emotion_control(capabilities, speaker, request.emotion_prompt)
+    voice: Any = _resolve_voice(client, request.voice_id, speaker)
+    _check_default(client, "voice", voice)
+    return await _speech_stream(
+        http_request,
+        client,
+        len(request.text) + len(request.emotion_prompt or ""),
+        partial(
+            client.stream_audio_chunks,
+            request.text,
+            voice,
+            emotion_prompt=request.emotion_prompt,
+        ),
+        {
+            "voice_id": getattr(voice, "voice_id", None),
+            "audio_format": audio_format.model_dump(),
+        },
+    )
+
+
+@router.post(
+    "/speech/dialogue",
+    responses=_SPEECH_ERRORS,
+    summary="Speak a dialogue, each speaker in their own voice, and store it",
+)
+async def speech_dialogue(
+    http_request: Request, request: SpeechDialogueRequest
+) -> SpeechDialogueResponse:
+    """Speak a dialogue in one request, store it, and return a reference.
+
+    Args:
+        http_request: The incoming request, read for the caller's label so the
+            clip is stored under the caller who asked for it.
+        request: The turns, each speaker's voice, and the format.
+
+    Returns:
+        SpeechDialogueResponse: A reference to the stored clip.
+    """
+    apply_request_tags(request.tags, request.purpose)
+    scope: ProfileScope | None = await _profile_scope(
+        http_request, request.engine, "voice", model=request.model
+    )
+    client = await run_in_threadpool(
+        _voice_client, request.model, scope, request.engine
+    )
+    speaker: str = _speaker(client)
+    voices: dict[str, Any] = _dialogue_voices(client, request, speaker)
+    audio_format: Any = _resolve_audio_format(client, request.audio_format, speaker)
+    _check_default(client, "audio format", audio_format)
+
+    async with _speech_turn(http_request, request.chars):
+        with collected_records() as collected:
+            # On a worker thread of ours, not the library's async twin: the
+            # encoder's temporary files are removed per thread (speech_tmp.py).
+            audio: bytes = await run_in_threadpool(
+                in_own_tmp,
+                partial(
+                    client.dialogue_to_voice,
+                    _dialogue_turns(request),
+                    voices,
+                    audio_format=audio_format,
+                ),
+            )
+        stored, duration = await _stored_clip(http_request, client, audio, audio_format)
+        # Let go of the clip before the budget does, as /v1/speech does.
+        del audio
+
+    return SpeechDialogueResponse(
+        artifact=_artifact_ref(stored),
+        engine=str(getattr(client, "engine", "")),
+        model=_speech_model_name(client),
+        speaker_voices={name: voice.voice_id for name, voice in voices.items()},
+        audio_format=getattr(audio_format, "key", None),
+        duration_seconds=duration,
+        **media_outcome_fields(collected),
+    )
+
+
+@router.post(
+    "/speech/dialogue/stream",
+    response_class=StreamingResponse,
+    responses=_SPEECH_STREAM_RESPONSES,
+    summary="Speak a dialogue and send the audio as it is made (SSE)",
+)
+async def speech_dialogue_stream(
+    http_request: Request, request: SpeechDialogueStreamRequest
+) -> StreamingResponse:
+    """Speak a dialogue, sending each piece of audio as the engine makes it.
+
+    Args:
+        http_request: The incoming request, read for its model profile.
+        request: The turns and each speaker's voice.
+
+    Returns:
+        StreamingResponse: `text/event-stream` of the audio.
+    """
+    apply_request_tags(request.tags, request.purpose)
+    scope: ProfileScope | None = await _profile_scope(
+        http_request, request.engine, "voice", model=request.model
+    )
+    client = await run_in_threadpool(
+        _voice_client, request.model, scope, request.engine
+    )
+    speaker: str = _speaker(client)
+    voices: dict[str, Any] = _dialogue_voices(client, request, speaker)
+    audio_format: AudioFormatInfo = _check_audio_chunks(
+        _speech_capabilities(client), speaker
+    )
+    return await _speech_stream(
+        http_request,
+        client,
+        request.chars,
+        partial(client.stream_dialogue_chunks, _dialogue_turns(request), voices),
+        {
+            "speaker_voices": {name: voice.voice_id for name, voice in voices.items()},
+            "audio_format": audio_format.model_dump(),
+        },
+    )
+
+
 @router.post(
     "/speech",
     responses={
@@ -3458,12 +3879,7 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
         SpeechResponse: A reference to the stored clip.
     """
     apply_request_tags(request.tags, request.purpose)
-    # The library refuses blank text with a plain ValueError, which would
-    # reach the caller as a 500.
-    if not request.text.strip():
-        raise HTTPException(
-            status_code=400, detail="text is blank: there is nothing to speak."
-        )
+    _check_text(request.text)
     scope: ProfileScope | None = await _profile_scope(
         http_request, request.engine, "voice", model=request.model
     )
@@ -3473,20 +3889,8 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
     capabilities: Any = _speech_capabilities(client)
     speaker: str = _speaker(client)
 
-    # These two are refused here rather than sent, because the model publishes
-    # the answer and a request it cannot honour would otherwise be synthesized
-    # and billed with the instruction silently dropped.
-    if request.emotion_prompt and not getattr(
-        capabilities, "supports_emotion_control", False
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"{speaker} reports no emotion control, so emotion_prompt "
-                f"cannot be honoured. GET /v1/voices reports what each model "
-                f"supports."
-            ),
-        )
+    # SSML is refused here for the reason an emotion prompt is.
+    _check_emotion_control(capabilities, speaker, request.emotion_prompt)
     if request.use_ssml and not getattr(capabilities, "supports_ssml", False):
         raise HTTPException(
             status_code=400,
@@ -3497,20 +3901,8 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
     voice: Any = _resolve_voice(client, request.voice_id, speaker)
     audio_format: Any = _resolve_audio_format(client, request.audio_format, speaker)
 
-    # The base class defaults both to None; every concrete provider makes them
-    # required keyword arguments. A deployment whose engine published neither a
-    # default voice nor a default format cannot synthesize, and saying so beats
-    # a TypeError from inside the provider.
-    if voice is None or audio_format is None:
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                f"The {getattr(client, 'engine', 'configured')} voice engine "
-                f"offers no default "
-                f"{'voice' if voice is None else 'audio format'}. Name one "
-                f"explicitly; GET /v1/voices lists what it has."
-            ),
-        )
+    _check_default(client, "voice", voice)
+    _check_default(client, "audio format", audio_format)
 
     # The clip is held in memory, several times over, from synthesis until
     # its duration is measured; the worker's character budget keeps the
@@ -3550,40 +3942,7 @@ async def speech(http_request: Request, request: SpeechRequest) -> SpeechRespons
                     ),
                 )
 
-        if not audio:
-            raise HTTPException(
-                status_code=502,
-                detail="The voice engine returned no audio for this request.",
-            )
-
-        extension: str = getattr(audio_format, "file_extension", "") or ""
-        stored = await run_in_threadpool(
-            partial(
-                store_artifact,
-                _caller_of(http_request),
-                audio,
-                mime_type=_AUDIO_MIME_TYPES.get(
-                    extension.lower(), "application/octet-stream"
-                ),
-                kind="audio",
-                engine=str(getattr(client, "engine", "")) or None,
-            )
-        )
-
-        duration: float | None
-        try:
-            duration = await run_in_threadpool(
-                in_own_tmp, partial(client.get_audio_duration, audio)
-            )
-        except Exception:  # noqa: BLE001 - a missing duration must not fail the call
-            # The clip exists and has been paid for; reporting its length is a
-            # convenience, not the result.
-            duration = None
-        if duration is not None and duration <= 0:
-            # The engine could not measure this format and answered zero. A clip
-            # with bytes has a length; zero here means unknown, and null says that
-            # where 0.0 would read as a measurement.
-            duration = None
+        stored, duration = await _stored_clip(http_request, client, audio, audio_format)
         # Let go of the clip before the budget does, so the next request's
         # synthesis does not start while this one still holds it.
         del audio

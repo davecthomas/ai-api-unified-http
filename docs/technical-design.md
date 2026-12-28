@@ -52,6 +52,8 @@ enforcement, and middleware stay in the library.
 | — | `AIFactory.get_ai_voice_client()` | Library 2.24.0 added this. Before, voice was built only through `AIVoiceFactory.create()`, so anyone reading the factory took voice to be unsupported. |
 | `GET /v1/voices` | `list_available_voices`, `list_output_formats`, `common_vendor_capabilities` | Read from the client's own published fields, so a deployment that switches engines reports the truth with no code change. Paged at 200 with the true total returned, because one engine publishes thousands. |
 | `POST /v1/speech` | `text_to_voice(...)` / `text_to_voice_with_emotion_prompt(...)` | Sync; threadpool. Called with keywords only. The concrete providers narrow the base signature and require `voice` and `audio_format`, which the base defaults to None. Emotion and SSML fail up front when the engine's published capabilities lack them, because an engine without them bills the call and silently ignores both. |
+| `POST /v1/speech/stream`, `POST /v1/speech/dialogue/stream` | `stream_audio_chunks(...)`, `stream_dialogue_chunks(...)` | Read through the library's `aiter_in_thread`, as its `astream_` twins are, with a cost collector opened inside the iterator: the library hands a stream's record only to a collector still open when the stream ends. Server-sent events, base64 audio. Nothing is stored. |
+| `POST /v1/speech/dialogue` | `dialogue_to_voice(...)` | Sync; threadpool, so the encoder's temporary files are removed with the call. Stored like `/v1/speech`. |
 | `GET /v1/artifacts/{id}/content` | none | Service-owned. A client builds a progress bar from `Content-Length`. With `Range`, a failed transfer costs only a re-download. |
 | `GET /healthz` | none | Reports service, API, and pinned library versions. |
 

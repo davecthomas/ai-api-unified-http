@@ -1,4 +1,4 @@
-# ai-api-unified-http 3.7.0
+# ai-api-unified-http 3.8.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -406,7 +406,9 @@ settings other than `credential_ref`, `completions.retry_policy` and
   `GET /v1/speech-to-speech/capabilities` and the `WS /v1/speech-to-speech`
   upgrade, and from 3.6.0 the four `/v1/classify/` routes,
   `POST /v1/route/preview`, `POST /v1/embeddings/multimodal` and
-  `GET /v1/embeddings/capabilities`. The profile's current version is used. On any other endpoint, batches included, the
+  `GET /v1/embeddings/capabilities`, and from 3.8.0 `/v1/speech/stream`,
+  `/v1/speech/dialogue` and `/v1/speech/dialogue/stream`. The profile's
+  current version is used. On any other endpoint, batches included, the
   header answers 400 `model_profile_not_supported`, since the call would run
   on the service's own keys.
 - Images take their engine from the profile's `images.engine`. Voice takes the
@@ -615,7 +617,7 @@ The service enforces what the token says, whatever the browser sends:
   classification call outside the list answers 403. A request that leaves
   `model` out needs the bare engine. A classification call may leave `engine`
   out, but not with a token that has a list: it answers 403 until the request
-  names its engine. A `/v1/speech` or `/v1/voices` request that names its
+  names its engine. A speech or `/v1/voices` request that names its
   `engine` (3.6.0) must have it on the list too; one that names none uses the
   deployment's voice engine. Omit `models` to allow any. A call made with a token that has
   a `models` list never moves to a [fallback model](#model-fallback) (3.0.0):
@@ -1174,6 +1176,9 @@ standard runners on public repositories.
 | GET | `/v1/artifacts/{id}/content` | Stream the bytes, resumably |
 | GET | `/v1/voices` | Voices, models, formats, and what each model supports |
 | POST | `/v1/speech` | Synthesize speech; returns a reference, not bytes |
+| POST | `/v1/speech/stream` | Speak text and send the audio as it is made (SSE) |
+| POST | `/v1/speech/dialogue` | Speak a dialogue, each speaker in their own voice; returns a reference |
+| POST | `/v1/speech/dialogue/stream` | Speak a dialogue and send the audio as it is made (SSE) |
 | GET | `/v1/transcriptions/engines` | Engines that transcribe, and which this caller has keys for |
 | POST | `/v1/transcriptions` | Speech to text, falling back across engines |
 | GET | `/v1/speech-to-speech/capabilities` | Voices, sample rates and features of the caller's speech-to-speech model |
@@ -1573,7 +1578,8 @@ on the grant.
 | Answer | Carries |
 |---|---|
 | `/v1/completions`, `/v1/structured`, `/v1/conversations/turn`, and the `done` event of their streams | the id, which model answered, `calls`, `usd_cost`, `usd_total`, `usd_wasted`, `usd_classifier` |
-| `/v1/embeddings`, `/v1/classify/*`, `/v1/images`, `/v1/speech` | the same, with `usd_cost` and `usd_total` from the library's record |
+| `/v1/embeddings`, `/v1/classify/*`, `/v1/images`, `/v1/speech`, `/v1/speech/dialogue` (3.8.0) | the same, with `usd_cost` and `usd_total` from the library's record |
+| `/v1/speech/stream`, `/v1/speech/dialogue/stream` (3.8.0) | the same, in the `done` event |
 | `/v1/transcriptions` | the same, from 3.7.0; before it, the id alone |
 | `/v1/batches/{batch_id}/results` | the same, from 3.7.0, for the whole batch |
 | `/v1/videos` and `/v1/videos/{id}` | the same, for the job; the cost fills in as the job's calls finish |
@@ -2595,10 +2601,11 @@ curl "$BASE/v1/voices?locale=en-GB" -H "Authorization: Bearer $KEY"
 ```
 
 It reports the engine's own answers: its voices, the formats it produces, its
-defaults, and what it supports. Those differ enough to matter — OpenAI streams
-and has no emotion control, Google has emotion control and speech to text and
-does not stream. `total_voices` reports the real count even when the list is
-paged, because one engine publishes several thousand.
+defaults, and what it supports. Those differ enough to matter, between engines
+and between one engine's models: on Google, some models send speech as it is
+made and speak a dialogue, and some do neither. `total_voices` reports the real
+count even when the list is paged, because one engine publishes several
+thousand.
 
 **Engines.** From 3.6.0 a speech request names its voice engine with `engine`:
 `openai`, `google`, `azure` or `elevenlabs`. `GET /v1/voices?engine=<engine>`
@@ -2689,8 +2696,73 @@ would speak reports no support for them, and so is a `speaking_rate` outside
 the model's `min_speaking_rate` to `max_speaking_rate`. Sending them anyway would be
 synthesized, billed, and the instruction silently dropped.
 
+**Speech as it is made (3.8.0).** `POST /v1/speech/stream` sends the audio
+while the model is still speaking, so playback can start before the rest is
+ready. It works with the models whose `capabilities` in `/v1/voices` have
+`supports_audio_chunks`, today Google's `gemini-3.8-flash-tts` and
+`gemini-3.8-flash-lite-tts`; any other is a 400. (`supports_streaming` is
+another thing: how the library fetches a whole clip.) `/v1/catalog` says the
+same for every model at once, in the `speech` of its `text_to_speech` use.
+
+```bash
+curl -N -X POST "$BASE/v1/speech/stream" -H "Authorization: Bearer $KEY" \
+  -H 'content-type: application/json' \
+  -d '{"engine": "google", "model": "gemini-3.8-flash-tts",
+       "text": "The quick brown fox.", "voice_id": "Kore",
+       "emotion_prompt": "calm"}'
+# event: start
+# data: {"engine":"google","model":"gemini-3.8-flash-tts","voice_id":"Kore",
+#        "audio_format":{"key":"pcm_24000","sample_rate_hz":24000,...}}
+# event: audio
+# data: {"audio":"<base64>"}
+# event: done
+# data: {"engine":"google","chunks":14,"size_bytes":96000,"request_id":"...",...}
+```
+
+| Event | Carries |
+|---|---|
+| `start` | The engine, model and voice, and the `audio_format` of the pieces |
+| `audio` | One piece of audio, base64 in `audio`. Joined in order, the pieces are the whole clip |
+| `done` | `chunks`, `size_bytes`, and the [request's record](#the-request-id-and-record-of-an-answer) with its cost |
+| `error` | `error`, `detail`, `chunks_delivered`, and what the request cost |
+
+- **The format is the model's.** Today it is `pcm_24000`: raw 16-bit
+  little-endian mono samples at 24 kHz, with no file header. `audio_format`,
+  `speaking_rate` and `use_ssml` are therefore refused here with a 422.
+- **Nothing is stored.** For a clip to fetch later, use `/v1/speech`.
+- **A failure before the first audio is an HTTP error**, with the status
+  `/v1/speech` would give, when it comes within 10 seconds. After that, or
+  once audio has been sent, it is an `error` event, and the audio before it is
+  incomplete. A stream is never retried once audio has been sent. A long
+  silence sends an SSE comment (`: keepalive`), which clients ignore.
+- **Closing the connection stops the speech.** The provider still bills the
+  audio it had made.
+- **A stream waits its turn too**, but counts a third of its characters
+  against the worker's 20,000, because it holds one copy of the audio at most.
+
+**Several speakers (3.8.0).** `POST /v1/speech/dialogue` speaks a dialogue in
+one request, each speaker in their own voice, and stores it as `/v1/speech`
+does. `POST /v1/speech/dialogue/stream` sends it as it is made, with the events
+above; its `start` has `speaker_voices` in place of `voice_id`.
+
+```bash
+curl -X POST "$BASE/v1/speech/dialogue" -H "Authorization: Bearer $KEY" \
+  -H 'content-type: application/json' \
+  -d '{"engine": "google", "model": "gemini-3.8-flash-tts",
+       "turns": [{"speaker": "Ann", "text": "Is it ready?", "style": "eager"},
+                 {"speaker": "Ben", "text": "Almost."}],
+       "speaker_voices": {"Ann": "Kore", "Ben": "Puck"},
+       "audio_format": "mp3_24000"}'
+```
+
+`speaker_voices` gives each speaker a `voice_id` from `/v1/voices`. A name and
+a `style` are not read aloud. The models with `supports_multi_speaker` take a
+dialogue of up to `max_speakers` speakers, two today; more is a 400, and so is
+a speaker with no voice. The texts and styles together are at most 20,000
+characters.
+
 `voice.engine` in `config/models.json` selects the engine and has no default;
-without it both endpoints answer 503 naming the setting. The shipped file sets
+without it every speech endpoint answers 503 naming the setting. The shipped file sets
 `openai`, so a deployment serves voice out of the box; synthesis needs
 `OPENAI_API_KEY`, which the deploy already mounts. The deprecated
 `AI_VOICE_ENGINE` key still overrides the file.
