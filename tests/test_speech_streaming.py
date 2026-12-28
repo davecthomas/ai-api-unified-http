@@ -57,11 +57,14 @@ TURNS: list[dict[str, str]] = [
 VOICES: dict[str, str] = {"Ann": "Kore", "Ben": "Puck"}
 
 
-def _response(audio: bytes, mime_type: str = PCM_TYPE) -> SimpleNamespace:
+def _response(
+    audio: bytes, mime_type: str = PCM_TYPE, finish: str | None = None
+) -> SimpleNamespace:
     """One Gemini response carrying a piece of audio."""
     data = SimpleNamespace(data=audio, mime_type=mime_type)
     content = SimpleNamespace(parts=[SimpleNamespace(inline_data=data)])
-    return SimpleNamespace(candidates=[SimpleNamespace(content=content)])
+    candidate = SimpleNamespace(content=content, finish_reason=finish)
+    return SimpleNamespace(candidates=[candidate])
 
 
 class FakeGemini:
@@ -89,10 +92,14 @@ class FakeGemini:
         return self._stream()
 
     def _stream(self) -> Iterator[SimpleNamespace]:
+        # Google's last response says why it finished, as its own do.
+        last: int = len(self.pieces) - 1
+        spoken: list[SimpleNamespace] = [
+            _response(piece, finish="STOP" if index == last else None)
+            for index, piece in enumerate(self.pieces)
+        ]
         try:
-            for index, response in enumerate(
-                self.responses or [_response(piece) for piece in self.pieces]
-            ):
+            for index, response in enumerate(self.responses or spoken):
                 self.before(index)
                 yield response
         finally:
@@ -481,6 +488,19 @@ class TestSpeechThatEndsEarly:
         assert error["chunks_delivered"] == 1
         assert error["billed_calls"] == 1
         assert Decimal(error["usd_total"]) == _price(20, 200)
+
+    @pytest.mark.parametrize("path", [SPEECH, DIALOGUE_STREAM])
+    def test_a_stream_that_just_stops_is_not_done(
+        self, client: TestClient, gemini: FakeGemini, path: str
+    ) -> None:
+        # No finish reason: the connection was cut, and nothing raised.
+        gemini.responses = [_counted(PIECES[0], spoken=50)]
+        response = client.post(path, json=TestAnAnswerWithNoSpeech.BODIES[path])
+        events = _events(response.text)
+        assert [name for name, _ in events] == ["start", "audio", "error"]
+        error: dict[str, Any] = events[-1][1]
+        assert error["error"] == "stream_failed"
+        assert (error["billed_calls"], error["estimated_calls"]) == (1, 1)
 
     @pytest.mark.parametrize("path", [SPEECH, DIALOGUE_STREAM])
     def test_a_connection_lost_partway_costs_what_had_come(

@@ -2791,7 +2791,8 @@ or streamed audio in a format other than the one promised, is a 502
 
 **When speech ends early.** From 3.10.0, speech that Google stops before the
 end of the text is an error too: a 422 `provider_refused` when Google blocked
-the rest, otherwise a 502 `provider_error`. A stream sends the audio it has,
+the rest, otherwise a 502 `provider_error`. So is a stream whose connection
+to Google is cut. A stream sends the audio it has,
 then an `error` event in place of `done`. Google bills that audio, so the
 error has its cost. Before 3.10.0 the part that was spoken came back as if it
 were whole.
