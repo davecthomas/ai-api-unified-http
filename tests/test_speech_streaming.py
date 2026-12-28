@@ -17,14 +17,16 @@ import threading
 import time
 import wave
 from collections.abc import AsyncIterator, Callable, Iterator
+from functools import partial
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, ClassVar
 from unittest.mock import MagicMock, patch
 
 import pytest
 from ai_api_unified import AiProviderRequestError
 from ai_api_unified.voice.ai_voice_google import AIVoiceGoogle
 from fastapi.testclient import TestClient
+from google.genai import types as genai_types
 
 from ai_api_unified_http import artifacts, clients, rate_limit, routes_v1
 from ai_api_unified_http.app import create_app
@@ -34,6 +36,7 @@ from ai_api_unified_http.request_record import REQUEST_ID_HEADER
 from ai_api_unified_http.schemas import MAX_SPEECH_CHARS
 from ai_api_unified_http.speech_budget import SPEECH_BUDGET
 from ai_api_unified_http.speech_streaming import stream_budget_chars
+from ai_api_unified_http.turn_streaming import peek_first_event
 
 KEY: str = "speech-stream-key"
 MODEL: str = "gemini-3.8-flash-tts"
@@ -65,6 +68,8 @@ class FakeGemini:
     def __init__(self) -> None:
         self.models: FakeGemini = self
         self.pieces: list[bytes] = PIECES
+        # Sent in place of the pieces when a test sets it.
+        self.responses: list[Any] | None = None
         self.requests: list[dict[str, Any]] = []
         self.closed: int = 0
         # Called before each piece with its index; raises to fail there.
@@ -73,6 +78,8 @@ class FakeGemini:
     def generate_content(self, **request: Any) -> SimpleNamespace:
         self.requests.append(request)
         self.before(0)
+        if self.responses is not None:
+            return self.responses[0]
         return _response(b"".join(self.pieces))
 
     def generate_content_stream(self, **request: Any) -> Iterator[SimpleNamespace]:
@@ -81,9 +88,11 @@ class FakeGemini:
 
     def _stream(self) -> Iterator[SimpleNamespace]:
         try:
-            for index, piece in enumerate(self.pieces):
+            for index, response in enumerate(
+                self.responses or [_response(piece) for piece in self.pieces]
+            ):
                 self.before(index)
-                yield _response(piece)
+                yield response
         finally:
             self.closed += 1
 
@@ -267,6 +276,97 @@ class TestFailures:
         assert (error["billed_calls"], error["usd_total"]) == (1, None)
         # Asked once: a retry would repeat the audio already sent.
         assert len(gemini.requests) == 1
+
+
+class TestAnAnswerWithNoSpeech:
+    """Google accepts a request and sends no audio, or audio nobody can play.
+
+    Before library 4.32.1 each was a plain RuntimeError, and so a 500.
+    """
+
+    BODIES: ClassVar[dict[str, dict[str, Any]]] = {
+        "/v1/speech": {"text": "hello"},
+        SPEECH: {"text": "hello"},
+        DIALOGUE: _dialogue(),
+        DIALOGUE_STREAM: _dialogue(),
+    }
+    SILENT: genai_types.GenerateContentResponse = genai_types.GenerateContentResponse(
+        candidates=[genai_types.Candidate(finish_reason=genai_types.FinishReason.OTHER)]
+    )
+    BLOCKED: genai_types.GenerateContentResponse = genai_types.GenerateContentResponse(
+        prompt_feedback=genai_types.GenerateContentResponsePromptFeedback(
+            block_reason=genai_types.BlockedReason.PROHIBITED_CONTENT
+        )
+    )
+
+    @pytest.mark.parametrize("path", BODIES)
+    def test_no_audio_is_the_providers_error(
+        self, client: TestClient, gemini: FakeGemini, path: str
+    ) -> None:
+        gemini.responses = [self.SILENT]
+        response = client.post(path, json=self.BODIES[path])
+        assert response.status_code == 502, response.text
+        body: dict[str, Any] = response.json()
+        assert body["error"] == "provider_error"
+        assert "returned no audio" in body["detail"]
+        assert (body["engine"], body["provider_status"]) == ("google", 502)
+        assert body["failed_calls"] == 1
+
+    @pytest.mark.parametrize("path", BODIES)
+    def test_a_blocked_text_is_a_refusal(
+        self, client: TestClient, gemini: FakeGemini, path: str
+    ) -> None:
+        gemini.responses = [self.BLOCKED]
+        response = client.post(path, json=self.BODIES[path])
+        assert response.status_code == 422, response.text
+        body: dict[str, Any] = response.json()
+        assert body["error"] == "provider_refused"
+        assert "PROHIBITED_CONTENT" in body["detail"]
+        assert len(gemini.requests) == 1
+
+    @pytest.mark.parametrize("path", [SPEECH, DIALOGUE_STREAM])
+    def test_audio_in_another_format_is_never_sent(
+        self, client: TestClient, gemini: FakeGemini, path: str
+    ) -> None:
+        gemini.responses = [_response(b"\x01\x00" * 40, "audio/L16;rate=16000")]
+        response = client.post(path, json=self.BODIES[path])
+        assert response.status_code == 502, response.text
+        body: dict[str, Any] = response.json()
+        assert "not 24 kHz PCM" in body["detail"]
+        # Google made it, so Google bills it.
+        assert (body["billed_calls"], body["usd_total"]) == (1, None)
+
+    @pytest.mark.parametrize("path", [SPEECH, DIALOGUE_STREAM])
+    @pytest.mark.parametrize(
+        ("answer", "code", "said"),
+        [
+            (SILENT, "stream_failed", "returned no audio"),
+            (BLOCKED, "provider_refused", "PROHIBITED_CONTENT"),
+        ],
+        ids=["no audio", "blocked"],
+    )
+    def test_one_that_comes_late_is_the_streams_error_event(
+        self,
+        client: TestClient,
+        gemini: FakeGemini,
+        monkeypatch: pytest.MonkeyPatch,
+        path: str,
+        answer: Any,
+        code: str,
+        said: str,
+    ) -> None:
+        # The response starts before the engine has said anything.
+        monkeypatch.setattr(
+            routes_v1, "peek_first_event", partial(peek_first_event, seconds=0.01)
+        )
+        gemini.before = lambda index: time.sleep(0.2)
+        gemini.responses = [answer]
+        response = client.post(path, json=self.BODIES[path])
+        assert response.status_code == 200
+        [(first, _), (last, error)] = _events(response.text)
+        assert (first, last) == ("start", "error")
+        assert (error["error"], error["chunks_delivered"]) == (code, 0)
+        assert said in error["detail"]
 
 
 class TestTheBudget:
