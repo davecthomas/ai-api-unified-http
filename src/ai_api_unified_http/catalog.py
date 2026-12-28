@@ -15,6 +15,7 @@ the library and the version, so the command stays that way too.
 """
 
 import sys
+from datetime import UTC, date, datetime
 from functools import lru_cache
 from typing import Any
 
@@ -49,13 +50,21 @@ class CatalogResponse(AIModelCatalog):
     )
 
 
-@lru_cache(maxsize=1)
 def catalog_json() -> str:
-    """The catalog as JSON, built once: it cannot change while a process runs.
+    """The catalog as JSON, built once a day.
+
+    Only a price can change while a process runs: the library applies a rate
+    a provider has announced from the day it starts (UTC).
 
     Returns:
         str: A CatalogResponse, with prices as strings so no rate is rounded.
     """
+    return _catalog_json_on(datetime.now(UTC).date())
+
+
+@lru_cache(maxsize=1)
+def _catalog_json_on(day: date) -> str:
+    """The catalog's JSON, kept until `day` is over."""
     # Every field the library's catalog has, so one it adds is served too.
     return CatalogResponse(
         service_version=service_version, **dict(get_model_catalog())

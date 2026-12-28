@@ -1,4 +1,4 @@
-# ai-api-unified-http 3.9.0
+# ai-api-unified-http 3.10.0
 
 HTTP interface to the [ai-api-unified](https://github.com/davecthomas/ai-api-unified)
 Python library, for web apps and other non-Python consumers. One implementation
@@ -760,7 +760,8 @@ same as `model`". What each engine reports:
 | `openai`, `openai-responses`, `azure-openai`, `openai-compatible`, `claude`, `google-gemini` | yes | yes |
 | `bedrock` | null: Converse names no model | the AWS request id |
 | OpenAI embeddings | yes | null |
-| Other embeddings, classification, images, video, voice | null | null |
+| Gemini 3.8 speech (3.10.0) | yes | yes |
+| Other embeddings, classification, images, video, other voice | null | null |
 
 Neither field holds prompt or answer text.
 
@@ -1593,11 +1594,26 @@ and video return `usd_cost` (the answering call) and
 library's own, from its record; the service prices nothing here. Both are
 `"0"` for an answer served from the [response cache](#response-cache). Each
 is null when the model has no price on record or the provider reported
-nothing to price, never `0`. For speech, OpenAI's Realtime models
-(`gpt-realtime-*`, its default) report tokens and have a cost; its other
-speech models, and the other voice engines, report nothing to price. For
-transcription (3.7.0), Gemini models have a cost and OpenAI's have no price
-on record.
+nothing to price, never `0`.
+
+**Speech and transcription.** From 3.10.0 (library 4.33.0) every speech and
+transcription model has a cost but one, and each is priced the way its
+provider bills it:
+
+| Models | Priced from |
+| --- | --- |
+| Gemini 3.8 speech, `gpt-realtime-*`, `gpt-4o-mini-tts`, Gemini transcription | the tokens the provider reports |
+| Older Gemini speech models | tokens the library estimates, so the call counts in `estimated_calls` |
+| ElevenLabs, Azure, `tts-1`, `tts-1-hd` | the characters sent |
+| `gpt-transcribe`, `scribe_v2`, Google Cloud Speech-to-Text | the length of the audio |
+
+Azure publishes no price for the HD form of the OpenAI voices (`openai_hd`),
+so those calls count in `unpriced_calls`. The prices are the providers'
+published ones, before any discount or free allowance. Google doubles its
+Gemini 3.8 speech prices on 2027-01-01, and calls cost the new price from that
+day (UTC) with no upgrade. Before 3.10.0 only `gpt-realtime-*` and Gemini
+transcription had a cost, so spend in `/v1/costs/summary` rises on the day of
+the upgrade.
 
 Before 3.6.0 a speech call was missing from the cost file and from
 [`/v1/costs/summary`](#cost-rollups), its cost included when it had one. It
@@ -2625,7 +2641,8 @@ deployment does not hold (`ELEVEN_LABS_API_KEY` for `elevenlabs`;
 speech models, each with `name`, `display_name`, `description`, `is_default`
 and its own `capabilities`; `default_model` names the one a request without
 `model` gets. `/v1/voices?model=<name>` describes that model, and its
-`capabilities`, voices and formats become the top-level ones. A speech request
+`capabilities`, voices and formats become the top-level ones. From 3.10.0 each
+also has its `pricing`, null when there is no price on record. A speech request
 chooses one with `model`, and the response names the model that spoke. On
 `openai`, from 2.0.0 (ai-api-unified 4.14.0):
 
@@ -2771,6 +2788,13 @@ or streamed audio in a format other than the one promised, is a 502
 `provider_error`, and a text Google blocks is a 422 `provider_refused` whose
 `detail` gives its reason. Before 3.8.1 each was a 500.
 
+**When speech ends early.** From 3.10.0, speech that Google stops before the
+end of the text is an error too: a 422 `provider_refused` when Google blocked
+the rest, otherwise a 502 `provider_error`. A stream sends the audio it has,
+then an `error` event in place of `done`. Google bills that audio, so the
+error has its cost. Before 3.10.0 the part that was spoken came back as if it
+were whole.
+
 `voice.engine` in `config/models.json` selects the engine and has no default;
 without it every speech endpoint answers 503 naming the setting. The shipped file sets
 `openai`, so a deployment serves voice out of the box; synthesis needs
@@ -2813,9 +2837,9 @@ failures that move on to the next engine (`rate_limited`, `quota_exhausted`,
 `invalid_output`, `run_failed`). Without it the first five do.
 
 From 3.7.0 (library 4.29.0) the answer has the cost and `calls` of every
-engine it reached. A Gemini transcription has a `usd_cost`. OpenAI's
-transcription models have no price on record, so theirs is null and the call
-counts in `unpriced_calls`: unknown, not free. The response also carries
+engine it reached. From 3.10.0 every engine's own model has a price, so
+`usd_cost` is set when the provider reports the tokens or the length it bills;
+before, only Gemini's was. The response also carries
 `audio_seconds` or token counts where the provider reports them. Empty,
 oversized (over 19 MB), or unsupported audio answers 400 before any engine is
 called; when every engine fails, 502 names each attempt and says
@@ -3048,13 +3072,16 @@ curl "$BASE/v1/catalog" -H "Authorization: Bearer $KEY"
 - **Prices.** They are strings, as in `/v1/models`. Each token price is null
   when the model has none: an embedding model has no output price. For text to
   speech, the input price is the rate for text. `pricing` holds the full
-  price, including per-image and per-second ones.
+  price in the `unit` the provider bills: tokens, characters, minutes, seconds
+  or images. Its `upcoming` has token prices a provider has announced, and the
+  day they start; from that day (UTC) they are the price. From 3.10.0
+  `/v1/models` and `/v1/voices` have the same fields.
 - **Uses.** One model can have two `uses` with the same capability at
   different prices. `gpt-6-luna` classifies through `openai-decisions` at one
   price and through `openai` at another. Match a use by its `engines` too.
 - **Voice.** It is split into `text_to_speech` and `speech_to_text`.
-- **Classification.** No endpoint takes a classification request. A
-  [router](#difficulty-routing) or a [guardrail](#guardrails) uses those
+- **Classification.** The [`/v1/classify`](#classification) routes, a
+  [router](#difficulty-routing) and a [guardrail](#guardrails) use those
   models.
 
 The image prints the same document with no server, no keys and no network, so

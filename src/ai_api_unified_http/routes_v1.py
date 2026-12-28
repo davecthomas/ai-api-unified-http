@@ -197,6 +197,7 @@ from .schemas import (
     ModelsResponse,
     MultimodalEmbeddingRequest,
     NotImplementedResponse,
+    PricingTier,
     PromptCache,
     RunGrantSpend,
     SpeechDialogueRequest,
@@ -217,6 +218,7 @@ from .schemas import (
     TranscriptionEnginesResponse,
     TranscriptionRequest,
     TranscriptionResponse,
+    UpcomingRates,
     VideoRequest,
     VoiceCapabilities,
     VoiceCatalogResponse,
@@ -1389,6 +1391,31 @@ def _model_pricing(pricing: Any) -> ModelPricing | None:
         source=pricing.source,
         confidence=pricing.confidence,
         token_rates=_token_rates(rates) if rates is not None else None,
+        per_1m_characters_usd=_rate_str(pricing, "per_1m_characters_usd"),
+        per_minute_usd=_rate_str(pricing, "per_minute_usd"),
+        per_second_usd=_rate_str(pricing, "per_second_usd"),
+        per_image_usd=_rate_str(pricing, "per_image_usd"),
+        tiers=[
+            PricingTier(
+                label=tier.label,
+                above_input_tokens=tier.above_input_tokens,
+                token_rates=(
+                    _token_rates(tier.token_rates)
+                    if tier.token_rates is not None
+                    else None
+                ),
+                per_unit_usd=_rate_str(tier, "per_unit_usd"),
+            )
+            for tier in pricing.tiers or []
+        ],
+        upcoming=(
+            UpcomingRates(
+                effective_date=pricing.upcoming.effective_date.isoformat(),
+                token_rates=_token_rates(pricing.upcoming.token_rates),
+            )
+            if pricing.upcoming is not None
+            else None
+        ),
         notes=pricing.notes,
     )
 
@@ -1411,6 +1438,7 @@ def _token_rates(rates: Any) -> TokenRates:
         cache_write_12h_per_1m=_rate_str(rates, "cache_write_12h_per_1m"),
         audio_input_per_1m=_rate_str(rates, "audio_input_per_1m"),
         cached_audio_input_per_1m=_rate_str(rates, "cached_audio_input_per_1m"),
+        reasoning_per_1m=_rate_str(rates, "reasoning_per_1m"),
     )
 
 
@@ -3184,11 +3212,14 @@ def _listed(capabilities: Any, name: str) -> list[str] | None:
 
 def _voice_model_info(model: Any) -> VoiceModelInfo:
     """Convert a library speech model into the response model."""
+    name: str = str(getattr(model, "name", ""))
+    entry: Any | None = _registry_entry(name)
     return VoiceModelInfo(
-        name=str(getattr(model, "name", "")),
+        name=name,
         display_name=getattr(model, "display_name", None),
         description=getattr(model, "description", None),
         is_default=bool(getattr(model, "is_default", False)),
+        pricing=_model_pricing(entry.pricing) if entry is not None else None,
         capabilities=_voice_capabilities(getattr(model, "capabilities", None)),
     )
 

@@ -1694,15 +1694,59 @@ class TokenRates(BaseModel):
             "means it bills at `cached_input_per_1m`."
         ),
     )
+    reasoning_per_1m: str | None = Field(
+        default=None,
+        description="Thinking tokens, on a model that prices them apart.",
+    )
+
+
+class PricingTier(BaseModel):
+    """A rate that applies under one condition, such as a long prompt."""
+
+    label: str = Field(description="The condition, e.g. `context>200k` or `1080p`.")
+    above_input_tokens: int | None = Field(
+        default=None,
+        description=(
+            "The whole request bills at this tier when its prompt is longer "
+            "than this. Null when the tier does not depend on length."
+        ),
+    )
+    token_rates: TokenRates | None = None
+    per_unit_usd: str | None = None
+
+
+class UpcomingRates(BaseModel):
+    """Token prices a provider has announced, and the day they start."""
+
+    effective_date: str
+    token_rates: TokenRates
 
 
 class ModelPricing(BaseModel):
-    unit: str
+    """What a model costs, in the unit its provider bills.
+
+    One price is set to match `unit`: `token_rates` for tokens, or the `per_`
+    field for characters, minutes, seconds or images. Prices are strings.
+    """
+
+    unit: str = Field(description="One of: token, character, minute, second, image.")
     currency: str
     effective_date: str
     source: str
     confidence: str
     token_rates: TokenRates | None = None
+    per_1m_characters_usd: str | None = None
+    per_minute_usd: str | None = None
+    per_second_usd: str | None = None
+    per_image_usd: str | None = None
+    tiers: list[PricingTier] = Field(default_factory=list)
+    upcoming: UpcomingRates | None = Field(
+        default=None,
+        description=(
+            "Prices the provider has announced. They replace `token_rates` on "
+            "their `effective_date` (UTC), here and in what a call costs."
+        ),
+    )
     notes: str | None = None
 
 
@@ -2335,6 +2379,10 @@ class VoiceModelInfo(BaseModel):
     is_default: bool = Field(
         description="The model a request that names none gets, unless "
         "`voice.model` names another; `default_model` says which."
+    )
+    pricing: ModelPricing | None = Field(
+        default=None,
+        description="What the model costs. Null when there is no price on record.",
     )
     capabilities: VoiceCapabilities
 
